@@ -95,11 +95,12 @@ export class Renderer {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.16;
+    this.renderer.toneMappingExposure = 1.22;
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x04050a);
-    this.scene.fog = new THREE.FogExp2(0x070912, 0.0036);
+    // purple-blue depth haze: buildings fade into it instead of cutting to black
+    this.scene.fog = new THREE.FogExp2(0x0a0d1f, 0.0042);
 
     this.camera = new THREE.PerspectiveCamera(64, 1, 0.3, 2200);
     this.camera.position.set(0, 6, -12);
@@ -132,6 +133,9 @@ export class Renderer {
     this.renderScale = p.scale;
     this.bloomOn = p.bloom;
     this.bloom.enabled = p.bloom;
+    // bloom strength scales with quality tier
+    this.bloom.strength = q === 0 ? 0 : q === 1 ? 0.85 : q === 2 ? 1.05 : 1.2;
+    this.bloom.radius = q === 3 ? 0.65 : 0.55;
     // grade intensity: LOW gets a lighter treatment, ULTRA full
     const gradeAmt = q === 0 ? 0.7 : q === 3 ? 1.0 : 0.85;
     this.grade.uniforms.uAmount.value = gradeAmt;

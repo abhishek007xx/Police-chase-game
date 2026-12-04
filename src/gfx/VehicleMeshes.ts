@@ -3,17 +3,40 @@
 // extruded-wedge player supercar with drift-reactive lighting.
 
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { POLICE_TYPES, POLICE_POOL_CAP } from '../core/Config';
 import type { PoliceType } from '../types';
 import type { PoliceEnt, DroneState, HeliState } from '../types';
 
 const BODY_COLOR = new THREE.Color(0x141d33);
 const WRECK_COLOR = new THREE.Color(0x11141a);
-const RED = new THREE.Color(0xff2b4a);
-const BLUE = new THREE.Color(0x2b6bff);
-const OFF = new THREE.Color(0x1a1f2a);
-const BAND_ON = new THREE.Color(0.86, 0.95, 1.0);
+// HDR (>1) colors so the lightbar clears the bloom threshold
+const RED = new THREE.Color(2.6, 0.25, 0.45);
+const BLUE = new THREE.Color(0.35, 0.95, 3.2);
+const OFF = new THREE.Color(0.1, 0.12, 0.16);
+const BAND_ON = new THREE.Color(1.15, 1.3, 1.5);
 const BAND_OFF = new THREE.Color(0.06, 0.07, 0.09);
+
+// per-type wheel dims: [radius, halfWidth]. Axle x-offset is computed from
+// the body width (+ poke) so tires visibly protrude and read as wheels.
+const WHEEL_DIM: Record<PoliceType, [number, number]> = {
+  SEDAN: [0.42, 0.19],
+  INTERCEPTOR: [0.42, 0.19],
+  SUV: [0.56, 0.22],
+  SUPER: [0.42, 0.18],
+  TRUCK: [0.62, 0.26],
+};
+
+// colored box helper (vertex colors) for merged light geometries
+function cbox(w: number, h: number, d: number, x: number, y: number, z: number, r: number, g: number, b: number): THREE.BoxGeometry {
+  const geo = new THREE.BoxGeometry(w, h, d);
+  const n = geo.attributes.position.count;
+  const col = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { col[i * 3] = r; col[i * 3 + 1] = g; col[i * 3 + 2] = b; }
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  geo.translate(x, y, z);
+  return geo;
+}
 
 export class VehicleMeshes {
   private bodies = new Map<PoliceType, THREE.InstancedMesh>();
@@ -21,7 +44,11 @@ export class VehicleMeshes {
   private bars = new Map<PoliceType, THREE.InstancedMesh>();
   private pushes = new Map<PoliceType, THREE.InstancedMesh>();
   private bands = new Map<PoliceType, THREE.InstancedMesh>();
+  private lights = new Map<PoliceType, THREE.InstancedMesh>();
+  private wheelsMesh!: THREE.InstancedMesh;
   private freeSlots = new Map<PoliceType, number[]>();
+  private lastSyncT = 0;
+  private tmpE = new THREE.Euler(0, 0, 0, 'YXZ');
 
   private drones!: THREE.InstancedMesh;
   private shadows!: THREE.InstancedMesh;
@@ -37,6 +64,7 @@ export class VehicleMeshes {
   // player car visuals
   playerGroup: THREE.Group;
   private pWheels: THREE.Mesh[] = [];
+  private pHeadSpots: THREE.SpotLight[] = [];
   private pBrakeMat!: THREE.MeshStandardMaterial;
   private pHeadMat!: THREE.MeshStandardMaterial;
   private pStripMat!: THREE.MeshBasicMaterial;
@@ -49,6 +77,7 @@ export class VehicleMeshes {
   heliGroup: THREE.Group;
   private heliRotor!: THREE.Mesh;
   private heliTailRotor!: THREE.Mesh;
+  private heliStrip!: THREE.Mesh;
   private heliSpot!: THREE.SpotLight;
   private heliCone!: THREE.Mesh;
   heliLightOn = false;
@@ -71,6 +100,7 @@ export class VehicleMeshes {
       color: 0x3a4356, metalness: 0.35, roughness: 0.5, emissive: 0x1a2233, emissiveIntensity: 0.5,
     });
     const barMat = new THREE.MeshBasicMaterial({ color: 0xffffff }); // per-instance color
+    const lightMat = new THREE.MeshBasicMaterial({ color: 0xffffff, vertexColors: true });
     const pushMat = new THREE.MeshStandardMaterial({
       color: 0x0a0d14, metalness: 0.8, roughness: 0.45,
     });
@@ -80,29 +110,46 @@ export class VehicleMeshes {
       const def = POLICE_TYPES[t];
       const cap = POLICE_POOL_CAP[t];
       // NOTE: geometries are translated so the car sits ON the ground (y=0).
-      // body: lower volume from 0 .. h*0.72
+      // LIFT keeps the underside above the wheel line so tires are visible.
+      const LIFT = 0.42;
+      // body: lower volume from LIFT .. LIFT + h*0.72
       const bodyGeo = new THREE.BoxGeometry(def.w, def.h * 0.72, def.l);
-      bodyGeo.translate(0, def.h * 0.36, 0);
+      bodyGeo.translate(0, def.h * 0.36 + LIFT, 0);
       const body = new THREE.InstancedMesh(bodyGeo, bodyMat.clone(), cap);
       // cabin: from body top upward
       const cabinGeo = new THREE.BoxGeometry(def.w * 0.82, def.h * 0.45, def.l * 0.4);
-      cabinGeo.translate(0, def.h * 0.72 + def.h * 0.225, 0);
+      cabinGeo.translate(0, def.h * 0.72 + def.h * 0.225 + LIFT, 0);
       const cabin = new THREE.InstancedMesh(cabinGeo, cabinMat, cap);
       // lightbar on the cabin roof
       const barGeo = new THREE.BoxGeometry(def.w * 0.9, 0.16, 0.42);
-      barGeo.translate(0, def.h * 1.17 + 0.08, def.l * 0.12);
+      barGeo.translate(0, def.h * 1.17 + 0.08 + LIFT, def.l * 0.12);
       const bar = new THREE.InstancedMesh(barGeo, barMat, cap);
       // front push bar (ram guard)
       const pushGeo = new THREE.BoxGeometry(def.w * 0.68, 0.34, 0.24);
-      pushGeo.translate(0, def.h * 0.34, def.l / 2 + 0.1);
+      pushGeo.translate(0, def.h * 0.34 + LIFT, def.l / 2 + 0.1);
       const push = new THREE.InstancedMesh(pushGeo, pushMat, cap);
       // side glow band (pokes out both sides of the body)
       const bandGeo = new THREE.BoxGeometry(def.w + 0.07, 0.1, def.l * 0.52);
-      bandGeo.translate(0, def.h * 0.42, -def.l * 0.06);
+      bandGeo.translate(0, def.h * 0.42 + LIFT, -def.l * 0.06);
       const band = new THREE.InstancedMesh(bandGeo, bandMat, cap);
 
       body.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
       band.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
+
+      // head + tail light geometry (white front pair, red rear pair) - one mesh,
+      // vertex colors only (no instanceColor) so all units light up identically
+      const lightGeo = mergeGeometries([
+        cbox(0.44, 0.13, 0.08, -def.w * 0.34, def.h * 0.46 + 0.42, def.l / 2 + 0.02, 1.7, 1.62, 1.35),
+        cbox(0.44, 0.13, 0.08, def.w * 0.34, def.h * 0.46 + 0.42, def.l / 2 + 0.02, 1.7, 1.62, 1.35),
+        cbox(0.3, 0.1, 0.06, -def.w * 0.34, def.h * 0.46 + 0.42, -def.l / 2 - 0.02, 1.9, 0.18, 0.25),
+        cbox(0.3, 0.1, 0.06, def.w * 0.34, def.h * 0.46 + 0.42, -def.l / 2 - 0.02, 1.9, 0.18, 0.25),
+      ])!;
+      const lights = new THREE.InstancedMesh(lightGeo, lightMat, cap);
+      lights.frustumCulled = false;
+      lights.matrixAutoUpdate = false;
+      scene.add(lights);
+      this.lights.set(t, lights);
+
       for (const m of [body, cabin, bar, push, band]) {
         m.frustumCulled = false;
         m.matrixAutoUpdate = false;
@@ -117,6 +164,20 @@ export class VehicleMeshes {
       for (let i = 0; i < cap; i++) slots.push(i);
       this.freeSlots.set(t, slots);
     }
+
+    // ---- shared wheel fleet: one InstancedMesh for every police wheel ----
+    const wGeo = new THREE.CylinderGeometry(1, 1, 1, 9);
+    wGeo.rotateZ(Math.PI / 2); // axle along local X
+    // bright enough to read on dark asphalt (catches neon env reflections)
+    const wMat = new THREE.MeshStandardMaterial({
+      color: 0x606a7c, metalness: 0.75, roughness: 0.42, envMapIntensity: 1.25,
+      emissive: 0x1a2030, emissiveIntensity: 0.55,
+    });
+    this.wheelsMesh = new THREE.InstancedMesh(wGeo, wMat, 1100);
+    this.wheelsMesh.frustumCulled = false;
+    this.wheelsMesh.count = 0;
+    this.wheelsMesh.matrixAutoUpdate = false;
+    scene.add(this.wheelsMesh);
   }
 
   allocSlot(type: PoliceType): number {
@@ -129,9 +190,12 @@ export class VehicleMeshes {
   }
 
   // ------------------------------------------------------------------
-  syncPolice(list: PoliceEnt[], time: number, reducedFlash: boolean): void {
+  syncPolice(list: PoliceEnt[], time: number, reducedFlash: boolean, px = 0, pz = 0): void {
     const counts = new Map<PoliceType, number>();
     for (const t of this.bodies.keys()) counts.set(t, 0);
+    const dt = Math.min(0.1, Math.max(0, time - this.lastSyncT));
+    this.lastSyncT = time;
+    let wheelCount = 0;
 
     for (const p of list) {
       if (!p.active || p.state === 'GONE') continue;
@@ -140,6 +204,7 @@ export class VehicleMeshes {
       const bar = this.bars.get(p.type)!;
       const push = this.pushes.get(p.type)!;
       const band = this.bands.get(p.type)!;
+      const lights = this.lights.get(p.type)!;
       const i = counts.get(p.type)!;
       if (i >= body.instanceMatrix.count) continue;
       counts.set(p.type, i + 1);
@@ -147,7 +212,7 @@ export class VehicleMeshes {
       if (p.hidden) {
         const zero = this.tmpM4.makeScale(0.0001, 0.0001, 0.0001);
         body.setMatrixAt(i, zero); cabin.setMatrixAt(i, zero); bar.setMatrixAt(i, zero);
-        push.setMatrixAt(i, zero); band.setMatrixAt(i, zero);
+        push.setMatrixAt(i, zero); band.setMatrixAt(i, zero); lights.setMatrixAt(i, zero);
         continue;
       }
 
@@ -164,6 +229,38 @@ export class VehicleMeshes {
       bar.setMatrixAt(i, this.tmpM4);
       push.setMatrixAt(i, this.tmpM4);
       band.setMatrixAt(i, this.tmpM4);
+      lights.setMatrixAt(i, wrecked ? this.tmpM4.makeScale(0.0001, 0.0001, 0.0001) : this.tmpM4);
+
+      // ---- wheels (shared fleet) ----
+      const dPlayer = Math.hypot(p.x - px, p.z - pz);
+      if (!wrecked && dPlayer < 175 && wheelCount < 1096) {
+        const [rad, halfW] = WHEEL_DIM[p.type];
+        const axleX = POLICE_TYPES[p.type].w / 2 + 0.02; // poke outside the silhouette
+        p.wheelSpin += (p.speed / rad) * dt;
+        const sinH = Math.sin(p.heading), cosH = Math.cos(p.heading);
+        // front wheels visibly steer toward the AI's target heading when close
+        let steer = 0;
+        if (dPlayer < 70) {
+          let d = p.targetHeading - p.heading;
+          while (d > Math.PI) d -= Math.PI * 2;
+          while (d < -Math.PI) d += Math.PI * 2;
+          steer = Math.max(-0.55, Math.min(0.55, d));
+        }
+        for (let wI = 0; wI < 4; wI++) {
+          const front = wI < 2;
+          const lx = (wI % 2 === 0 ? -axleX : axleX);
+          const lz = front ? 1.66 : -1.66;
+          // local -> world
+          const wx = p.x + sinH * lz + cosH * lx;
+          const wz = p.z + cosH * lz - sinH * lx;
+          this.tmpE.set(p.wheelSpin, p.heading + (front ? steer : 0), 0);
+          this.tmpQ.setFromEuler(this.tmpE);
+          this.tmpP.set(wx, p.y + rad, wz);
+          this.tmpS.set(halfW * 2, rad, rad);
+          this.tmpM4.compose(this.tmpP, this.tmpQ, this.tmpS);
+          this.wheelsMesh.setMatrixAt(wheelCount++, this.tmpM4);
+        }
+      }
 
       // instance colors
       if (wrecked) {
@@ -180,18 +277,23 @@ export class VehicleMeshes {
       }
     }
 
+    this.wheelsMesh.count = wheelCount;
+    this.wheelsMesh.instanceMatrix.needsUpdate = true;
+
     for (const [t, body] of this.bodies) {
       const cabin = this.cabins.get(t)!;
       const bar = this.bars.get(t)!;
       const push = this.pushes.get(t)!;
       const band = this.bands.get(t)!;
+      const lights = this.lights.get(t)!;
       const n = counts.get(t)!;
-      body.count = n; cabin.count = n; bar.count = n; push.count = n; band.count = n;
+      body.count = n; cabin.count = n; bar.count = n; push.count = n; band.count = n; lights.count = n;
       body.instanceMatrix.needsUpdate = true;
       cabin.instanceMatrix.needsUpdate = true;
       bar.instanceMatrix.needsUpdate = true;
       push.instanceMatrix.needsUpdate = true;
       band.instanceMatrix.needsUpdate = true;
+      lights.instanceMatrix.needsUpdate = true;
       if (body.instanceColor) body.instanceColor.needsUpdate = true;
       if (bar.instanceColor) bar.instanceColor.needsUpdate = true;
       if (band.instanceColor) band.instanceColor.needsUpdate = true;
@@ -264,7 +366,7 @@ export class VehicleMeshes {
     this.pStripMat = new THREE.MeshBasicMaterial({ color: 0x00f0ff });
 
     const shellMat = new THREE.MeshStandardMaterial({
-      color: 0x131b2b, metalness: 0.85, roughness: 0.26, envMapIntensity: 1.4,
+      color: 0x1a2436, metalness: 0.85, roughness: 0.26, envMapIntensity: 1.6,
     });
     const carbonMat = new THREE.MeshStandardMaterial({
       color: 0x07090e, metalness: 0.6, roughness: 0.55,
@@ -397,7 +499,7 @@ export class VehicleMeshes {
     }
     // underglow (pulses, drift reactive)
     this.pUnderMat = new THREE.MeshBasicMaterial({
-      color: 0x00f0ff, transparent: true, opacity: 0.3, depthWrite: false, blending: THREE.AdditiveBlending,
+      color: 0x00f0ff, transparent: true, opacity: 0.22, depthWrite: false, blending: THREE.AdditiveBlending,
     });
     const under = new THREE.Mesh(new THREE.PlaneGeometry(2.9, 5.7), this.pUnderMat);
     under.rotation.x = -Math.PI / 2;
@@ -407,19 +509,19 @@ export class VehicleMeshes {
     // ---- wheels ----
     const wheelGeo = new THREE.CylinderGeometry(0.46, 0.46, 0.34, 14);
     wheelGeo.rotateZ(Math.PI / 2);
-    const wheelMat = new THREE.MeshStandardMaterial({ color: 0x05070a, metalness: 0.2, roughness: 0.85 });
+    const wheelMat = new THREE.MeshStandardMaterial({ color: 0x2b303c, metalness: 0.4, roughness: 0.7, envMapIntensity: 1.1 });
     const rimMat = new THREE.MeshStandardMaterial({
-      color: 0x2a3345, metalness: 0.95, roughness: 0.25, envMapIntensity: 1.4,
+      color: 0x6d7a92, metalness: 0.95, roughness: 0.25, envMapIntensity: 1.5,
     });
     const hubMat = new THREE.MeshBasicMaterial({ color: 0x00c8ff });
-    const wp: [number, number][] = [[-1.04, 1.72], [1.04, 1.72], [-1.04, -1.66], [1.04, -1.66]];
+    const wp: [number, number][] = [[-1.06, 1.72], [1.06, 1.72], [-1.06, -1.66], [1.06, -1.66]];
     for (const [wx, wz] of wp) {
       const w = new THREE.Mesh(wheelGeo, wheelMat);
       w.position.set(wx, 0.46, wz);
-      const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.36, 10), rimMat);
+      const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.44, 10), rimMat);
       rim.rotation.z = Math.PI / 2;
       w.add(rim);
-      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.4, 8), hubMat);
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.56, 8), hubMat);
       hub.rotation.z = Math.PI / 2;
       w.add(hub);
       g.add(w);
@@ -435,6 +537,29 @@ export class VehicleMeshes {
       ex.rotation.x = Math.PI / 2;
       ex.position.set(s * 0.58, 0.28, -2.5);
       g.add(ex);
+    }
+
+    // ---- real headlight spotlights (illuminate the road ahead) ----
+    this.pHeadSpots = [];
+    for (const s of [-1, 1]) {
+      const spot = new THREE.SpotLight(0xbfe4ff, 75, 85, 0.46, 0.62, 1.25);
+      spot.position.set(s * 0.55, 0.52, 2.3);
+      const tgt = new THREE.Object3D();
+      tgt.position.set(s * 0.9, 0.05, 26);
+      g.add(tgt);
+      spot.target = tgt;
+      g.add(spot);
+      this.pHeadSpots.push(spot);
+      // fake volumetric beam
+      const beamGeo = new THREE.CylinderGeometry(0.22, 2.5, 16, 10, 1, true);
+      beamGeo.rotateX(-Math.PI / 2); // axis along +Z, small end at car
+      beamGeo.translate(0, 0, 8);
+      const beam = new THREE.Mesh(beamGeo, new THREE.MeshBasicMaterial({
+        color: 0x7fc4ff, transparent: true, opacity: 0.038, blending: THREE.AdditiveBlending,
+        depthWrite: false, side: THREE.DoubleSide,
+      }));
+      beam.position.set(s * 0.55, 0.52, 2.2);
+      g.add(beam);
     }
     this.pNitroMat = new THREE.MeshBasicMaterial({
       color: 0x66e6ff, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false,
@@ -485,8 +610,8 @@ export class VehicleMeshes {
     // headlights subtle flicker
     this.pHeadMat.emissiveIntensity = 1.6 + 0.25 * Math.sin(time * 30);
     // underglow: pulse + speed + drift tint toward magenta
-    const pulse = 0.22 + 0.08 * Math.sin(time * 8) + drift * 0.12;
-    this.pUnderMat.opacity = Math.min(0.55, pulse);
+    const pulse = 0.14 + 0.05 * Math.sin(time * 8) + drift * 0.08;
+    this.pUnderMat.opacity = Math.min(0.34, pulse);
     this.pUnderMat.color.setRGB(
       0x00 / 255 + drift * 0.9,
       0xf0 / 255 * (1 - drift * 0.55),
@@ -515,12 +640,12 @@ export class VehicleMeshes {
     tail.position.set(0, 0.2, -4.4);
     g.add(tail);
     // lightbar strip (flashing)
-    const strip = new THREE.Mesh(
+    this.heliStrip = new THREE.Mesh(
       new THREE.BoxGeometry(2.7, 0.18, 0.5),
-      new THREE.MeshBasicMaterial({ color: 0xff2b4a })
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 0.25, 0.4) })
     );
-    strip.position.set(0, 1.0, 0);
-    g.add(strip);
+    this.heliStrip.position.set(0, 1.0, 0);
+    g.add(this.heliStrip);
     // rotors
     this.heliRotor = new THREE.Mesh(
       new THREE.BoxGeometry(11, 0.06, 1.1),
@@ -569,7 +694,7 @@ export class VehicleMeshes {
     this.heliRotor.rotation.y = time * 26;
     this.heliTailRotor.rotation.x = time * 30;
     const flash = reducedFlash ? 0.6 + 0.4 * Math.sin(time * 3) : (Math.sin(time * 9) > 0 ? 1 : 0.15);
-    (this.heliGroup.children[4] as THREE.Mesh).visible = flash > 0.3;
+    this.heliStrip.visible = flash > 0.3;
     (this.heliCone.material as THREE.MeshBasicMaterial).opacity = 0.05 + 0.02 * Math.sin(time * 1.4);
     this.heliLightOn = true;
   }

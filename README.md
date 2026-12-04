@@ -54,6 +54,55 @@ variant).
 
 ---
 
+## v1.2 — Wheels, Street Life & Destruction Overhaul
+
+**Police vehicles are now real cars:**
+
+- Every unit renders with **four live wheels** — one shared GPU-instanced
+  wheel fleet (a single draw call for every tire in the world): wheels spin
+  at true ground speed, front wheels visibly steer toward the AI's heading,
+  and ride on a widened track that pokes outside the body silhouette.
+- **Headlights and taillights** on every unit (HDR emissive, they bloom),
+  on top of the flashing red/blue roof lightbar and glow band.
+- Bodies sit at a realistic ground clearance above the wheel line.
+
+**The player car lights the road:**
+
+- Two **real SpotLights** with fake volumetric beams illuminate the road
+  ahead — the asphalt visibly reacts as you drive.
+- Brighter chrome rims with cyan hubs; a more readable stance.
+
+**Streets that read as streets:**
+
+- **Streetlights** line the roads (instanced poles, warm/cool neon heads,
+  additive light pools on the asphalt).
+- **Sidewalks and curbs** frame every road with raised geometry.
+- **Neon shop signs** on building faces, rooftop **AC units**, and blinking
+  aviation **beacons** on the tallest towers.
+- **Parked cars** along the kerbs — street life and obstacles to clip.
+- Denser window strips (two faces per building), lighter building shells,
+  and deeper purple fog so towers fade with distance instead of cutting to
+  black.
+
+**Destruction with weight:**
+
+- Explosions now throw an expanding **shockwave ring** and a dynamic
+  point-light flash — bigger booms for SUVs, trucks and the player's wreck.
+
+**Drift refinement:**
+
+- Smoothed steering input (fast attack, quicker release) so keyboard drifts
+  enter and catch cleanly.
+- **Spin-recovery assist**: past ~43 degrees of slide the car gently rotates
+  back toward its travel vector — wild slides stay survivable and satisfying
+  to save.
+- Slightly looser drift entry, less speed scrub, stronger counter-steer
+  authority.
+
+**Fixes:** helicopter lightbar flashing no longer toggles the main rotor.
+
+---
+
 ## Quick start
 
 ```bash
@@ -155,8 +204,10 @@ src/
   world/
     RoadGraph.ts        25x25 intersection graph, greedy navigation
     City.ts             procedural neon city: buildings, road markings,
-                        tunnels, ramps, barriers, sky, wet-asphalt
-                        reflections, GPU rain, static collision hash
+                        streetlights, sidewalks + curbs, shop signs, rooftop
+                        beacons/AC, parked cars, tunnels, ramps, barriers,
+                        sky, wet-asphalt reflections, GPU rain, static
+                        collision hash
   entities/
     PlayerCar.ts        arcade physics: breakaway-grip drift model, nitro,
                         ramps/airtime, damage, fake gearbox, drift scoring
@@ -173,9 +224,10 @@ src/
   gfx/
     Renderer.ts         WebGL2, ACES tonemapping, UnrealBloom, NeonGrade
                         post pass, adaptive resolution
-    VehicleMeshes.ts    GPU-instanced police army (5 vehicle types, push
-                        bars + side bands), extruded-wedge player supercar,
-                        helicopter, drones, blob shadows
+    VehicleMeshes.ts    GPU-instanced police army (5 vehicle types, wheels
+                        + head/tail lights + push bars + side bands),
+                        extruded-wedge player supercar (spotlight headlights,
+                        volumetric beams), helicopter, drones, blob shadows
     Effects.ts          pooled particles (sparks/smoke/debris/flashes),
                         skid marks, speed streaks, nitro trail
     Minimap.ts          2D canvas radar

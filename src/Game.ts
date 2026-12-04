@@ -368,7 +368,7 @@ export class Game {
 
     // player wrecked?
     if (p.wrecked) {
-      this.effects.explosion(p.x, 0.8, p.z);
+      this.effects.explosion(p.x, 0.8, p.z, true);
       this.audio.wreckBoom();
       this.gameOver('WRECKED');
       return;
@@ -828,7 +828,7 @@ export class Game {
       p.wheelSpin, p.steerAngle,
       p.inBrake > 0 && p.vF > 1, p.nitroActive, time, driftN
     );
-    this.meshes.syncPolice(this.director.police, time, this.settings.reducedFlash);
+    this.meshes.syncPolice(this.director.police, time, this.settings.reducedFlash, p.x, p.z);
     this.meshes.syncHeli(this.director.helis.find(h => h.active) ?? null, time, this.settings.reducedFlash);
     this.meshes.syncDrones(this.director.drones);
 

@@ -51,14 +51,14 @@ export const PLAYER = {
   grip: 7.5,            // lateral velocity decay per second (full grip)
   driftGrip: 1.35,      // grip while handbrake held
   driftHoldGrip: 2.4,   // grip while a drift is committed (after release)
-  driftEnter: 4.6,      // lateral speed (m/s) that engages drift mode
-  driftScrub: 0.34,     // forward speed scrub per sec while handbrake drifting
-  kickGain: 0.22,       // handbrake kick lateral impulse (fraction of vF)
+  driftEnter: 4.0,      // lateral speed (m/s) that engages drift mode
+  driftScrub: 0.30,     // forward speed scrub per sec while handbrake drifting
+  kickGain: 0.25,       // handbrake kick lateral impulse (fraction of vF)
   powerSlideGrip: 0.5,  // grip multiplier when power-sliding
-  powerSlideGain: 2.6,  // lateral feed from throttle oversteer in a drift
-  gripBreakRate: 9,     // how fast grip drops (per second, smoothed)
+  powerSlideGain: 2.8,  // lateral feed from throttle oversteer in a drift
+  gripBreakRate: 10,    // how fast grip drops (per second, smoothed)
   gripRecoverRate: 3.4, // how fast grip recovers after a slide
-  driftYawBoost: 0.6,   // extra steering authority while sliding
+  driftYawBoost: 0.7,   // extra steering authority while sliding
   driftNitroRate: 3.2,  // nitro per second earned while drifting
   offroadGrip: 3.2,
   offroadDrag: 3.5,

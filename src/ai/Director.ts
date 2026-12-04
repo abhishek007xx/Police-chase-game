@@ -339,6 +339,8 @@ export class Director {
     p.lastSeen = 0;
     p.smokeT = 0; p.smokeEmit = false;
     p.wreckSpin = 0;
+    p.wheelSpin = 0;
+    p.wheelVis = false;
     p.speed = 6;
     p.id = this.nextId++;
     this.police.push(p);
@@ -360,6 +362,7 @@ export class Director {
       slotAngle: 0, hidden: false, flashPhase: rand(0, 6.28),
       hitCd: 0, nearMissCd: 1, blockX: 0, blockZ: 0, blockHeading: 0,
       lastSeen: 0, smokeT: 0, smokeEmit: false, wreckSpin: 0, slot,
+      wheelSpin: 0, wheelVis: false,
     };
   }
 
@@ -564,7 +567,7 @@ export class Director {
     p.hidden = false;
     p.wreckSpin = rand(-3, 3);
     p.vx *= 0.5; p.vz *= 0.5;
-    fx.explosion(p.x, 0.6, p.z);
+    fx.explosion(p.x, 0.6, p.z, p.type === 'TRUCK' || p.type === 'SUV');
     this.stats.totalWrecked++;
     if (byPlayer) {
       this.events.push({ t: 'wreck', x: p.x, z: p.z, byPlayer: true });

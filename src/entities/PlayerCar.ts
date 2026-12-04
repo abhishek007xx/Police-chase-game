@@ -25,6 +25,7 @@ export class PlayerCar {
   driftMeters = 0;    // accumulated drift distance this run
   driftNitroPool = 0; // nitro earned by drifting (consumed by Game)
   grip = PLAYER.grip; // live grip value (smoothed)
+  steerSmooth = 0;    // smoothed steering input (attack/release rates)
   private prevHandbrake = 0;
 
   health = PLAYER.health;
@@ -61,6 +62,7 @@ export class PlayerCar {
     this.driftMeters = 0;
     this.driftNitroPool = 0;
     this.grip = PLAYER.grip;
+    this.steerSmooth = 0;
     this.prevHandbrake = 0;
     this.health = PLAYER.health;
     this.nitro = PLAYER.nitroMax;
@@ -140,12 +142,18 @@ export class PlayerCar {
     const topSpeed = (this.nitroActive ? 66 : 52) * speedCapMul;
     this.vF = clamp(this.vF, -P.reverseTop, topSpeed);
 
-    // ================================================================
+    // ---- steering input smoothing (keyboard): ramps in fast enough to
+    // initiate a drift, releases quicker so counter-steer bites instantly
+    const steerTarget = clamp(this.inSteer, -1, 1);
+    const sRate = Math.abs(steerTarget) > Math.abs(this.steerSmooth) ? 7.5 : 11;
+    this.steerSmooth += clamp(steerTarget - this.steerSmooth, -sRate * dt, sRate * dt);
+    const steer = this.steerSmooth;
+
     // ---- lateral grip / DRIFT (breakaway model with hysteresis) ----
     // ================================================================
     const slide = Math.abs(this.vL);
     // heavy throttle + steering at speed = power oversteer (loosens rear)
-    const powerSlide = this.inThrottle > 0.5 && Math.abs(this.inSteer) > 0.42
+    const powerSlide = this.inThrottle > 0.5 && Math.abs(steer) > 0.42
       && this.vF > 20 && !this.airborne;
 
     // target grip from driver inputs
@@ -171,7 +179,7 @@ export class PlayerCar {
 
     // handbrake kick: a fresh press at speed throws the rear out instantly
     if (this.inHandbrake > 0.5 && this.prevHandbrake <= 0.5 && this.vF > 9) {
-      const kickDir = this.inSteer !== 0 ? Math.sign(this.inSteer)
+      const kickDir = steer !== 0 ? Math.sign(steer)
         : Math.sign(this.vL || 1);
       this.vL += kickDir * Math.min(7, this.vF * P.kickGain);
       this.grip = Math.min(this.grip, P.driftGrip * 0.7);
@@ -180,13 +188,13 @@ export class PlayerCar {
 
     // throttle-oversteer: power extends an established slide
     if (this.drifting && this.inThrottle > 0.4 && this.vF > 10) {
-      const dir = Math.sign(this.vL || this.inSteer || 1);
+      const dir = Math.sign(this.vL || steer || 1);
       this.vL += dir * P.powerSlideGain * this.inThrottle * dt;
     }
 
     // handbrake hold + steering keeps feeding lateral velocity
-    if (this.inHandbrake > 0.5 && Math.abs(this.inSteer) > 0.25 && this.vF > 7) {
-      this.vL += this.vF * 1.05 * this.inSteer * dt * 1.45;
+    if (this.inHandbrake > 0.5 && Math.abs(steer) > 0.25 && this.vF > 7) {
+      this.vL += this.vF * 1.05 * steer * dt * 1.45;
       this.vF *= (1 - P.driftScrub * dt);
     }
 
@@ -202,20 +210,33 @@ export class PlayerCar {
     const steerRate = 2.6 / (1 + absVF * 0.05) * driftYawBoost;
     let yawRate = 0;
     if (!this.airborne) {
-      yawRate = this.inSteer * steerRate * clamp(absVF / 8, 0, 1) * Math.sign(this.vF || 1);
+      yawRate = steer * steerRate * clamp(absVF / 8, 0, 1) * Math.sign(this.vF || 1);
     } else {
-      yawRate = this.inSteer * 0.7;
+      yawRate = steer * 0.7;
     }
     this.heading = wrapAngle(this.heading + yawRate * dt);
     // visual steer angle (bigger lock while drifting, looks planted)
     const steerLock = this.drifting ? 0.42 : clamp(0.5 - absVF * 0.007, 0.14, 0.5);
-    this.steerAngle = this.inSteer * steerLock;
+    this.steerAngle = steer * steerLock;
 
     // recompose velocity
     const nfx = Math.sin(this.heading), nfz = Math.cos(this.heading);
     const nlx = nfz, nlz = -nfx;
     this.vx = nfx * this.vF + nlx * this.vL;
     this.vz = nfz * this.vF + nlz * this.vL;
+
+    // ---- spin-recovery assist: past ~43 degrees of slide, gently yaw the
+    // car back toward its travel vector so wild slides stay catchable and
+    // satisfying to save (arcade forgiveness, never a hard snap)
+    if (!this.airborne && this.speed > 6) {
+      const slipMag = Math.abs(this.driftAngle);
+      if (slipMag > 0.75) {
+        const velYaw = Math.atan2(this.vx, this.vz);
+        const corr = wrapAngle(velYaw - this.heading) * clamp01((slipMag - 0.75) / 0.6);
+        this.heading = wrapAngle(this.heading + clamp(corr, -1.2, 1.2) * 1.1 * dt);
+        this.vL *= Math.exp(-0.9 * dt);
+      }
+    }
 
     // ---- drift derived state / rewards ----
     this.driftAngle = this.speed > 4
@@ -276,7 +297,7 @@ export class PlayerCar {
 
     // visual roll & pitch (stronger lean while drifting)
     const driftRoll = clamp(-this.vL * 0.022, -0.26, 0.26);
-    const targetRoll = clamp(driftRoll - this.inSteer * clamp(this.vF / 40, 0, 1) * 0.10, -0.30, 0.30);
+    const targetRoll = clamp(driftRoll - steer * clamp(this.vF / 40, 0, 1) * 0.10, -0.30, 0.30);
     const targetPitch = clamp((this.inBrake > 0 && this.vF > 2 ? 0.05 : this.inThrottle > 0 ? -0.03 : 0) + (this.airborne ? clamp(this.vy * 0.012, -0.16, 0.22) : 0), -0.2, 0.2);
     this.roll += (targetRoll - this.roll) * Math.min(1, 8 * dt);
     this.pitch += (targetPitch - this.pitch) * Math.min(1, 6 * dt);

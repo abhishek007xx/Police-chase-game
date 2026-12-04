@@ -2,6 +2,7 @@
 // elevated expressway visuals, sky, environment reflections, world collisions.
 
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   PITCH, LINES_HALF, EXTENT, WALL, ROAD_HALF,
 } from '../core/Config';
@@ -29,6 +30,7 @@ export class City {
   private tunnelLights: THREE.PointLight[] = [];
   private rainMat!: THREE.ShaderMaterial;
   private rainMesh!: THREE.LineSegments;
+  private beaconMesh: THREE.InstancedMesh | null = null;
 
   constructor() {
     this.staticHash = new SpatialHash(48);
@@ -43,7 +45,12 @@ export class City {
     this.buildSky();
     this.buildGround();
     this.buildRoadMarkings();
-    this.buildBuildings();
+    const defs = this.buildBuildings();
+    this.buildSidewalks();
+    this.buildStreetlights();
+    this.buildShopSigns(defs);
+    this.buildRooftops(defs);
+    this.buildParkedCars();
     this.buildPerimeter();
     this.buildTunnels();
     this.buildExpressway();
@@ -154,7 +161,7 @@ export class City {
     const g = new THREE.Mesh(
       new THREE.PlaneGeometry(WALL * 2 + 40, WALL * 2 + 40),
       new THREE.MeshStandardMaterial({
-        color: 0x0d1119, metalness: 0.8, roughness: 0.16, envMapIntensity: 1.25,
+        color: 0x0d1119, metalness: 0.82, roughness: 0.13, envMapIntensity: 1.45,
       })
     );
     g.rotation.x = -Math.PI / 2;
@@ -240,7 +247,7 @@ export class City {
     this.staticHash.insert({ x, z, aabb: { minX: x - w / 2, maxX: x + w / 2, minZ: z - d / 2, maxZ: z + d / 2 } }, half);
   }
 
-  private buildBuildings(): void {
+  private buildBuildings(): { x: number; z: number; w: number; d: number; h: number; district: number }[] {
     const tmpMat4 = new THREE.Matrix4();
     const tmpQ = new THREE.Quaternion();
     const tmpP = new THREE.Vector3();
@@ -289,7 +296,7 @@ export class City {
 
     // instanced boxes
     const boxGeo = new THREE.BoxGeometry(1, 1, 1);
-    const boxMat = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.55, roughness: 0.42, envMapIntensity: 0.35 });
+    const boxMat = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.55, roughness: 0.38, envMapIntensity: 0.55 });
     const inst = new THREE.InstancedMesh(boxGeo, boxMat, defs.length);
     inst.frustumCulled = false;
 
@@ -311,9 +318,9 @@ export class City {
       tmpMat4.compose(tmpP, tmpQ, tmpS);
       inst.setMatrixAt(i, tmpMat4);
       const shade = 0.5 + hash01(i * 3.7) * 0.5;
-      if (b.district === 0) tmpC.setRGB(0.030 * shade, 0.040 * shade, 0.070 * shade);
-      else if (b.district === 1) tmpC.setRGB(0.036 * shade, 0.030 * shade, 0.060 * shade);
-      else tmpC.setRGB(0.040 * shade, 0.036 * shade, 0.052 * shade);
+      if (b.district === 0) tmpC.setRGB(0.055 * shade, 0.07 * shade, 0.125 * shade);
+      else if (b.district === 1) tmpC.setRGB(0.068 * shade, 0.055 * shade, 0.105 * shade);
+      else tmpC.setRGB(0.07 * shade, 0.065 * shade, 0.09 * shade);
       inst.setColorAt(i, tmpC);
 
       // edges
@@ -334,8 +341,8 @@ export class City {
         for (let v = 0; v < 2; v++) edgeCol.push(r, g, bl);
       }
 
-      // window stripes on tall buildings
-      if (b.h > 26 && hash01(i * 5.3) < 0.55) {
+      // window stripes on mid+ buildings (two faces for richer facades)
+      if (b.h > 22 && hash01(i * 5.3) < 0.75) {
         const floors = Math.floor((b.h - 10) / 5);
         const faces: { ry: number; ox: number; oz: number }[] = [
           { ry: 0, ox: 0, oz: b.d / 2 + 0.14 },
@@ -343,16 +350,19 @@ export class City {
           { ry: Math.PI / 2, ox: b.w / 2 + 0.14, oz: 0 },
           { ry: -Math.PI / 2, ox: -b.w / 2 - 0.14, oz: 0 },
         ];
-        const f = faces[randInt(0, 3)];
-        for (let fl = 0; fl < floors; fl++) {
-          if (hash01(i * 13.7 + fl) < 0.42) continue;
-          const y = 8 + fl * 5;
-          const wLen = Math.min(b.w, b.d) * rand(0.4, 0.8);
-          const lit = hash01(i * 7.9 + fl * 2.1);
-          const c = lit < 0.55 ? new THREE.Color(0.05, 0.28, 0.34)
-            : lit < 0.85 ? new THREE.Color(0.22, 0.07, 0.26)
-            : new THREE.Color(0.30, 0.24, 0.06);
-          winDefs.push({ x: b.x + f.ox, y, z: b.z + f.oz, w: wLen, ry: f.ry, c });
+        const f0 = randInt(0, 3);
+        const picked = [faces[f0], faces[(f0 + 2) % 4]];
+        for (const f of picked) {
+          for (let fl = 0; fl < floors; fl++) {
+            if (hash01(i * 13.7 + fl) < 0.42) continue;
+            const y = 8 + fl * 5;
+            const wLen = Math.min(b.w, b.d) * rand(0.4, 0.8);
+            const lit = hash01(i * 7.9 + fl * 2.1);
+            const c = lit < 0.55 ? new THREE.Color(0.05, 0.28, 0.34)
+              : lit < 0.85 ? new THREE.Color(0.22, 0.07, 0.26)
+              : new THREE.Color(0.30, 0.24, 0.06);
+            winDefs.push({ x: b.x + f.ox, y, z: b.z + f.oz, w: wLen, ry: f.ry, c });
+          }
         }
       }
     }
@@ -382,6 +392,7 @@ export class City {
 
     // billboards with canvas text
     this.buildBillboards(defs);
+    return defs;
   }
 
   private buildBillboards(defs: { x: number; z: number; w: number; d: number; h: number }[]): void {
@@ -422,6 +433,319 @@ export class City {
       else { mesh.position.set(b.x - b.w / 2 - 0.3, b.h * 0.72, b.z); mesh.rotation.y = -Math.PI / 2; }
       this.group.add(mesh);
     });
+  }
+
+  // ------------------------------------------------------------------
+  // Sidewalks (merged quads) + curbs (instanced) frame the roads so the
+  // street reads as a street instead of a plane with paint.
+  // ------------------------------------------------------------------
+  private buildSidewalks(): void {
+    const pos: number[] = [];
+    const quadStrip = (x0: number, z0: number, x1: number, z1: number, y: number) => {
+      pos.push(
+        x0, y, z0, x1, y, z0, x1, y, z1,
+        x0, y, z0, x1, y, z1, x0, y, z1,
+      );
+    };
+    const SW = 3.4; // sidewalk width
+    for (let k = -LINES_HALF; k <= LINES_HALF; k++) {
+      const c = k * PITCH;
+      // horizontal roads (run along X): strips north & south of the road
+      for (const s of [-1, 1]) {
+        quadStrip(-EXTENT, c + s * (ROAD_HALF + 0.02), EXTENT, c + s * (ROAD_HALF + SW), 0.024);
+      }
+      // vertical roads (run along Z): strips east & west, tiny height offset
+      for (const s of [-1, 1]) {
+        quadStrip(c + s * (ROAD_HALF + 0.02), -EXTENT, c + s * (ROAD_HALF + SW), EXTENT, 0.031);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+      color: 0x10141f, metalness: 0.3, roughness: 0.55, envMapIntensity: 0.6,
+    }));
+    mesh.frustumCulled = false;
+    this.group.add(mesh);
+
+    // curbs: one instanced box per road-segment side
+    const CURB_LEN = PITCH - ROAD_HALF * 2 - 2;
+    const curbGeo = new THREE.BoxGeometry(0.42, 0.3, CURB_LEN);
+    const curbMat = new THREE.MeshStandardMaterial({ color: 0x1c2436, metalness: 0.3, roughness: 0.55 });
+    const total = (LINES_HALF * 2 + 1) * (LINES_HALF * 2) * 2 * 2;
+    const curbs = new THREE.InstancedMesh(curbGeo, curbMat, total);
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const v = new THREE.Vector3();
+    const sc = new THREE.Vector3(1, 1, 1);
+    let n = 0;
+    for (let k = -LINES_HALF; k <= LINES_HALF; k++) {
+      for (let m = -LINES_HALF; m < LINES_HALF; m++) {
+        const t = (m + 0.5) * PITCH;
+        for (const s of [-1, 1]) {
+          // horizontal roads: curb runs along X
+          v.set(t, 0.15, k * PITCH + s * (ROAD_HALF + 0.21));
+          q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2);
+          m4.compose(v, q, sc);
+          curbs.setMatrixAt(n++, m4);
+          // vertical roads: curb runs along Z
+          v.set(k * PITCH + s * (ROAD_HALF + 0.21), 0.15, t);
+          q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0);
+          m4.compose(v, q, sc);
+          curbs.setMatrixAt(n++, m4);
+        }
+      }
+    }
+    curbs.count = n;
+    curbs.instanceMatrix.needsUpdate = true;
+    curbs.frustumCulled = false;
+    this.group.add(curbs);
+  }
+
+  // ------------------------------------------------------------------
+  // Streetlights: instanced pole+arm+head with a warm/cool neon mix and
+  // light pools on the asphalt (fake, additive decals).
+  // ------------------------------------------------------------------
+  private buildStreetlights(): void {
+    const sets: { x: number; z: number; rot: number }[] = [];
+    const L = 6;
+    for (let k = -L; k <= L; k++) {
+      for (let m = -LINES_HALF; m < LINES_HALF; m++) {
+        const t = (m + 0.5) * PITCH + rand(-5, 5);
+        const side = (m % 2 === 0) ? 1 : -1;
+        // horizontal road (along X) at z = k*PITCH: arm points -z when side=+1
+        if (Math.hypot(t, k * PITCH) < 660) {
+          sets.push({ x: t, z: k * PITCH + side * (ROAD_HALF + 1.5), rot: side > 0 ? 0 : Math.PI });
+        }
+        if (Math.hypot(k * PITCH, t) < 660) {
+          sets.push({ x: k * PITCH + side * (ROAD_HALF + 1.5), z: t, rot: side > 0 ? Math.PI / 2 : -Math.PI / 2 });
+        }
+      }
+    }
+    if (sets.length === 0) return;
+
+    // pole + arm geometry (arm toward -Z locally, head at its tip)
+    const pole = new THREE.CylinderGeometry(0.13, 0.2, 5.4, 6);
+    pole.translate(0, 2.7, 0);
+    const arm = new THREE.BoxGeometry(0.16, 0.12, 2.0);
+    arm.translate(0, 5.32, -1.0);
+    const lampGeo = mergeGeometries([pole, arm])!;
+    const lampMat = new THREE.MeshStandardMaterial({ color: 0x5a6890, metalness: 0.7, roughness: 0.35, envMapIntensity: 1.2 });
+    const poles = new THREE.InstancedMesh(lampGeo, lampMat, sets.length);
+
+    // emissive head (per-instance warm/cool tint)
+    const headGeo = new THREE.BoxGeometry(0.55, 0.14, 0.3);
+    const heads = new THREE.InstancedMesh(headGeo, new THREE.MeshBasicMaterial({ color: 0xffffff }), sets.length);
+    // additive light pool on the road
+    const poolTex = this.radialTexture('rgba(190,225,255,0.5)', 'rgba(120,180,255,0)');
+    const poolGeo = new THREE.PlaneGeometry(6.4, 6.4);
+    poolGeo.rotateX(-Math.PI / 2);
+    const pools = new THREE.InstancedMesh(poolGeo, new THREE.MeshBasicMaterial({
+      map: poolTex, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false,
+    }), sets.length);
+
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const v = new THREE.Vector3();
+    const sc = new THREE.Vector3(1, 1, 1);
+    const c = new THREE.Color();
+    for (let i = 0; i < sets.length; i++) {
+      const s = sets[i];
+      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), s.rot);
+      v.set(s.x, 0, s.z);
+      m4.compose(v, q, sc);
+      poles.setMatrixAt(i, m4);
+      // head at arm tip (local 0,5.3,-1.85) rotated
+      const hx = s.x + Math.sin(s.rot + Math.PI) * 1.85;
+      const hz = s.z + Math.cos(s.rot + Math.PI) * 1.85;
+      m4.compose(v.set(hx, 5.28, hz), q.identity(), sc);
+      heads.setMatrixAt(i, m4);
+      pools.setMatrixAt(i, m4.compose(v.set(hx, 0.045, hz), q.identity(), sc));
+      const warm = Math.random() < 0.5;
+      heads.setColorAt(i, c.setRGB(warm ? 2.2 : 1.1, warm ? 1.9 : 2.0, warm ? 1.4 : 2.6));
+      pools.setColorAt(i, c.setRGB(warm ? 0.7 : 0.25, warm ? 0.62 : 0.65, warm ? 0.5 : 1.0));
+    }
+    poles.instanceMatrix.needsUpdate = true;
+    heads.instanceMatrix.needsUpdate = true;
+    pools.instanceMatrix.needsUpdate = true;
+    for (const m of [pools]) m.renderOrder = 1;
+    for (const m of [poles, heads, pools]) { m.frustumCulled = false; this.group.add(m); }
+  }
+
+  // soft radial glow texture helper
+  private radialTexture(inner: string, outer: string): THREE.CanvasTexture {
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = 64;
+    const g = cv.getContext('2d')!;
+    const grad = g.createRadialGradient(32, 32, 2, 32, 32, 31);
+    grad.addColorStop(0, inner);
+    grad.addColorStop(1, outer);
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 64, 64);
+    return new THREE.CanvasTexture(cv);
+  }
+
+  // ------------------------------------------------------------------
+  // Street-level neon shop signs on building faces near the road.
+  // ------------------------------------------------------------------
+  private buildShopSigns(defs: { x: number; z: number; w: number; d: number; h: number }[]): void {
+    const picked = defs.filter(b => b.h > 13 && b.h < 90 && Math.hypot(b.x, b.z) < 680 && Math.random() < 0.16);
+    if (picked.length === 0) return;
+    // generic neon sign texture (frame + glyph-ish bars), tinted per instance
+    const cv = document.createElement('canvas');
+    cv.width = 128; cv.height = 64;
+    const g = cv.getContext('2d')!;
+    g.fillStyle = '#05070c';
+    g.fillRect(0, 0, 128, 64);
+    g.strokeStyle = '#ffffff';
+    g.lineWidth = 5;
+    g.strokeRect(6, 6, 116, 52);
+    g.fillStyle = '#ffffff';
+    for (let i = 0; i < 3; i++) {
+      const bx = 16 + Math.random() * 80;
+      g.fillRect(bx, 16 + i * 14, 20 + Math.random() * 60, 6);
+    }
+    g.fillRect(14, 46, 100, 4);
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+
+    const geo = new THREE.PlaneGeometry(3.4, 1.5);
+    const inst = new THREE.InstancedMesh(geo, new THREE.MeshBasicMaterial({
+      map: tex, transparent: true, opacity: 0.96, side: THREE.DoubleSide,
+    }), picked.length);
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const v = new THREE.Vector3();
+    const sc = new THREE.Vector3(1, 1, 1);
+    const c = new THREE.Color();
+    const PALETTE: [number, number, number][] = [
+      [0.2, 1.5, 1.7], [1.7, 0.25, 1.2], [1.0, 0.5, 1.8], [1.8, 1.2, 0.3],
+    ];
+    for (let i = 0; i < picked.length; i++) {
+      const b = picked[i];
+      const face = randInt(0, 3);
+      let x = b.x, z = b.z, ry = 0;
+      const y = rand(4.5, 14);
+      if (face === 0) { z += b.d / 2 + 0.16; ry = 0; }
+      else if (face === 1) { z -= b.d / 2 + 0.16; ry = Math.PI; }
+      else if (face === 2) { x += b.w / 2 + 0.16; ry = Math.PI / 2; }
+      else { x -= b.w / 2 + 0.16; ry = -Math.PI / 2; }
+      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), ry);
+      v.set(x, y, z);
+      m4.compose(v, q, sc);
+      inst.setMatrixAt(i, m4);
+      const p = PALETTE[randInt(0, 3)];
+      inst.setColorAt(i, c.setRGB(p[0], p[1], p[2]));
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    inst.frustumCulled = false;
+    this.group.add(inst);
+  }
+
+  // ------------------------------------------------------------------
+  // Rooftop life: blinking aviation beacons + AC/HVAC boxes.
+  // ------------------------------------------------------------------
+  private buildRooftops(defs: { x: number; z: number; w: number; d: number; h: number }[]): void {
+    // beacons on tall towers
+    const tall = defs.filter(b => b.h > 52);
+    if (tall.length > 0) {
+      const geo = new THREE.BoxGeometry(0.42, 0.55, 0.42);
+      this.beaconMesh = new THREE.InstancedMesh(geo, new THREE.MeshBasicMaterial({
+        color: new THREE.Color(2.4, 0.2, 0.3),
+      }), tall.length);
+      const m4 = new THREE.Matrix4();
+      const v = new THREE.Vector3();
+      const q = new THREE.Quaternion();
+      const sc = new THREE.Vector3(1, 1, 1);
+      for (let i = 0; i < tall.length; i++) {
+        const b = tall[i];
+        v.set(b.x + rand(-b.w / 4, b.w / 4), b.h + 0.3, b.z + rand(-b.d / 4, b.d / 4));
+        m4.compose(v, q, sc);
+        this.beaconMesh!.setMatrixAt(i, m4);
+      }
+      this.beaconMesh!.instanceMatrix.needsUpdate = true;
+      this.beaconMesh!.frustumCulled = false;
+      this.group.add(this.beaconMesh!);
+    }
+    // AC boxes on mid+ roofs
+    const mid = defs.filter(b => b.h > 18);
+    const cnt = Math.min(900, mid.length * 2);
+    if (cnt > 0) {
+      const geo = new THREE.BoxGeometry(1.7, 0.85, 1.15);
+      const inst = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({
+        color: 0x0b0e16, metalness: 0.4, roughness: 0.7,
+      }), cnt);
+      const m4 = new THREE.Matrix4();
+      const v = new THREE.Vector3();
+      const q = new THREE.Quaternion();
+      const sc = new THREE.Vector3(1, 1, 1);
+      for (let i = 0; i < cnt; i++) {
+        const b = mid[i % mid.length];
+        v.set(b.x + rand(-b.w / 3, b.w / 3), b.h + 0.42, b.z + rand(-b.d / 3, b.d / 3));
+        m4.compose(v, q, sc);
+        inst.setMatrixAt(i, m4);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.frustumCulled = false;
+      this.group.add(inst);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Parked cars along the kerb: street life + knockable-looking obstacles
+  // (static colliders - the physics resolveCircle treats them as walls).
+  // ------------------------------------------------------------------
+  private buildParkedCars(): void {
+    const N = 120;
+    const bodyGeo = new THREE.BoxGeometry(1.9, 1.0, 4.4);
+    bodyGeo.translate(0, 0.62, 0);
+    const cabGeo = new THREE.BoxGeometry(1.7, 0.62, 2.2);
+    cabGeo.translate(0, 1.42, -0.2);
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.55, roughness: 0.4, envMapIntensity: 0.8 });
+    const bodies = new THREE.InstancedMesh(bodyGeo, bodyMat, N);
+    const cabins = new THREE.InstancedMesh(cabGeo, new THREE.MeshStandardMaterial({
+      color: 0x0a0e14, metalness: 0.2, roughness: 0.25, envMapIntensity: 1.2,
+    }), N);
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const v = new THREE.Vector3();
+    const sc = new THREE.Vector3(1, 1, 1);
+    const c = new THREE.Color();
+    let n = 0;
+    for (let i = 0; i < N * 3 && n < N; i++) {
+      const k = randInt(-LINES_HALF, LINES_HALF);
+      const m = randInt(-LINES_HALF, LINES_HALF - 1);
+      const t = (m + 0.5) * PITCH + rand(-24, 24);
+      const side = Math.random() < 0.5 ? 1 : -1;
+      const alongX = Math.random() < 0.5;
+      let x: number, z: number, heading: number;
+      if (alongX) { x = t; z = k * PITCH + side * (ROAD_HALF - 1.9); heading = Math.PI / 2; }
+      else { x = k * PITCH + side * (ROAD_HALF - 1.9); z = t; heading = 0; }
+      if (Math.hypot(x, z) > 700) continue;
+      if (Math.abs(x) < 30 && Math.abs(z) < 30) continue; // keep spawn plaza clear
+      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), heading);
+      v.set(x, 0, z);
+      m4.compose(v, q, sc);
+      bodies.setMatrixAt(n, m4);
+      cabins.setMatrixAt(n, m4);
+      const shade = rand(0.5, 1);
+      const hue = Math.random();
+      if (hue < 0.4) c.setRGB(0.09 * shade, 0.12 * shade, 0.19 * shade);
+      else if (hue < 0.7) c.setRGB(0.16 * shade, 0.1 * shade, 0.14 * shade);
+      else c.setRGB(0.1 * shade, 0.16 * shade, 0.15 * shade);
+      bodies.setColorAt(n, c);
+      this.staticHash.insert({
+        x, z, aabb: {
+          minX: x - (alongX ? 1.1 : 2.3), maxX: x + (alongX ? 1.1 : 2.3),
+          minZ: z - (alongX ? 2.3 : 1.1), maxZ: z + (alongX ? 2.3 : 1.1),
+        },
+      }, 2.6);
+      n++;
+    }
+    bodies.count = cabins.count = n;
+    bodies.instanceMatrix.needsUpdate = true;
+    cabins.instanceMatrix.needsUpdate = true;
+    for (const mesh of [bodies, cabins]) { mesh.frustumCulled = false; this.group.add(mesh); }
   }
 
   // ------------------------------------------------------------------
@@ -796,6 +1120,8 @@ export class City {
     // rain follows the camera
     this.rainMesh.position.set(camX, 0, camZ);
     this.rainMat.uniforms.uTime.value = time;
+    // rooftop beacons blink (aviation style)
+    if (this.beaconMesh) this.beaconMesh.visible = (time % 1.5) < 0.14;
     // subtle flicker on a few billboards
     for (let i = 0; i < this.billboardMats.length; i++) {
       if (hash01(i) < 0.3) {

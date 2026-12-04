@@ -14,6 +14,16 @@ const STREAK_CAP = 64;
 export class Effects {
   private scene: THREE.Scene;
 
+  // explosion shockwave rings + light flashes
+  private rings: THREE.Mesh[] = [];
+  private ringLife: number[] = [];
+  private ringMax: number[] = [];
+  private ringSize: number[] = [];
+  private ringHead = 0;
+  private boomLights: THREE.PointLight[] = [];
+  private boomLife: number[] = [];
+  private boomHead = 0;
+
   // additive sparks
   private sparkGeo!: THREE.BufferGeometry;
   private sparkPos!: Float32Array;
@@ -69,6 +79,7 @@ export class Effects {
     this.buildFlashes();
     this.buildSkids();
     this.buildStreaks();
+    this.buildShock();
   }
 
   private buildSparks(): void {
@@ -271,6 +282,31 @@ export class Effects {
     }
   }
 
+  private buildShock(): void {
+    const geo = new THREE.RingGeometry(0.92, 1, 40);
+    geo.rotateX(-Math.PI / 2);
+    for (let i = 0; i < 7; i++) {
+      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+        color: 0xffc27d, transparent: true, opacity: 0, blending: THREE.AdditiveBlending,
+        depthWrite: false, side: THREE.DoubleSide,
+      }));
+      m.visible = false;
+      m.frustumCulled = false;
+      this.scene.add(m);
+      this.rings.push(m);
+      this.ringLife.push(0);
+      this.ringMax.push(1);
+      this.ringSize.push(12);
+    }
+    for (let i = 0; i < 3; i++) {
+      const l = new THREE.PointLight(0xffa050, 0, 60, 1.6);
+      l.visible = false;
+      this.scene.add(l);
+      this.boomLights.push(l);
+      this.boomLife.push(0);
+    }
+  }
+
   spawnFlash(x: number, y: number, z: number, size: number): void {
     const idx = this.flashHead;
     this.flashHead = (this.flashHead + 1) % FLASH_CAP;
@@ -282,11 +318,31 @@ export class Effects {
     this.flashLife[idx] = 0.16;
   }
 
-  explosion(x: number, y: number, z: number): void {
-    this.spawnSpark(x, y + 0.6, z, 80, 6, 16, true);
-    this.spawnSmoke(x, y + 0.8, z, 16);
-    this.spawnFlash(x, y + 0.7, z, 14);
-    this.spawnDebris(x, y, z, 10, 9);
+  explosion(x: number, y: number, z: number, big = false): void {
+    this.spawnSpark(x, y + 0.6, z, big ? 120 : 70, 6, big ? 20 : 15, true);
+    this.spawnSmoke(x, y + 0.8, z, big ? 22 : 14, false, 0.1);
+    this.spawnFlash(x, y + 0.7, z, big ? 18 : 13);
+    this.spawnDebris(x, y, z, big ? 18 : 9, big ? 13 : 8);
+    // shockwave ring
+    const ri = this.ringHead;
+    this.ringHead = (this.ringHead + 1) % this.rings.length;
+    const ring = this.rings[ri];
+    ring.position.set(x, 0.25, z);
+    ring.scale.setScalar(0.4);
+    ring.visible = true;
+    (ring.material as THREE.MeshBasicMaterial).opacity = big ? 0.9 : 0.65;
+    this.ringLife[ri] = big ? 0.85 : 0.55;
+    this.ringMax[ri] = big ? 0.85 : 0.55;
+    this.ringSize[ri] = big ? 17 : 12;
+    // dynamic light flash
+    const bi = this.boomHead;
+    this.boomHead = (this.boomHead + 1) % this.boomLights.length;
+    const l = this.boomLights[bi];
+    l.position.set(x, y + 1.5, z);
+    l.intensity = big ? 320 : 160;
+    l.distance = big ? 70 : 48;
+    l.visible = true;
+    this.boomLife[bi] = 0.5;
   }
 
   // drift skid marks; call when sliding with world positions of rear wheels
@@ -414,6 +470,25 @@ export class Effects {
       }
     }
 
+    // shockwave rings + boom lights
+    for (let i = 0; i < this.rings.length; i++) {
+      if (this.ringLife[i] <= 0) continue;
+      this.ringLife[i] -= dt;
+      const ring = this.rings[i];
+      const maxL = this.ringMax[i];
+      const t = 1 - Math.max(0, this.ringLife[i]) / maxL;
+      ring.scale.setScalar(0.4 + t * this.ringSize[i]);
+      (ring.material as THREE.MeshBasicMaterial).opacity = Math.max(0, this.ringLife[i] / maxL) * 0.7;
+      if (this.ringLife[i] <= 0) ring.visible = false;
+    }
+    for (let i = 0; i < this.boomLights.length; i++) {
+      if (this.boomLife[i] <= 0) continue;
+      this.boomLife[i] -= dt;
+      const l = this.boomLights[i];
+      l.intensity *= Math.exp(-7 * dt);
+      if (this.boomLife[i] <= 0 || l.intensity < 1) { l.visible = false; l.intensity = 0; this.boomLife[i] = 0; }
+    }
+
     // skid fade
     const skidMat = (this as any).skidMat;
     if (skidMat) skidMat.uniforms.uTime.value = time;
@@ -449,6 +524,8 @@ export class Effects {
     for (let i = 0; i < DEBRIS_CAP; i++) this.debrisData[i].life = 0;
     for (let i = 0; i < FLASH_CAP; i++) { this.flashLife[i] = 0; this.flashMeshes[i].visible = false; }
     for (let i = 0; i < STREAK_CAP; i++) this.streakData[i].life = 0;
+    for (let i = 0; i < this.rings.length; i++) { this.ringLife[i] = 0; this.rings[i].visible = false; }
+    for (let i = 0; i < this.boomLights.length; i++) { this.boomLife[i] = 0; this.boomLights[i].visible = false; this.boomLights[i].intensity = 0; }
     for (let i = 0; i < this.skidAlpha.length; i++) this.skidAlpha[i] = 0;
     (this.skidGeo.attributes.alpha as THREE.BufferAttribute).needsUpdate = true;
     this.lastSkid = null;

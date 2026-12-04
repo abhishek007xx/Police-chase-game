@@ -38,6 +38,8 @@ export interface PoliceEnt {
   smokeEmit: boolean;
   wreckSpin: number;
   slot: number;           // instanced mesh slot
+  wheelSpin: number;      // accumulated wheel rotation (radians)
+  wheelVis: boolean;      // wheels currently rendered
 }
 
 export interface DroneState {
