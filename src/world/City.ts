@@ -19,6 +19,8 @@ export class City {
 
   ramps: RampDef[] = [];
   barriers: Barrier[] = [];
+  // roofed zones (tunnels, underpasses) that block the eye in the sky
+  coveredZones: Aabb[] = [];
   private staticHash: SpatialHash<{ x: number; z: number; aabb: Aabb }>;
   private barrierHash: SpatialHash<Barrier>;
   private buildings: { x: number; z: number; w: number; d: number; h: number }[] = [];
@@ -777,6 +779,13 @@ export class City {
       { x: 2.5 * PITCH, z: -5 * PITCH },
       { x: -6.5 * PITCH, z: 7 * PITCH },
     ];
+    for (const d of defs) {
+      const L = PITCH, W = 21;
+      this.coveredZones.push({
+        minX: d.x - L / 2, maxX: d.x + L / 2,
+        minZ: d.z - W / 2 - 1, maxZ: d.z + W / 2 + 1,
+      });
+    }
     const wallMat = new THREE.MeshStandardMaterial({ color: 0x04060b, metalness: 0.7, roughness: 0.4 });
     const stripMat = new THREE.MeshBasicMaterial({ color: 0x00c8ff });
     for (const d of defs) {
@@ -820,6 +829,8 @@ export class City {
   // ------------------------------------------------------------------
   private buildExpressway(): void {
     const z = 7 * PITCH;
+    // ground under the deck is roofed: another line-of-sight breaker
+    this.coveredZones.push({ minX: -420, maxX: 420, minZ: z - 10, maxZ: z + 10 });
     const deckMat = new THREE.MeshStandardMaterial({ color: 0x05070d, metalness: 0.65, roughness: 0.45 });
     const magenta = new THREE.MeshBasicMaterial({ color: 0xff2bd6 });
     const deck = new THREE.Mesh(new THREE.BoxGeometry(840, 1.6, 18), deckMat);
@@ -1070,6 +1081,15 @@ export class City {
   private qOut: { x: number; z: number; aabb: Aabb }[] = [];
 
   // resolve a circle against static AABBs; returns contact list (max 4)
+  // is the point under cover (tunnel / overpass deck): breaks line of sight
+  isCovered(x: number, z: number): boolean {
+    for (const c of this.coveredZones) {
+      if (x >= c.minX && x <= c.maxX && z >= c.minZ && z <= c.maxZ) return true;
+    }
+    return false;
+  }
+
+  // ------------------------------------------------------------------
   resolveCircle(x: number, z: number, r: number, out: Contact[]): Contact[] {
     out.length = 0;
     this.staticHash.query(x, z, r + 1, this.qOut);

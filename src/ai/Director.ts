@@ -7,7 +7,7 @@
 
 import {
   HEAT_TIERS, POLICE_TYPES, MAX_POLICE_HARD_CAP, WALL, PITCH,
-  PIT, RAM, BOX, SPIKE,
+  PIT, RAM, BOX, SPIKE, ROLLBLOCK, LOS, ROUTE_MEM, HOLDOFF, UNDERCOVER,
 } from '../core/Config';
 import { SpatialHash } from '../utils/SpatialHash';
 import { rand, randInt, clamp, dist, choice, headingOf } from '../utils/math';
@@ -23,6 +23,9 @@ export interface DirectorStats {
   wreckedCount: number;
   maxSimultaneous: number;
   totalWrecked: number;
+  boxesEscaped: number;   // box-ins the player drove out of
+  routesLearned: number;  // route-memory-weighted placements made
+  blindTime: number;      // seconds spent under cover (eye lost)
 }
 
 const MAX_SPIKES = 8;
@@ -52,9 +55,23 @@ export class Director {
   private chatterT = 12;
   private boxT = 0;          // how long the player has been slow enough to box
   private boxing = false;    // box-in currently deployed
+  private rollingT = ROLLBLOCK.firstT; // rolling roadblock scheduler
 
   // route anticipation: 8 heading buckets
   private headingBuckets = new Array(8).fill(0.01);
+
+  // per-intersection route memory: node -> turn histogram [E, W, N, S]
+  private routeMem = new Map<number, [number, number, number, number]>();
+
+  // line of sight: the player under cover breaks the coordination feed
+  blind = false;
+  blindT = 0;
+  lastKnownX = 0;
+  lastKnownZ = 0;
+
+  // anti pile-up: pinned player -> hold the ring
+  private pinnedT = 0;
+  private holdOffT = 0;
 
   private nextId = 1;
   private freeEnts: PoliceEnt[] = [];
@@ -66,7 +83,7 @@ export class Director {
   private neighborHash = new SpatialHash<Neighbor>(22);
   private neighborScratch: Neighbor[] = [];
 
-  stats: DirectorStats = { activeCount: 0, wreckedCount: 0, maxSimultaneous: 0, totalWrecked: 0 };
+  stats: DirectorStats = { activeCount: 0, wreckedCount: 0, maxSimultaneous: 0, totalWrecked: 0, boxesEscaped: 0, routesLearned: 0, blindTime: 0 };
 
   constructor(meshes: VehicleMeshes, fx: Effects) {
     this.meshes = meshes;
@@ -106,7 +123,15 @@ export class Director {
     this.boxT = 0;
     this.boxing = false;
     this.headingBuckets.fill(0.01);
-    this.stats = { activeCount: 0, wreckedCount: 0, maxSimultaneous: 0, totalWrecked: 0 };
+    this.routeMem.clear();
+    this.blind = false;
+    this.blindT = 0;
+    this.lastKnownX = 0;
+    this.lastKnownZ = 0;
+    this.pinnedT = 0;
+    this.holdOffT = 0;
+    this.rollingT = ROLLBLOCK.firstT;
+    this.stats = { activeCount: 0, wreckedCount: 0, maxSimultaneous: 0, totalWrecked: 0, boxesEscaped: 0, routesLearned: 0, blindTime: 0 };
     this.events.length = 0;
   }
 
@@ -119,6 +144,27 @@ export class Director {
       this.chatter(`ESCALATING TO ${this.heatName}. ALL AVAILABLE UNITS RESPOND.`);
     }
 
+    // ---- line of sight: tunnels and the overpass blind the eye in the sky ----
+    const covered = city.isCovered(player.x, player.z);
+    if (covered) {
+      this.blindT += dt;
+      this.stats.blindTime += dt;
+    } else {
+      this.blindT = 0;
+      this.lastKnownX = player.x;
+      this.lastKnownZ = player.z;
+    }
+    const wasBlind = this.blind;
+    this.blind = this.blindT > LOS.blindDelay;
+    if (this.blind && !wasBlind) {
+      this.events.push({ t: 'blind' });
+      this.chatter('WE LOST THE LIGHT. HE IS UNDER COVER. CONVERGE ON THE LAST KNOWN.');
+    }
+    if (!this.blind && wasBlind) {
+      this.events.push({ t: 'reacquire' });
+      this.chatter('VISUAL REACQUIRED. HE IS BACK ON OPEN ROAD.');
+    }
+
     // ---- route anticipation ----
     this.biasT -= dt;
     if (this.biasT <= 0) {
@@ -128,6 +174,8 @@ export class Director {
       const b = Math.floor(h / (Math.PI / 4)) % 8;
       this.headingBuckets[b] += 1;
       this.headingBuckets[(b + 1) % 8] += 0.4;
+      // per-intersection memory: which way does the runner turn here?
+      this.recordRoute(player, city);
     }
     const biasedDir = this.pickBiasedDirection();
 
@@ -168,8 +216,8 @@ export class Director {
         this.runTactics(player, time);
       }
 
-      // ---- roadblocks ----
-      if (this.heat >= 2) {
+      // ---- roadblocks (paused while the eye is blind) ----
+      if (this.heat >= 2 && !this.blind) {
         this.roadblockT -= dt;
         if (this.roadblockT <= 0) {
           this.roadblockT = rand(20, 32) - this.aggro * 8 - this.heat;
@@ -178,11 +226,20 @@ export class Director {
       }
 
       // ---- ambushes ----
-      if (this.heat >= 3) {
+      if (this.heat >= 3 && !this.blind) {
         this.ambushT -= dt;
         if (this.ambushT <= 0) {
           this.ambushT = rand(16, 26);
           this.spawnAmbush(player, city);
+        }
+      }
+
+      // ---- rolling roadblocks: a moving wall on the runner's habitual line ----
+      if (this.heat >= ROLLBLOCK.deployHeat && !this.blind) {
+        this.rollingT -= dt;
+        if (this.rollingT <= 0) {
+          this.rollingT = rand(ROLLBLOCK.interval[0], ROLLBLOCK.interval[1]) - this.heat;
+          this.deployRollingBlock(player, city);
         }
       }
 
@@ -205,7 +262,7 @@ export class Director {
       }
 
       // ---- spike strips: deploy, track the player crossing them ----
-      if (this.heat >= 4) {
+      if (this.heat >= 4 && !this.blind) {
         this.spikeT -= dt;
         if (this.spikeT <= 0 && this.spikes.filter(s => s.active).length < 3) {
           this.spikeT = rand(14, 24) - this.heat;
@@ -290,6 +347,7 @@ export class Director {
       this.ctxCache = {
         player, city, graph: city.graph, dt, time,
         lead: this.lead, aggro: this.aggro, heat: this.heat,
+        blind: false, lx: 0, lz: 0,
         neighbors: (x, z, radius, out) => {
           const found = this.neighborHash.query(x, z, radius, this.neighborScratch);
           for (let i = 0; i < found.length; i++) {
@@ -306,6 +364,9 @@ export class Director {
     this.ctxCache.lead = this.lead;
     this.ctxCache.aggro = this.aggro;
     this.ctxCache.heat = this.heat;
+    this.ctxCache.blind = this.blind;
+    this.ctxCache.lx = this.lastKnownX;
+    this.ctxCache.lz = this.lastKnownZ;
     return this.ctxCache;
   }
 
@@ -326,11 +387,15 @@ export class Director {
     }
     if (this.boxing && player.speed > BOX.escapeSpeed) {
       this.boxing = false;
+      this.stats.boxesEscaped++;
       this.chatter('SUSPECT IS MOBILE AGAIN. ALL UNITS, RESUME PURSUIT.');
     }
 
-    // ---- PIT orders ----
-    const pitSlots = this.heat >= 5 ? 4 : this.heat >= 4 ? 3 : this.heat >= 3 ? 2 : this.heat >= 2 ? 1 : 0;
+    // ---- anti pile-up: pinned player -> hold the ring instead of stacking ----
+    this.runAntiPileUp(player, time);
+
+    // ---- PIT orders (the eye must be on him) ----
+    const pitSlots = (this.heat >= 5 && !this.blind) ? 4 : this.heat >= 4 ? 3 : this.heat >= 3 ? 2 : this.heat >= 2 ? 1 : 0;
     const currentPit = this.police.filter(p => p.active && p.role === 'PIT').length;
     if (currentPit < pitSlots && player.speed > 12) {
       const candidates = this.police
@@ -374,6 +439,164 @@ export class Director {
       }
     }
     void time;
+  }
+
+  // ------------------------------------------------------------------
+  // anti pile-up: when the runner is pinned and healthy, most units fall
+  // back to a holding ring so the capture reads as a coordinated cordon,
+  // not an instant demolition pile
+  // ------------------------------------------------------------------
+  private runAntiPileUp(player: PlayerCar, time: number): void {
+    void time;
+    let nearCars = 0;
+    for (const p of this.police) {
+      if (!p.active || p.state !== 'DRIVE' || p.hidden) continue;
+      if (dist(p.x, p.z, player.x, player.z) < HOLDOFF.pinnedRadius) nearCars++;
+    }
+    const pinned = player.speed < HOLDOFF.pinnedSpeed && nearCars >= HOLDOFF.pinnedCars && player.health > 35;
+    this.pinnedT = pinned ? this.pinnedT + 0.9 : Math.max(0, this.pinnedT - 0.9);
+    if (this.pinnedT > HOLDOFF.pinnedTime) {
+      this.pinnedT = 0;
+      this.holdOffT = HOLDOFF.holdSeconds;
+      this.events.push({ t: 'holdoff' });
+      this.chatter('HOLD THE PERIMETER. BACK OFF AND SEAL THE BLOCK. DO NOT PILE ON HIM.');
+      for (const p of this.police) {
+        if (!p.active || p.state !== 'DRIVE') continue;
+        if (p.role === 'RAM' || p.role === 'PIT' || p.role === 'BOX') continue;
+        if (dist(p.x, p.z, player.x, player.z) < 45) p.holdOffT = HOLDOFF.holdSeconds;
+      }
+    }
+    if (player.speed > 8) this.holdOffT = 0;
+    if (this.holdOffT > 0) this.holdOffT -= 0.9;
+  }
+
+  // ------------------------------------------------------------------
+  // per-intersection route memory: where the runner actually turns
+  // ------------------------------------------------------------------
+  private recordRoute(player: PlayerCar, city: City): void {
+    const vx = player.vx, vz = player.vz;
+    if (Math.hypot(vx, vz) < 4) return; // only meaningful travel
+    const node = city.graph.nearestNode(player.x, player.z);
+    const dirIdx = Math.abs(vx) > Math.abs(vz) ? (vx > 0 ? 0 : 1) : (vz > 0 ? 2 : 3);
+    let mem = this.routeMem.get(node);
+    if (!mem) {
+      if (this.routeMem.size >= ROUTE_MEM.maxNodes) {
+        // evict the stalest entry
+        let oldest: number | null = null;
+        let minW = Infinity;
+        for (const [k, m] of this.routeMem) {
+          const w = m[0] + m[1] + m[2] + m[3];
+          if (w < minW) { minW = w; oldest = k; }
+        }
+        if (oldest !== null) this.routeMem.delete(oldest);
+      }
+      mem = [0, 0, 0, 0];
+      this.routeMem.set(node, mem);
+    }
+    for (let i = 0; i < 4; i++) mem[i] *= ROUTE_MEM.decay;
+    mem[dirIdx] = Math.min(24, mem[dirIdx] + 1);
+  }
+
+  // walk the player's probable path: velocity direction biased by their
+  // own recorded habits at each intersection
+  private predictNode(player: PlayerCar, city: City, minD: number, maxD: number): { x: number; z: number; axis: number } {
+    const g = city.graph;
+    let k = Math.round(player.x / PITCH);
+    let m = Math.round(player.z / PITCH);
+    let vx = player.vx, vz = player.vz;
+    if (Math.hypot(vx, vz) < 3) { vx = Math.sin(player.heading); vz = Math.cos(player.heading); }
+    let axis = Math.abs(vx) > Math.abs(vz) ? 0 : 1; // 0: travel along x, 1: along z
+    let sign = axis === 0 ? (vx >= 0 ? 1 : -1) : (vz >= 0 ? 1 : -1);
+    let walked = 0;
+    let learned = false;
+    while (walked < minD && walked < 20 * PITCH) {
+      // options: hold the line, or turn onto the cross road
+      const opts: { dk: number; dm: number; score: number; axis: number; sign: number; memW: number }[] = [];
+      if (axis === 0) {
+        opts.push({ dk: sign, dm: 0, score: 0.22 + Math.abs(vx) * 0.006, axis: 0, sign, memW: 0 });
+        opts.push({ dk: 0, dm: 1, score: 0.02, axis: 1, sign: 1, memW: 0 });
+        opts.push({ dk: 0, dm: -1, score: 0.02, axis: 1, sign: -1, memW: 0 });
+      } else {
+        opts.push({ dk: 0, dm: sign, score: 0.22 + Math.abs(vz) * 0.006, axis: 1, sign, memW: 0 });
+        opts.push({ dk: 1, dm: 0, score: 0.02, axis: 0, sign: 1, memW: 0 });
+        opts.push({ dk: -1, dm: 0, score: 0.02, axis: 0, sign: -1, memW: 0 });
+      }
+      const node = g.nodeIdx(k, m);
+      const mem = this.routeMem.get(node);
+      for (const o of opts) {
+        const dirIdx = o.dk === 1 ? 0 : o.dk === -1 ? 1 : o.dm === 1 ? 2 : 3;
+        if (mem) {
+          const w = mem[dirIdx] / 4;
+          o.score += ROUTE_MEM.weight * w;
+          o.memW = mem[dirIdx];
+        }
+        o.score += Math.random() * 0.25;
+        // keep inside the grid
+        const nk = clamp(k + o.dk, -g.half, g.half);
+        const nm = clamp(m + o.dm, -g.half, g.half);
+        if (nk === k && nm === m) o.score = -1;
+      }
+      let best = opts[0];
+      for (const o of opts) if (o.score > best.score) best = o;
+      if (best.memW >= 2 && best.axis !== axis) learned = true; // habit beat the straight line
+      k = clamp(k + best.dk, -g.half, g.half);
+      m = clamp(m + best.dm, -g.half, g.half);
+      axis = best.axis;
+      sign = best.sign;
+      walked += PITCH;
+    }
+    if (learned) this.stats.routesLearned++;
+    void maxD;
+    return { x: k * PITCH, z: m * PITCH, axis };
+  }
+
+  // ------------------------------------------------------------------
+  // rolling roadblock: a moving wall on the predicted line
+  // ------------------------------------------------------------------
+  private deployRollingBlock(player: PlayerCar, city: City): void {
+    if (player.speed < 14) return; // walls only matter against a moving runner
+    const pred = this.predictNode(player, city, ROLLBLOCK.spawnMin, ROLLBLOCK.spawnMax);
+    const alongX = pred.axis === 0;
+    const travelSign = alongX ? (player.vx >= 0 ? 1 : -1) : (player.vz >= 0 ? 1 : -1);
+    const wallHeading = alongX ? (travelSign > 0 ? 0 : Math.PI) : (travelSign > 0 ? Math.PI / 2 : -Math.PI / 2);
+    for (let layer = 0; layer < ROLLBLOCK.layers; layer++) {
+      for (let i = 0; i < ROLLBLOCK.units; i++) {
+        const lateral = (i - (ROLLBLOCK.units - 1) / 2) * ROLLBLOCK.spread;
+        const deep = layer * ROLLBLOCK.layerGap * travelSign; // further down the runner's line
+        const bx = alongX ? pred.x + deep : pred.x + lateral;
+        const bz = alongX ? pred.z + lateral : pred.z + deep;
+        const type = (this.heat >= 5 && i === 1) ? 'SUV' : 'SEDAN';
+        const p = this.acquire(type, clampWorld(bx), clampWorld(bz), wallHeading, 'ROLLBLOCK');
+        if (p) {
+          p.state = 'DRIVE';
+          p.stateT = 0;
+          p.wallLane = lateral;
+          p.wallLead = dist(bx, bz, player.x, player.z);
+          p.wallT = 0;
+          p.speed = Math.max(10, player.speed * ROLLBLOCK.speedMul);
+          p.vx = Math.sin(wallHeading) * p.speed;
+          p.vz = Math.cos(wallHeading) * p.speed;
+        }
+      }
+    }
+    this.events.push({ t: 'rollingblock' });
+    this.chatter('ROLLING ROADBLOCK FORMING ON HIS LINE. SLOW HIM DOWN NOW.');
+  }
+
+  // ------------------------------------------------------------------
+  // undercover: an unmarked unit breaks cover beside the runner
+  // ------------------------------------------------------------------
+  flipUndercover(x: number, z: number, heading: number): void {
+    const p = this.acquire('SEDAN', clampWorld(x), clampWorld(z), heading, 'CHASE');
+    if (p) {
+      p.state = 'DRIVE';
+      p.speed = 14;
+      p.vx = Math.sin(heading) * 14;
+      p.vz = Math.cos(heading) * 14;
+      p.top = POLICE_TYPES.SEDAN.top * 1.06; // tuned interceptors
+    }
+    this.events.push({ t: 'undercover' });
+    this.chatter('UNDERCOVER UNIT IN CONTACT. LIGHTS ON. DO NOT LOSE HIM.');
   }
 
   private deployBoxIn(player: PlayerCar): void {
@@ -531,6 +754,10 @@ export class Director {
     p.boxSlot = 0;
     p.skill = clamp(0.3 + (this.heat - 1) * 0.08 + Math.random() * 0.25, 0.3, 0.95);
     p.spinT = 0;
+    p.wallLane = 0;
+    p.wallLead = 0;
+    p.wallT = 0;
+    p.holdOffT = 0;
     p.id = this.nextId++;
     this.police.push(p);
     return p;
@@ -556,6 +783,7 @@ export class Director {
       pitSide: 1, pitPhase: 'DONE', pitT: 0,
       ramT: 0, boxSlot: 0,
       skill: 0.5, spinT: 0,
+      wallLane: 0, wallLead: 0, wallT: 0, holdOffT: 0,
     };
   }
 
@@ -617,11 +845,10 @@ export class Director {
 
   // place a spike strip on the player's predicted corridor (no wall of cars)
   private deploySpikeTrap(player: PlayerCar, city: City): void {
-    const pv = Math.abs(player.speed) > 4 ? headingOf(player.vx, player.vz) : player.heading;
-    const node = this.nodeAround(player.x, player.z, pv, 150, 280, 0.4);
-    const nx = node.x, nz = node.z;
+    const pred = this.predictNode(player, city, 150, 280);
+    const nx = pred.x, nz = pred.z;
     if (dist(nx, nz, player.x, player.z) < 120) return;
-    const alongX = city.graph.roadHeadingAt(nx, nz) === 0; // road travels along x
+    const alongX = pred.axis === 0; // road travels along x
     this.placeSpike(nx, nz, alongX);
     this.chatter('SPIKE STRIP DEPLOYED ON HIS LINE. WATCH YOUR TIRES.');
   }
@@ -677,14 +904,13 @@ export class Director {
 
   // ------------------------------------------------------------------
   private spawnRoadblock(player: PlayerCar, city: City): void {
-    // place across a road node ahead of the player's predicted path
-    const pv = Math.abs(player.speed) > 4 ? headingOf(player.vx, player.vz) : player.heading;
-    const node = this.nodeAround(player.x, player.z, pv, 220, 380, 0.55);
-    const nx = node.x, nz = node.z;
+    // place across the road on the runner's predicted (habit-weighted) path
+    const pred = this.predictNode(player, city, 220, 380);
+    const nx = pred.x, nz = pred.z;
     if (dist(nx, nz, player.x, player.z) < 170) return;
     {
       // build the wall — solid at high heat, gaps at low heat
-      const alongX = city.graph.roadHeadingAt(nx, nz) === 0;
+      const alongX = pred.axis === 0;
       const solid = this.heat >= 3;
       const cars = solid ? 6 : 3 + randInt(0, 1);
       for (let i = 0; i < cars; i++) {
@@ -712,13 +938,12 @@ export class Director {
   }
 
   private spawnAmbush(player: PlayerCar, city: City): void {
-    const pv = Math.abs(player.speed) > 4 ? headingOf(player.vx, player.vz) : player.heading;
-    const node = this.nodeAround(player.x, player.z, pv, 180, 340, 0.9);
-    const nx = node.x, nz = node.z;
+    const pred = this.predictNode(player, city, 180, 340);
+    const nx = pred.x, nz = pred.z;
     if (dist(nx, nz, player.x, player.z) < 140) return;
     {
-      const roadH = city.graph.roadHeadingAt(nx, nz);
-      const alongX = roadH === 0;
+      const roadH = pred.axis === 0 ? 0 : Math.PI / 2;
+      const alongX = pred.axis === 0;
       const off = 6.5;
       for (let i = 0; i < 2; i++) {
         const bx = alongX ? nx : nx + (i === 0 ? -off : off);
@@ -743,8 +968,13 @@ export class Director {
   private updateHelis(dt: number, player: PlayerCar, time: number): void {
     for (const h of this.helis) {
       if (!h.active) continue;
-      const tx = player.x + player.vx * 0.9 + Math.sin(time * 0.5) * 8;
-      const tz = player.z + player.vz * 0.9 + Math.cos(time * 0.4) * 8;
+      // blind: hover over the last exposed position instead of the runner
+      const bx = this.blind ? this.lastKnownX : player.x;
+      const bz = this.blind ? this.lastKnownZ : player.z;
+      const bvx = this.blind ? 0 : player.vx;
+      const bvz = this.blind ? 0 : player.vz;
+      const tx = bx + bvx * 0.9 + Math.sin(time * 0.5) * 8;
+      const tz = bz + bvz * 0.9 + Math.cos(time * 0.4) * 8;
       h.tx = tx; h.tz = tz;
       h.x += (tx - h.x) * Math.min(1, 1.6 * dt);
       h.z += (tz - h.z) * Math.min(1, 1.6 * dt);

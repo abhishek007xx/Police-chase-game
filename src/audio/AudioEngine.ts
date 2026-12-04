@@ -429,6 +429,25 @@ export class AudioEngine {
     if (!this.ready) return;
     this.thump(880, 660, 0.05, 0.08);
   }
+
+  // radio squelch: dispatch chatter crackles like a real scanner
+  radioBlip(): void {
+    if (!this.ready) return;
+    const ctx = this.ctx!;
+    // white-noise static pop + a click
+    this.burst(0.06, 2400, 0.18, 'bandpass');
+    this.thump(1100, 700, 0.04, 0.05);
+    const o = ctx.createOscillator();
+    o.type = 'square';
+    o.frequency.setValueAtTime(1800, ctx.currentTime);
+    o.frequency.exponentialRampToValueAtTime(300, ctx.currentTime + 0.05);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, ctx.currentTime);
+    g.gain.linearRampToValueAtTime(0.06, ctx.currentTime + 0.008);
+    g.gain.linearRampToValueAtTime(0.0001, ctx.currentTime + 0.05);
+    o.connect(g).connect(this.sfxBus);
+    o.start(); o.stop(ctx.currentTime + 0.07);
+  }
   uiSelect(): void {
     if (!this.ready) return;
     this.thump(660, 990, 0.09, 0.14);

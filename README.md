@@ -182,6 +182,70 @@ tricks): units physically drive into position and make contact.
 
 ---
 
+## v1.5 — The Living City & The Perfect Trap
+
+**The city now has civilians in it:**
+
+- **56 real traffic cars** drive the same road network you do — lane
+  following, turn signals of intent (they brake into turns), obstacle
+  braking for each other, you, and the police. They are not decoration:
+  near-misses against them refill your nitro, plowing through one hurts and
+  spins you, and panicking drivers swerve into your escape lines.
+- **Panic AI**: blast past a civilian (or let a 30 m/s cruiser charge their
+  bumper) and they brake-swerve toward the curb with hazard panic.
+- Police plow traffic aside — creating the kind of organic mid-pursuit chaos
+  you can exploit.
+- **Undercover units**: gray unmarked cars sit in the traffic flow. Get within
+  15 m of one and it breaks cover — lights on, sirens up, instantly a
+  pursuit-grade interceptor that was already beside you.
+
+**Rolling roadblocks (the NFS wall):**
+
+- From heat 3, dispatch forms a **moving wall** — two layers of three cars
+  across your line ahead, traveling your direction at ~62% of your speed so
+  the gap closes. As you get inside 70 m they **compress to 45%** and tighten
+  their lateral spread. Thread a gap, ram the weak link, or take a side
+  street. Telegraphed by radio and a screen warning as it forms.
+
+**They learn your routes:**
+
+- The director keeps a **per-intersection turn histogram** of how you
+  actually drive. Roadblocks, spike traps, ambushes and rolling walls are
+  placed on your **habitual line** — the game literally remembers your
+  favorite shortcuts and ambushes them. "THEY LEARNED YOUR ROUTES" on the
+  death screen counts how many placements your habits betrayed.
+
+**Line of sight is now a weapon:**
+
+- Tunnels and the expressway underpass **blind the helicopter** — after 1.6 s
+  under cover, "WE LOST THE LIGHT": PIT orders are pulled, roadblocks/spikes/
+  rolling walls pause, distant interceptors converge on your **last exposed
+  position** instead of predicting you. Re-emerge and they reacquire. Break
+  line of sight to buy real coordination damage.
+
+**Read the trap before it closes:**
+
+- **Threat arrows**: screen-edge indicators for nearby tactical units,
+  color-coded by intent — flashing orange = interceptor racing to cut you
+  off, white = PIT unit staging, red = ram charge, amber = rolling wall,
+  violet = box. On-screen units get a small marker chip.
+- **Intercept vectors on the minimap**: orange lines showing exactly where
+  the cutters and wall units are racing to — beat them to it.
+- Dispatch radio now crackles with a **radio squelch** on every transmission.
+
+**Impact & fairness engineering:**
+
+- **Hit-stop**: heavy impacts freeze the frame for ~45 ms — crashes land
+  with weight instead of mushing past. Near-misses deliver a small FOV punch.
+- **Anti pile-up**: get pinned against geometry while healthy and the
+  director orders most units to **hold a perimeter ring** instead of ram-
+  stacking ("HOLD THE PERIMETER — DO NOT PILE ON HIM") — the capture becomes
+  a cordon you have to burst, not an instant demolition pile.
+- Death screen now tracks **PIT maneuvers survived**, **box-ins escaped** and
+  **routes learned**.
+
+---
+
 ## Quick start
 
 ```bash
@@ -230,8 +294,20 @@ steer · `A` handbrake · `X` nitro · `Y` camera · `B` reset · `Start` pause.
   Active pursuer targets: 15–25 at 0–15s, up to **150–200 after 2 minutes**.
 - **Their mission is to stop you** — expect PIT maneuvers from alongside,
   brake-checks from ahead, SUV/truck rams from behind, roadblocks with spike
-  strips on your line, and a coordinated box the moment you slow down.
-  Every tactic is announced on the dispatch radio — use it as a radar.
+  strips on your line, a **rolling wall** forming ahead of you, and a
+  coordinated box the moment you slow down. Every tactic is announced on
+  the dispatch radio — use it as a radar.
+- **Watch the threat arrows and intercept vectors**: flashing orange means
+  an interceptor is racing to your future position — change your line or
+  beat them to the corner.
+- **They learn your routes**: frequently-used shortcuts become ambush
+  magnets. Vary your lines late in a run.
+- **Use the tunnels and the expressway underpass**: they blind the
+  helicopter and degrade the swarm's coordination for as long as you stay
+  covered.
+- **Traffic is cover and hazard**: near-miss civilians for nitro; beware
+  panicking drivers swerving into your line — and gray cars that suddenly
+  light up blue and red.
 - **Drift to earn nitro**: hold SPACE + steer into a corner, feather the
   throttle, counter-steer to hold the angle. Longer, deeper slides refill
   the nitro bar faster — drifting is now a survival tool, not just style.
@@ -274,8 +350,10 @@ rises and falls back to the procedural score if files are missing.
 ```
 src/
   main.ts               entry point, frame loop, debug hooks (window.NE)
-  Game.ts               orchestrator: modes, camera, adrenaline system,
-                        busted/wrecked logic, escalation warnings, records
+  Game.ts               orchestrator: modes, camera, adrenaline system
+                        (slow-mo, hit-stop, trauma shake, FOV pulses),
+                        busted/wrecked logic, threat-arrow projection,
+                        escalation warnings, records, traffic wiring
   core/
     Config.ts           all tuning constants (world, police, physics, heat)
     Input.ts            keyboard + gamepad (analog merge, edge detection)
@@ -284,22 +362,28 @@ src/
     RoadGraph.ts        25x25 intersection graph, greedy navigation
     City.ts             procedural neon city: buildings, road markings,
                         streetlights, sidewalks + curbs, shop signs, rooftop
-                        beacons/AC, parked cars, tunnels, ramps, barriers,
-                        sky, wet-asphalt reflections, GPU rain, static
-                        collision hash
+                        beacons/AC, parked cars, tunnels + covered zones,
+                        ramps, barriers, expressway underpass, sky, wet-asphalt
+                        reflections, GPU rain, static collision hash
+    Traffic.ts          civilian traffic: lane driving, turn planning, panic
+                        swerving, player near-miss economy, police plow
+                        chaos, undercover unit seeding
   entities/
     PlayerCar.ts        arcade physics: breakaway-grip drift model, nitro,
                         ramps/airtime, damage, fake gearbox, drift scoring
   ai/
     Director.ts         escalation, spawn scheduling (direction+distance),
                         waves, roadblocks + spike strips, ambushes, PIT/RAM/
-                        BOX orders, box-in orchestration, dispatch radio,
-                        helis, drones, adaptive aggression, route
-                        anticipation
+                        BOX/ROLLBLOCK orders, box-in orchestration, rolling
+                        roadblocks, per-intersection route memory + predicted
+                        path placement, LOS blinding + last-known fallback,
+                        anti pile-up perimeter hold, undercover conversion,
+                        dispatch radio, helis, drones, adaptive aggression
     PoliceAI.ts         per-unit brains (roles: CHASE/INTERCEPT/PIT/RAM/BOX/
-                        BLOCK/PATROL): solved lead pursuit, pursuit lanes,
-                        mutual avoidance, corner-speed control, drift, spin
-                        recovery, wall whiskers, staggered updates
+                        BLOCK/ROLLBLOCK/PATROL): solved lead pursuit, pursuit
+                        lanes, mutual avoidance, corner-speed control, drift,
+                        spin recovery, wall whiskers, hold-off ring, blind
+                        fallback, staggered updates
   physics/
     Physics.ts          spatial-hash broad phase, impulse collisions,
                         PIT-zone contact detection, ram damage + shove,
@@ -309,11 +393,13 @@ src/
                         post pass, adaptive resolution
     VehicleMeshes.ts    GPU-instanced police army (5 vehicle types, wheels
                         + head/tail lights + push bars + side bands),
-                        extruded-wedge player supercar (spotlight headlights,
-                        volumetric beams), helicopter, drones, blob shadows
+                        GPU-instanced civilian traffic with per-instance
+                        paint, extruded-wedge player supercar (spotlight
+                        headlights, volumetric beams), helicopter, drones,
+                        blob shadows
     Effects.ts          pooled particles (sparks/smoke/debris/flashes),
                         skid marks, speed streaks, nitro trail
-    Minimap.ts          2D canvas radar
+    Minimap.ts          2D canvas radar: traffic, pursuers, intercept vectors
   audio/
     AudioEngine.ts      engine/siren/skid/impact synthesis, spatial sirens,
                         helicopter, heartbeat, slow-mo filter

@@ -8,6 +8,7 @@ export type PoliceRole =
   | 'RAM'        // dedicated contact unit: charge the player to damage/shove
   | 'BOX'        // coordinated surround: cut every exit quadrant, enable busted
   | 'BLOCK'      // parked roadblock / ambush unit
+  | 'ROLLBLOCK'  // rolling roadblock: moving wall ahead of the player
   | 'PATROL';    // menu ambience
 export type PoliceState = 'SPAWN' | 'DRIVE' | 'STAGGER' | 'WRECK' | 'GONE';
 export type PitPhase = 'APPROACH' | 'ALIGN' | 'EXECUTE' | 'DONE';
@@ -58,6 +59,11 @@ export interface PoliceEnt {
   boxSlot: number;        // assigned quadrant index (0..7)
   skill: number;          // 0..1 driver skill (corner speed, recovery speed)
   spinT: number;         // >0: recovering from a spin (recovery steering)
+  // ---- rolling roadblock ----
+  wallLane: number;      // lateral slot across the road (m from center, player-right axis)
+  wallLead: number;      // how far ahead of the player this wall unit holds (m)
+  wallT: number;        // wall engagement timer (squeeze phase)
+  holdOffT: number;     // >0: hold a perimeter ring instead of pressing contact
 }
 
 export interface DroneState {
@@ -66,6 +72,32 @@ export interface DroneState {
   vx: number; vz: number;
   life: number;
   armed: boolean;
+}
+
+// civilian traffic car (lane follower with panic AI; can seed undercover units)
+export interface TrafficEnt {
+  active: boolean;
+  x: number; z: number;
+  heading: number;      // travel heading (sin/cos convention)
+  speed: number;       // forward speed (m/s)
+  axis: number;        // 0 = travels along x, PI/2 = travels along z
+  dir: number;         // +1 / -1 along the axis
+  lane: number;        // current lateral offset from road centerline (m)
+  cruise: number;      // preferred cruising speed
+  panic: number;       // 0..1 panic level
+  sway: number;        // visual sway phase
+  turnCd: number;      // cooldown before another intersection turn
+  willTurn: number;    // 0 = undecided, 1 = will turn, -1 = committed straight
+  turnDir: number;     // direction after the planned turn (+1 / -1)
+  respawnT: number;    // wait before re-entering the population
+  wrecked: boolean;    // knocked out of the pattern (stopped, smoking)
+  wreckT: number;      // wreck age
+  undercover: boolean; // unmarked police
+  colorIdx: number;    // paint slot
+  slot: number;        // instanced mesh slot
+  brake: boolean;      // braking (brighter tails)
+  hitCd: number;       // player-contact cooldown
+  nearMissCd: number;
 }
 
 export interface HeliState {
@@ -118,7 +150,12 @@ export type GameEvent =
   | { t: 'pitwarn'; side: number }                                     // a PIT unit is lining the player up
   | { t: 'spike'; x: number; z: number }                               // player drove over a spike strip
   | { t: 'box' }                                                        // box-in started
-  | { t: 'dispatch'; text: string };                                   // radio chatter line
+  | { t: 'dispatch'; text: string }                                   // radio chatter line
+  | { t: 'rollingblock' }                                             // rolling roadblock deployed
+  | { t: 'blind' }                                                     // heli lost the light (player under cover)
+  | { t: 'reacquire' }                                                // heli has eyes again
+  | { t: 'undercover' }                                                // unmarked unit flipped lights on
+  | { t: 'holdoff' };                                                  // perimeter hold (anti pile-up)
 
 export interface Records {
   bestTime: number;

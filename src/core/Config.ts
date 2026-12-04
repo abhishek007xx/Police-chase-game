@@ -174,3 +174,79 @@ export const BOX = {
   units: 8,               // max units pulled into the box
   slowSpeed: 16.5,        // player speed above which BOX never triggers
 };
+
+// ---------- rolling roadblock ----------
+export const ROLLBLOCK = {
+  deployHeat: 3,          // heat level that unlocks the tactic
+  firstT: 26,             // seconds before the first deployment
+  interval: [26, 40] as [number, number],
+  units: 3,               // cars in the moving wall
+  layers: 2,              // walls deep
+  layerGap: 55,           // meters between wall layers
+  speedMul: 0.62,         // wall holds ~62% of the player's speed
+  squeezeDist: 70,       // player closer than this: wall compresses
+  squeezeMul: 0.45,       // wall speed while squeezing
+  spread: 6.4,            // lateral spacing across the road
+  spawnMin: 190,          // deployment distance ahead of the player (m)
+  spawnMax: 280,
+};
+
+// ---------- helicopter line of sight ----------
+export const LOS = {
+  blindDelay: 1.6,        // seconds under cover before coordination degrades
+  reacquire: 1.0,         // grace after exposure before full coordination
+};
+
+// ---------- route memory ----------
+export const ROUTE_MEM = {
+  decay: 0.97,            // per-sample decay of turn histograms
+  maxNodes: 512,          // tracked intersections
+  weight: 0.85,           // how strongly habits bias predicted paths
+};
+
+// ---------- hit-stop juice ----------
+export const HITSTOP = {
+  threshold: 17,          // impact magnitude that triggers the freeze
+  duration: 0.045,       // seconds of near-frozen time
+  scale: 0.10,            // timescale during the freeze
+};
+
+// ---------- perimeter hold (anti pile-up) ----------
+export const HOLDOFF = {
+  pinnedSpeed: 3,         // player slower than this counts as pinned
+  pinnedCars: 6,          // pursuers this close while pinned
+  pinnedRadius: 12,
+  pinnedTime: 2.2,        // seconds pinned before the hold is ordered
+  holdSeconds: 6,         // how long units hold the ring
+  ringRadius: 15,        // ring distance the units hold
+};
+
+// ---------- civilian traffic ----------
+export const TRAFFIC = {
+  count: 56,              // active civilian cars maintained around the player
+  cruiseMin: 10,          // m/s
+  cruiseMax: 17,
+  lane: 3.4,              // lateral lane offset from the centerline
+  panicRadius: 13,        // fast vehicle closer than this panics the driver
+  panicSpeed: 16,          // what counts as "fast"
+  turnChance: 0.32,      // probability of turning at an intersection
+  respawnDist: 560,       // despawn beyond this range
+  spawnMin: 140,          // spawn ring around the player
+  spawnMax: 480,
+  nearMissSpeed: 18,      // relative speed that counts as a near miss
+  hitDamage: 0.5,        // damage multiplier vs the player on contact
+  wreckLife: 10,          // wrecked cars linger this long (s)
+  maxNear: 999,
+};
+
+// ---------- undercover units ----------
+export const UNDERCOVER = {
+  count: 3,               // unmarked cars seeded into traffic
+  flipDist: 15,           // player closer than this flips the lights on
+  respawnT: 40,           // seconds before a flipped unit is replaced quietly
+};
+
+// ---------- radio chatter ----------
+export const RADIO = {
+  squelchVol: 0.5,
+};

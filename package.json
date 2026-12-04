@@ -1,7 +1,7 @@
 {
   "name": "no-escape-heat-infinity",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.5.0",
   "type": "module",
   "description": "NO ESCAPE: HEAT INFINITY - neon cyberpunk police pursuit survival game (Three.js + TypeScript + Vite)",
   "engines": {

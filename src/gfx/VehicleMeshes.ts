@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { POLICE_TYPES, POLICE_POOL_CAP } from '../core/Config';
 import type { PoliceType } from '../types';
-import type { PoliceEnt, DroneState, HeliState, SpikeStrip } from '../types';
+import type { PoliceEnt, DroneState, HeliState, SpikeStrip, TrafficEnt } from '../types';
 
 const BODY_COLOR = new THREE.Color(0x141d33);
 const WRECK_COLOR = new THREE.Color(0x11141a);
@@ -14,6 +14,21 @@ const WRECK_COLOR = new THREE.Color(0x11141a);
 const RED = new THREE.Color(2.6, 0.25, 0.45);
 const BLUE = new THREE.Color(0.35, 0.95, 3.2);
 const OFF = new THREE.Color(0.1, 0.12, 0.16);
+
+// civilian paint palette (module constants, no per-frame allocation)
+const CIV_PAINTS = [
+  new THREE.Color(0x11333c), // teal
+  new THREE.Color(0x2a2140), // purple
+  new THREE.Color(0x22252c), // graphite
+  new THREE.Color(0x453622), // amber
+  new THREE.Color(0x1a2a44), // steel blue
+  new THREE.Color(0x3a1a24), // oxide red
+];
+const CIV_UC = new THREE.Color(0x9aa3ad);   // unmarked: light gray
+const CIV_WRECK = new THREE.Color(0x14161a);
+const CIV_TAIL_DIM = new THREE.Color(0.55, 0.09, 0.12);
+const CIV_TAIL_BRIGHT = new THREE.Color(2.0, 0.18, 0.22);
+const CIV_TAIL_OFF = new THREE.Color(0.06, 0.05, 0.05);
 const BAND_ON = new THREE.Color(1.15, 1.3, 1.5);
 const BAND_OFF = new THREE.Color(0.06, 0.07, 0.09);
 
@@ -87,11 +102,18 @@ export class VehicleMeshes {
   private freeSpikeSlots: number[] = [];
   private spikeQ = new THREE.Quaternion();
 
+  // civilian traffic (body + cabin + tail glow, instanced paint)
+  private civBody!: THREE.InstancedMesh;
+  private civCabin!: THREE.InstancedMesh;
+  private civTail!: THREE.InstancedMesh;
+  private civWheelSpin = 0;
+
   constructor(scene: THREE.Scene) {
     this.buildPolice(scene);
     this.buildDrones(scene);
     this.buildShadows(scene);
     this.buildSpikes(scene);
+    this.buildTraffic(scene);
     this.playerGroup = this.buildPlayer(scene);
     this.heliGroup = this.buildHeli(scene);
   }
@@ -352,6 +374,91 @@ export class VehicleMeshes {
       if (bar.instanceColor) bar.instanceColor.needsUpdate = true;
       if (band.instanceColor) band.instanceColor.needsUpdate = true;
     }
+  }
+
+  // ------------------------------------------------------------------
+  // civilian traffic: instanced budget cars with per-instance paint
+  // ------------------------------------------------------------------
+  private buildTraffic(scene: THREE.Scene): void {
+    const CAP = 64;
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff, metalness: 0.55, roughness: 0.42, envMapIntensity: 0.55,
+    });
+    const cabinMat = new THREE.MeshStandardMaterial({
+      color: 0x0c1018, metalness: 0.4, roughness: 0.5, emissive: 0x0a0e16, emissiveIntensity: 0.6,
+    });
+    // body: low sedan silhouette, sits on the ground
+    const bodyGeo = new THREE.BoxGeometry(2.0, 0.95, 4.4);
+    bodyGeo.translate(0, 0.62, 0);
+    this.civBody = new THREE.InstancedMesh(bodyGeo, bodyMat, CAP);
+    const cabinGeo = new THREE.BoxGeometry(1.72, 0.6, 2.1);
+    cabinGeo.translate(0, 1.38, -0.15);
+    this.civCabin = new THREE.InstancedMesh(cabinGeo, cabinMat, CAP);
+    // tail glow strip (brake lights): per-instance color
+    const tailGeo = new THREE.BoxGeometry(1.5, 0.09, 0.05);
+    tailGeo.translate(0, 0.72, -2.21);
+    this.civTail = new THREE.InstancedMesh(tailGeo, new THREE.MeshBasicMaterial({ color: 0xffffff }), CAP);
+
+    this.civBody.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(CAP * 3), 3);
+    this.civTail.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(CAP * 3), 3);
+    for (const m of [this.civBody, this.civCabin, this.civTail]) {
+      m.frustumCulled = false;
+      m.matrixAutoUpdate = false;
+      m.count = 0;
+      scene.add(m);
+    }
+  }
+
+  syncTraffic(list: TrafficEnt[], px = 0, pz = 0, dt = 0.05): void {
+    const paints = CIV_PAINTS;
+    let i = 0;
+    let wheelCount = this.wheelsMesh.count; // append to the shared wheel fleet
+    for (const e of list) {
+      if (!e.active || i >= 64) continue;
+      this.tmpQ.setFromAxisAngle(this.up, e.heading);
+      this.tmpP.set(e.x, 0, e.z);
+      this.tmpS.set(1, 1, 1);
+      this.tmpM4.compose(this.tmpP, this.tmpQ, this.tmpS);
+      this.civBody.setMatrixAt(i, this.tmpM4);
+      this.civCabin.setMatrixAt(i, this.tmpM4);
+      if (e.wrecked) this.civTail.setMatrixAt(i, this.tmpM4.makeScale(0.0001, 0.0001, 0.0001));
+      else this.civTail.setMatrixAt(i, this.tmpM4);
+
+      this.civBody.setColorAt(i, e.wrecked ? CIV_WRECK : (e.undercover ? CIV_UC : paints[e.colorIdx]));
+      this.civTail.setColorAt(i, e.wrecked ? CIV_TAIL_OFF : (e.brake || e.panic > 0.5 ? CIV_TAIL_BRIGHT : CIV_TAIL_DIM));
+
+      // wheels for near cars only
+      const dPlayer = Math.hypot(e.x - px, e.z - pz);
+      if (!e.wrecked && dPlayer < 140 && wheelCount < 1090) {
+        this.civWheelSpin += (e.speed / 0.36) * dt;
+        const sinH = Math.sin(e.heading), cosH = Math.cos(e.heading);
+        const axleX = 1.02;
+        for (let wI = 0; wI < 4; wI++) {
+          const front = wI < 2;
+          const lx = (wI % 2 === 0 ? -axleX : axleX);
+          const lz = front ? 1.45 : -1.45;
+          const wx = e.x + sinH * lz + cosH * lx;
+          const wz = e.z + cosH * lz - sinH * lx;
+          this.tmpE.set(this.civWheelSpin, e.heading, 0);
+          this.tmpQ.setFromEuler(this.tmpE);
+          this.tmpP.set(wx, 0.36, wz);
+          this.tmpS.set(0.34, 0.36, 0.36);
+          this.tmpM4.compose(this.tmpP, this.tmpQ, this.tmpS);
+          this.wheelsMesh.setMatrixAt(wheelCount++, this.tmpM4);
+        }
+      }
+      i++;
+    }
+    this.civBody.count = i;
+    this.civCabin.count = i;
+    this.civTail.count = i;
+    this.civBody.instanceMatrix.needsUpdate = true;
+    this.civCabin.instanceMatrix.needsUpdate = true;
+    this.civTail.instanceMatrix.needsUpdate = true;
+    if (this.civBody.instanceColor) this.civBody.instanceColor.needsUpdate = true;
+    if (this.civTail.instanceColor) this.civTail.instanceColor.needsUpdate = true;
+    this.wheelsMesh.count = wheelCount;
+    this.wheelsMesh.instanceMatrix.needsUpdate = true;
   }
 
   // ------------------------------------------------------------------

@@ -404,6 +404,42 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; background: v
   position: absolute; bottom: 120px; left: 50%; transform: translateX(-50%); z-index: 16;
   display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none;
 }
+
+/* ================= THREAT ARROWS ================= */
+#threats {
+  position: absolute; inset: 0; z-index: 14; pointer-events: none; overflow: hidden;
+}
+.threat {
+  position: absolute; top: 0; left: 0; width: 0; height: 0;
+  transition: transform 90ms linear;
+}
+.threat .t-arrow {
+  position: absolute; left: -7px; top: -7px; width: 0; height: 0;
+  border-top: 7px solid transparent;
+  border-bottom: 7px solid transparent;
+  border-left: 13px solid currentColor;
+  filter: drop-shadow(0 0 6px currentColor);
+}
+.threat .t-label {
+  position: absolute; left: -6px; top: 10px;
+  font-family: var(--font-mono); font-size: 9px; letter-spacing: 0.22em;
+  color: currentColor; text-shadow: 0 0 8px currentColor;
+  white-space: nowrap;
+}
+/* on-screen marker: dot + label, no arrow */
+.threat.marker .t-arrow {
+  border: none; width: 7px; height: 7px; border-radius: 50%;
+  background: currentColor; left: -3.5px; top: -3.5px;
+  filter: blur(0.4px);
+}
+/* role colors */
+.threat[data-kind="INTERCEPT"] { color: #ffa02b; }
+.threat[data-kind="PIT"] { color: #eafcff; }
+.threat[data-kind="RAM"] { color: #ff2b4a; }
+.threat[data-kind="WALL"] { color: #ffb02b; }
+.threat[data-kind="BOX"] { color: #b44cff; }
+.threat[data-kind="INTERCEPT"] .t-arrow { animation: threat-blink 0.62s steps(2) infinite; }
+@keyframes threat-blink { 50% { opacity: 0.35; } }
 .toast {
   font-family: var(--font-mono); font-size: 14px; letter-spacing: 0.24em;
   color: var(--cyan); text-shadow: 0 0 12px rgba(0,240,255,0.7);

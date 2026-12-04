@@ -1,7 +1,8 @@
-// 2D canvas minimap: roads, player, pursuers, helicopter, roadblocks.
+// 2D canvas minimap: roads, player, pursuers, helicopter, roadblocks,
+// civilian traffic, and intercept vectors so the trap is readable.
 
 import { PITCH, LINES_HALF } from '../core/Config';
-import type { PoliceEnt, DroneState, HeliState } from '../types';
+import type { PoliceEnt, DroneState, HeliState, TrafficEnt } from '../types';
 
 export class Minimap {
   private canvas: HTMLCanvasElement;
@@ -27,7 +28,7 @@ export class Minimap {
   draw(
     px: number, pz: number, pheading: number,
     police: PoliceEnt[], heli: HeliState | null, drones: DroneState[],
-    time: number
+    traffic: TrafficEnt[], time: number
   ): void {
     const ctx = this.ctx;
     const size = this.canvas.width;
@@ -59,6 +60,30 @@ export class Minimap {
     for (let m = m0; m <= m1; m++) {
       ctx.moveTo(tx(k0 * PITCH), tz(m * PITCH));
       ctx.lineTo(tx(k1 * PITCH), tz(m * PITCH));
+    }
+    ctx.stroke();
+
+    // civilian traffic: dim dots (the city breathes)
+    ctx.fillStyle = 'rgba(140,160,190,0.4)';
+    for (const e of traffic) {
+      if (!e.active) continue;
+      const x = tx(e.x), z = tz(e.z);
+      if (x < -6 || x > size + 6 || z < -6 || z > size + 6) continue;
+      ctx.fillRect(x - 1.2, z - 1.2, 2.4, 2.4);
+    }
+
+    // intercept vectors: where the cutters are racing to
+    ctx.strokeStyle = 'rgba(255,160,43,0.4)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    for (const p of police) {
+      if (!p.active || p.state !== 'DRIVE' || p.hidden) continue;
+      if (p.role !== 'INTERCEPT' && p.role !== 'ROLLBLOCK') continue;
+      const x = tx(p.x), z = tz(p.z);
+      const gx = tx(p.targetX), gz = tz(p.targetZ);
+      if (x < -30 || x > size + 30 || z < -30 || z > size + 30) continue;
+      ctx.moveTo(x, z);
+      ctx.lineTo(gx, gz);
     }
     ctx.stroke();
 

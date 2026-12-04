@@ -2,13 +2,14 @@
 // settings wiring, pause & game-over screens.
 
 import { CAM_MODES, type Settings } from '../core/Config';
-import { fmtTime } from '../utils/math';
+import { fmtTime, clamp01 } from '../utils/math';
 import type { Records } from '../types';
 
 export interface GoStats {
   time: number; maxPursuers: number; kills: number; nearMiss: number;
   maxSpeed: number; distance: number; penalties: number; finalTime: number;
   bestTime: number; driftMeters: number;
+  pitsSurvived: number; boxesEscaped: number; routesLearned: number;
 }
 
 export class UI {
@@ -16,6 +17,11 @@ export class UI {
   private warnings: HTMLDivElement[] = [];
   private warnCooldown = 0;
   lastHeatStars = 0;
+
+  // threat arrows: pooled screen-edge indicators for tactical units
+  private threatEls: HTMLDivElement[] = [];
+  private threatLabels: HTMLDivElement[] = [];
+  private threatArrows: HTMLDivElement[] = [];
 
   onAction: ((action: string) => void) | null = null;
   onSettingChanged: ((key: string, value: number | boolean) => void) | null = null;
@@ -43,6 +49,47 @@ export class UI {
     }
     this.bindMenu();
     this.bindSettings();
+    this.buildThreats();
+  }
+
+  // ================= threat arrows =================
+  private buildThreats(): void {
+    const box = document.getElementById('threats');
+    if (!box) return;
+    for (let i = 0; i < 6; i++) {
+      const t = document.createElement('div');
+      t.className = 'threat';
+      t.style.display = 'none';
+      const arrow = document.createElement('div');
+      arrow.className = 't-arrow';
+      const label = document.createElement('div');
+      label.className = 't-label';
+      t.appendChild(arrow);
+      t.appendChild(label);
+      box.appendChild(t);
+      this.threatEls.push(t);
+      this.threatArrows.push(arrow);
+      this.threatLabels.push(label);
+    }
+  }
+
+  updateThreats(list: { x: number; y: number; angle: number; kind: string; label: string; d: number; marker?: boolean }[]): void {
+    for (let i = 0; i < this.threatEls.length; i++) {
+      const el = this.threatEls[i];
+      if (i >= list.length) {
+        if (el.style.display !== 'none') el.style.display = 'none';
+        continue;
+      }
+      const t = list[i];
+      el.style.display = 'block';
+      el.dataset.kind = t.kind;
+      el.classList.toggle('marker', t.marker === true);
+      el.style.transform = `translate(${t.x.toFixed(1)}px, ${t.y.toFixed(1)}px)`;
+      this.threatArrows[i].style.transform = `rotate(${t.angle.toFixed(3)}rad)`;
+      this.threatLabels[i].textContent = t.label;
+      const fade = clamp01(1 - t.d / 330);
+      el.style.opacity = String((0.4 + fade * 0.6).toFixed(2));
+    }
   }
 
   // ================= menu =================
@@ -171,6 +218,7 @@ export class UI {
     this.hidePanels();
     this.el['busted'].classList.add('hidden');
     this.clearWarnings();
+    this.updateThreats([]);
   }
 
   updateHUD(s: {
@@ -362,6 +410,9 @@ export class UI {
       [Math.round(stats.maxSpeed * 3.6) + ' km/h', 'TOP SPEED'],
       [stats.driftMeters >= 1000 ? (stats.driftMeters / 1000).toFixed(2) + ' km' : Math.round(stats.driftMeters) + ' m', 'DISTANCE DRIFTED'],
       [stats.distance >= 1000 ? (stats.distance / 1000).toFixed(2) + ' km' : Math.round(stats.distance) + ' m', 'DISTANCE'],
+      [String(stats.pitsSurvived), 'PIT MANEUVERS SURVIVED'],
+      [String(stats.boxesEscaped), 'BOX-INS ESCAPED'],
+      [String(stats.routesLearned), 'THEY LEARNED YOUR ROUTES'],
       [fmtTime(stats.bestTime) + 's', 'PERSONAL BEST'],
     ];
     const grid = this.el['go-grid'];
