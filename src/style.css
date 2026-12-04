@@ -10,6 +10,7 @@
   --red: #ff2b4a;
   --amber: #ffb02b;
   --violet: #b44cff;
+  --blue: #2b6bff;
   --bg: #04050a;
   --panel: rgba(6, 10, 18, 0.92);
   --line: rgba(0, 240, 255, 0.22);
@@ -280,6 +281,21 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; background: v
 .heat-name {
   font-family: var(--font-display); font-weight: 700; font-size: 15px; letter-spacing: 0.3em;
   color: var(--red); text-shadow: 0 0 14px rgba(255,43,74,0.7);
+}
+
+/* evade / cooldown bar (NFS blue) — fills while nobody has eyes on you */
+.evade-block { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.evade-lbl {
+  font-family: var(--font-display); font-weight: 700; font-size: 11px; letter-spacing: 0.28em;
+  color: var(--blue); text-shadow: 0 0 12px rgba(43,107,255,0.8);
+}
+.evade-bar {
+  width: 150px; height: 6px; background: rgba(43,107,255,0.14);
+  border: 1px solid rgba(43,107,255,0.35); overflow: hidden;
+}
+.evade-fill {
+  width: 100%; height: 100%; background: linear-gradient(90deg, #2b6bff, #7fd7ff);
+  transform-origin: left; transform: scaleX(0); box-shadow: 0 0 12px rgba(127,215,255,0.9);
 }
 
 .hud-bl { position: absolute; bottom: 26px; left: 30px; }

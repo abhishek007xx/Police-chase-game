@@ -18,7 +18,8 @@ import { Input } from './core/Input';
 import { loadSettings, saveSettings, loadRecords, saveRecords } from './core/Storage';
 import {
   CAM_MODES, CAM_DEFS, HEAT_TIERS, PLAYER, PITCH,
-  BUST_TIME, BUST_RADIUS, BUST_CARS, BUST_SPEED, RESET_PENALTY, HITSTOP, PIT, type Settings,
+  BUST_TIME, BUST_RADIUS, BUST_CARS, BUST_SPEED, RESET_PENALTY, HITSTOP, PIT,
+  BREAKER, EVADE, type Settings,
 } from './core/Config';
 import { clamp, clamp01, damp, rand, fmtTime, dist, wrapAngle } from './utils/math';
 import type { Records } from './types';
@@ -530,6 +531,7 @@ export class Game {
         gear: p.gear,
         health: p.health,
         nitro: p.nitro,
+        evade: this.director.evadeProgress,
       });
       // drift angle meter
       this.ui.driftMeter(
@@ -686,6 +688,25 @@ export class Game {
           this.audio.barrierBreak();
           this.trauma = Math.min(1, this.trauma + 0.06);
           break;
+        case 'breaker': {
+          // pursuit breaker: area-of-effect takedown of the swarm behind it
+          const n = this.director.breakerBlast(e.x, e.z);
+          this.kills += n;
+          this.trauma = Math.min(1, this.trauma + 0.4);
+          this.triggerSlowmo(0.5, 2.6);
+          this.audio.wreckBoom();
+          this.audio.barrierBreak();
+          this.effects.spawnFlash(e.x, 3, e.z, 16);
+          this.effects.spawnDebris(e.x, 2, e.z, 16, 10);
+          this.effects.spawnSpark(e.x, 1.2, e.z, 40, 5, 12);
+          this.hitStopT = HITSTOP.duration;
+          this.player.nitro = Math.min(PLAYER.nitroMax,
+            this.player.nitro + BREAKER.nitro + n * PLAYER.wreckNitro);
+          if (n > 1) this.ui.toast(`PURSUIT BREAKER — ${n} UNITS DOWN  +NITRO`, 'gold');
+          else if (n === 1) this.ui.toast('PURSUIT BREAKER — 1 UNIT DOWN  +NITRO', 'gold');
+          else this.ui.toast('PURSUIT BREAKER — NOTHING CAUGHT UNDER IT', 'bad');
+          break;
+        }
         case 'nearmiss': {
           this.nearMiss++;
           this.player.nitro = Math.min(PLAYER.nitroMax, this.player.nitro + PLAYER.nearMissNitro);
@@ -775,6 +796,16 @@ export class Game {
           break;
         case 'blind':
           this.ui.warning('THEY LOST THE LIGHT', 'YOU ARE UNDER COVER — PURSUIT DEGRADED', true, true);
+          break;
+        case 'evaded':
+          // NFS cooldown banked: the field lost the runner — reward + grace
+          this.player.health = Math.min(100, this.player.health + EVADE.heal);
+          this.player.nitro = PLAYER.nitroMax;
+          this.ui.warning('EVADED — COOLDOWN BANKED',
+            'HULL PATCHED. NITRO FULL. THEY ARE COMING BACK ANGRIER.', true, true);
+          this.ui.toast('EVADED — PATCHED AND REFUELED', 'gold');
+          this.audio.warnKlaxon();
+          this.triggerSlowmo(0.6, 1.6);
           break;
         case 'reacquire':
           this.ui.warning('VISUAL REACQUIRED', 'THEY HAVE EYES ON YOU AGAIN', false, true);
@@ -1043,6 +1074,8 @@ export class Game {
       pitsSurvived: this.pitsSurvived,
       boxesEscaped: this.director.stats.boxesEscaped,
       routesLearned: this.director.stats.routesLearned,
+      evades: this.director.stats.evades,
+      breakers: this.director.stats.breakers,
     };
 
     // records

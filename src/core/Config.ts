@@ -71,6 +71,24 @@ export const PLAYER = {
   nitroRegen: 7.5,
   nearMissNitro: 12,
   wreckNitro: 22,
+  brakeGrip: 0.82,      // grip multiplier while braking hard (trail-braking: the rear goes light)
+};
+
+// ---------- pursuit breakers (NFS-style chain takedowns) ----------
+export const BREAKER = {
+  count: 8,             // set-pieces placed in the city
+  radius: 26,           // area of effect around the collapsed structure (m)
+  nitro: 30,            // nitro bonus for triggering one
+  minSpeed: 12,         // m/s needed to smash the structure
+};
+
+// ---------- evade / cooldown (NFS cooldown mode) ----------
+export const EVADE = {
+  sightRadius: 55,       // cops farther than this do not have a visual
+  baseNeed: 6,           // seconds unseen at heat 1 to fill the bar
+  perHeat: 1.4,          // extra seconds required per heat level
+  grace: 9,              // seconds the field stays "lost" after a full evade
+  heal: 30,              // hull patched on a successful evade
 };
 
 // ---------- cameras ----------

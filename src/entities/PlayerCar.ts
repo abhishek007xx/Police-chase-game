@@ -193,6 +193,12 @@ export class PlayerCar {
     let targetGrip = P.grip;
     if (this.inHandbrake > 0.5) targetGrip = P.driftGrip;
     else if (powerSlide) targetGrip = Math.min(targetGrip, P.grip * P.powerSlideGrip);
+    // trail-braking: hard braking shifts load onto the nose, the rear goes
+    // light and steps out — brake into the corner, release to bite
+    // (Marco Monster's longitudinal weight transfer, arcade-scaled)
+    if (this.inBrake > 0.5 && this.vF > 12 && !this.airborne) {
+      targetGrip = Math.min(targetGrip, P.grip * P.brakeGrip);
+    }
     // committed slide stays loose even after the handbrake is released
     if (this.drifting) targetGrip = Math.min(targetGrip, P.driftHoldGrip);
     if (this.offroad) targetGrip = Math.min(targetGrip, P.offroadGrip);

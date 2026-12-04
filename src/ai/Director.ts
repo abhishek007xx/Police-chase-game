@@ -8,6 +8,7 @@
 import {
   HEAT_TIERS, POLICE_TYPES, MAX_POLICE_HARD_CAP, WALL, PITCH,
   PIT, RAM, BOX, SPIKE, ROLLBLOCK, LOS, ROUTE_MEM, HOLDOFF, UNDERCOVER,
+  EVADE, BREAKER,
 } from '../core/Config';
 import { SpatialHash } from '../utils/SpatialHash';
 import { rand, randInt, clamp, dist, choice, headingOf } from '../utils/math';
@@ -26,6 +27,8 @@ export interface DirectorStats {
   boxesEscaped: number;   // box-ins the player drove out of
   routesLearned: number;  // route-memory-weighted placements made
   blindTime: number;      // seconds spent under cover (eye lost)
+  evades: number;         // full cooldown bars banked
+  breakers: number;       // pursuit breakers triggered
 }
 
 const MAX_SPIKES = 8;
@@ -69,6 +72,10 @@ export class Director {
   lastKnownX = 0;
   lastKnownZ = 0;
 
+  // evade / cooldown (NFS cooldown mode): time with no visual on the player
+  private noSightT = 0;
+  private lostT = 0;      // grace after a full evade: the field is "lost"
+
   // anti pile-up: pinned player -> hold the ring
   private pinnedT = 0;
   private holdOffT = 0;
@@ -83,7 +90,7 @@ export class Director {
   private neighborHash = new SpatialHash<Neighbor>(22);
   private neighborScratch: Neighbor[] = [];
 
-  stats: DirectorStats = { activeCount: 0, wreckedCount: 0, maxSimultaneous: 0, totalWrecked: 0, boxesEscaped: 0, routesLearned: 0, blindTime: 0 };
+  stats: DirectorStats = { activeCount: 0, wreckedCount: 0, maxSimultaneous: 0, totalWrecked: 0, boxesEscaped: 0, routesLearned: 0, blindTime: 0, evades: 0, breakers: 0 };
 
   constructor(meshes: VehicleMeshes, fx: Effects) {
     this.meshes = meshes;
@@ -128,11 +135,40 @@ export class Director {
     this.blindT = 0;
     this.lastKnownX = 0;
     this.lastKnownZ = 0;
+    this.noSightT = 0;
+    this.lostT = 0;
     this.pinnedT = 0;
     this.holdOffT = 0;
     this.rollingT = ROLLBLOCK.firstT;
-    this.stats = { activeCount: 0, wreckedCount: 0, maxSimultaneous: 0, totalWrecked: 0, boxesEscaped: 0, routesLearned: 0, blindTime: 0 };
+    this.stats = { activeCount: 0, wreckedCount: 0, maxSimultaneous: 0, totalWrecked: 0, boxesEscaped: 0, routesLearned: 0, blindTime: 0, evades: 0, breakers: 0 };
     this.events.length = 0;
+  }
+
+  // cooldown bar shown on the HUD: 0..1 (0 while seen, 1 = evaded)
+  get evadeProgress(): number {
+    return clamp(this.noSightT / this.evadeNeed, 0, 1);
+  }
+  get evadeNeed(): number {
+    return EVADE.baseNeed + (this.heat - 1) * EVADE.perHeat;
+  }
+
+  // ------------------------------------------------------------------
+  // pursuit breaker: the set-piece came down — everything in its area of
+  // effect goes with it. Returns how many units were taken out.
+  // ------------------------------------------------------------------
+  breakerBlast(x: number, z: number): number {
+    let n = 0;
+    for (const p of this.police) {
+      if (!p.active || p.state === 'GONE' || p.state === 'WRECK' || p.hidden) continue;
+      if (dist(p.x, p.z, x, z) > BREAKER.radius) continue;
+      this.wreck(p, false, this.fx);
+      n++;
+    }
+    if (n > 0) {
+      this.stats.breakers++;
+      this.chatter(`STRUCTURE DOWN AT THE INTERSECTION. ${n} UNITS DISABLED.`);
+    }
+    return n;
   }
 
   // ------------------------------------------------------------------
@@ -154,15 +190,58 @@ export class Director {
       this.lastKnownX = player.x;
       this.lastKnownZ = player.z;
     }
+    if (this.lostT > 0) this.lostT -= dt;
     const wasBlind = this.blind;
-    this.blind = this.blindT > LOS.blindDelay;
+    // a full evade keeps the field blind for the grace window even in the open
+    this.blind = this.blindT > LOS.blindDelay || this.lostT > 0;
     if (this.blind && !wasBlind) {
-      this.events.push({ t: 'blind' });
-      this.chatter('WE LOST THE LIGHT. HE IS UNDER COVER. CONVERGE ON THE LAST KNOWN.');
+      if (this.lostT > 0) {
+        this.events.push({ t: 'evaded' });
+        this.chatter('ALL UNITS: SUSPECT LOST. CONVERGE ON THE LAST KNOWN POSITION.');
+      } else {
+        this.events.push({ t: 'blind' });
+        this.chatter('WE LOST THE LIGHT. HE IS UNDER COVER. CONVERGE ON THE LAST KNOWN.');
+      }
     }
     if (!this.blind && wasBlind) {
       this.events.push({ t: 'reacquire' });
       this.chatter('VISUAL REACQUIRED. HE IS BACK ON OPEN ROAD.');
+    }
+
+    // ---- evade / cooldown bar: no unit has eyes on the runner ----
+    // (NFS cooldown: out of sight of every engaged unit fills the bar;
+    //  any visual resets it. Ground units, a tail inside cover, or an
+    //  airborne spotlight all count as a visual.)
+    if (running && this.lostT <= 0) {
+      let nearest = Infinity;
+      for (const p of this.police) {
+        if (!p.active || p.state === 'GONE' || p.state === 'WRECK') continue;
+        const d = dist(p.x, p.z, player.x, player.z);
+        if (d < nearest) nearest = d;
+      }
+      const heliEyes = this.helis.some(h => h.active);
+      let unseen: boolean;
+      if (this.blindT > LOS.blindDelay) {
+        // deep under cover: only a pursuer that followed you in still sees you
+        unseen = nearest > 20;
+      } else {
+        // open road: no ground visual and no spotlight
+        unseen = nearest > EVADE.sightRadius && !heliEyes;
+      }
+      if (unseen) {
+        this.noSightT += dt;
+        if (this.noSightT >= this.evadeNeed) {
+          this.noSightT = 0;
+          this.lostT = EVADE.grace;
+          this.stats.evades++;
+          this.lastKnownX = player.x;
+          this.lastKnownZ = player.z;
+        }
+      } else {
+        this.noSightT = 0;
+      }
+    } else if (!running) {
+      this.noSightT = 0;
     }
 
     // ---- route anticipation ----

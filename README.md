@@ -246,6 +246,96 @@ tricks): units physically drive into position and make contact.
 
 ---
 
+## v1.6 — Breakers & Evasion (community-mined mechanics)
+
+Four techniques researched from open sources and folded into the game:
+
+**Pursuit Breakers** *(from the NFS pursuit wiki — the signature chain-takedown)*:
+
+- **8 tall collapsible set-pieces** stand at intersection corners — dark
+  towers with amber crowns you can spot from blocks away.
+- Smash one at speed (>43 km/h) and the structure comes down on the swarm:
+  **every pursuer within its 26 m area of effect is wrecked** — chain
+  explosions, slow-motion, big nitro bonus, and the dispatch calls it:
+  "STRUCTURE DOWN AT THE INTERSECTION. N UNITS DISABLED."
+- Death screen now counts **PURSUIT BREAKERS** triggered.
+
+**Evade / Cooldown bar** *(NFS cooldown mode — "evade the sight of all
+engaged units"; heat-scaled 20s→120s in NFS, tuned 6→15s for our pace)*:
+
+- A blue **EVADE** bar fills while **no one has eyes on you** — ground
+  units beyond 55 m, or a tunnel/underpass with no tail inside. Any visual
+  (a unit getting close, or an active helicopter in the open) resets it.
+- Fill it and you bank the cooldown: **hull patched (+30), nitro filled**,
+  and the field goes dark for 9 s — every unit converges on your last known
+  position while PIT/roadblock/spike/rolling-wall deployments pause.
+- Then they reacquire — "THEY HAVE EYES ON YOU AGAIN" — and keep coming.
+  The premise stands: you can never *permanently* escape; you can only bank
+  a breather and make them pay for it.
+- Death screen tracks **TIMES EVADED**.
+
+**Trail-braking weight transfer** *(from Marco Monster, "Car Physics for
+Games" — the classic reference)*:
+
+- Hard braking now shifts grip balance forward: the rear steps out and the
+  car rotates into the corner — brake in, release to bite. Real
+  trail-braking works: it makes tight intersections easier to dive and
+  opens drift entries without the handbrake.
+
+**Roadblock rear-hits** *(NFS authenticity: "the front is heavier" —
+ram the rear of a blocker to punch through)*:
+
+- Blocker/rolling-wall units now have weak ends: hitting one from behind
+  (same heading, into its rear) deals you 38% less damage and it takes 50%
+  more. Head-on into the nose of a wall unit hurts — pick your gap.
+
+---
+
+## v1.6 — Breakers & Evasion (community-mined mechanics)
+
+Four techniques researched from open sources and folded into the game:
+
+**Pursuit Breakers** *(from the NFS pursuit wiki — the signature chain-takedown)*:
+
+- **8 tall collapsible set-pieces** stand at intersection corners — dark
+  towers with amber crowns you can spot from blocks away.
+- Smash one at speed (>43 km/h) and the structure comes down on the swarm:
+  **every pursuer within its 26 m area of effect is wrecked** — chain
+  explosions, slow-motion, big nitro bonus, and the dispatch calls it:
+  "STRUCTURE DOWN AT THE INTERSECTION. N UNITS DISABLED."
+- Death screen now counts **PURSUIT BREAKERS** triggered.
+
+**Evade / Cooldown bar** *(NFS cooldown mode — "evade the sight of all
+engaged units"; heat-scaled 20s→120s in NFS, tuned 6→15s for our pace)*:
+
+- A blue **EVADE** bar fills while **no one has eyes on you** — ground
+  units beyond 55 m, or a tunnel/underpass with no tail inside. Any visual
+  (a unit getting close, or an active helicopter in the open) resets it.
+- Fill it and you bank the cooldown: **hull patched (+30), nitro filled**,
+  and the field goes dark for 9 s — every unit converges on your last known
+  position while PIT/roadblock/spike/rolling-wall deployments pause.
+- Then they reacquire — "THEY HAVE EYES ON YOU AGAIN" — and keep coming.
+  The premise stands: you can never *permanently* escape; you can only bank
+  a breather and make them pay for it.
+- Death screen tracks **TIMES EVADED**.
+
+**Trail-braking weight transfer** *(from Marco Monster, "Car Physics for
+Games" — the classic reference)*:
+
+- Hard braking now shifts grip balance forward: the rear steps out and the
+  car rotates into the corner — brake in, release to bite. Real
+  trail-braking works: it makes tight intersections easier to dive and
+  opens drift entries without the handbrake.
+
+**Roadblock rear-hits** *(NFS authenticity: "the front is heavier" —
+ram the rear of a blocker to punch through)*:
+
+- Blocker/rolling-wall units now have weak ends: hitting one from behind
+  (same heading, into its rear) deals you 38% less damage and it takes 50%
+  more. Head-on into the nose of a wall unit hurts — pick your gap.
+
+---
+
 ## Quick start
 
 ```bash
@@ -303,6 +393,12 @@ steer · `A` handbrake · `X` nitro · `Y` camera · `B` reset · `Start` pause.
   beat them to the corner.
 - **They learn your routes**: frequently-used shortcuts become ambush
   magnets. Vary your lines late in a run.
+- **Pursuit breakers**: amber-crowned towers at intersections — smash one
+  at speed with the swarm behind you and the area of effect takes them all
+  down. Watch your minimap for one when the pack is tight.
+- **Evade bar**: no eyes on you (distant swarm, or tunnels with no tail) →
+  the blue bar fills → hull patch + full nitro + 9 s of a lost field. An
+  active helicopter keeps you lit in the open — break cover to bank it.
 - **Use the tunnels and the expressway underpass**: they blind the
   helicopter and degrade the swarm's coordination for as long as you stay
   covered.
@@ -379,7 +475,8 @@ src/
                         roadblocks, per-intersection route memory + predicted
                         path placement, LOS blinding + last-known fallback,
                         anti pile-up perimeter hold, undercover conversion,
-                        dispatch radio, helis, drones, adaptive aggression
+                        dispatch radio, helis, drones, adaptive aggression,
+                        pursuit-breaker blasts, evade/cooldown state machine
     PoliceAI.ts         per-unit brains (roles: CHASE/INTERCEPT/PIT/RAM/BOX/
                         BLOCK/ROLLBLOCK/PATROL): solved lead pursuit, pursuit
                         lanes, mutual avoidance, corner-speed control, drift,
@@ -441,7 +538,9 @@ All persisted in `localStorage`.
 tweaking: `NE.start()`, `NE.restart()`, `NE.vitals()` (role counts, spin,
 tire state, fps), `NE.damage(n)`, `NE.spawnPolice(n)`, synthetic `NE.keys`,
 `NE.skipTo(t)` (heat-jump), `NE.forcePit()`, `NE.forceBox()`,
-`NE.spawnSpikes()`, `NE.policeDump()`. The source code is the tuning manual
+`NE.forceBreaker()` (detonate a breaker blast 40 m ahead),
+`NE.evadeInfo()` (cooldown-bar state), `NE.spawnSpikes()`,
+`NE.policeDump()`. The source code is the tuning manual
 — every number that matters lives in `src/core/Config.ts`.
 
 ## License

@@ -10,6 +10,7 @@ export interface GoStats {
   maxSpeed: number; distance: number; penalties: number; finalTime: number;
   bestTime: number; driftMeters: number;
   pitsSurvived: number; boxesEscaped: number; routesLearned: number;
+  evades: number; breakers: number;
 }
 
 export class UI {
@@ -35,6 +36,7 @@ export class UI {
       'hud-heat-stars', 'hud-heat-name', 'hud-speed', 'hud-gear',
       'hud-drift', 'hud-drift-val', 'hud-drift-fill',
       'bar-health', 'bar-nitro', 'minimap', 'fps', 'busted', 'busted-arc',
+      'evade-row', 'bar-evade',
       'warnings', 'toasts', 'hud-hint', 'dispatch', 'dispatch-text',
       'pause', 'pause-time',
       'gameover', 'go-reason', 'go-sub', 'go-newbest', 'go-time', 'go-grid', 'go-retry', 'go-menu',
@@ -232,6 +234,7 @@ export class UI {
     time: number; best: number; dist: number; count: number; kills: number;
     nearMiss: number; heat: number; heatName: string;
     speed: number; gear: number; health: number; nitro: number;
+    evade: number;
   }): void {
     this.el['hud-time'].textContent = fmtTime(s.time);
     this.el['hud-best'].textContent = fmtTime(s.best);
@@ -246,6 +249,16 @@ export class UI {
     hf.style.transform = `scaleX(${s.health / 100})`;
     hf.classList.toggle('low', s.health < 35);
     (this.el['bar-nitro'] as HTMLElement).style.transform = `scaleX(${s.nitro / 100})`;
+
+    // evade / cooldown bar (NFS blue): fills while no one has eyes on you
+    const evRow = this.el['evade-row'];
+    const evFill = this.el['bar-evade'] as HTMLElement;
+    if (s.evade > 0.02) {
+      evRow.classList.remove('hidden');
+      evFill.style.transform = `scaleX(${Math.min(1, s.evade)})`;
+    } else {
+      evRow.classList.add('hidden');
+    }
 
     // heat stars
     if (s.heat !== this.lastHeatStars) {
@@ -419,6 +432,8 @@ export class UI {
       [stats.distance >= 1000 ? (stats.distance / 1000).toFixed(2) + ' km' : Math.round(stats.distance) + ' m', 'DISTANCE'],
       [String(stats.pitsSurvived), 'PIT MANEUVERS SURVIVED'],
       [String(stats.boxesEscaped), 'BOX-INS ESCAPED'],
+      [String(stats.evades), 'TIMES EVADED'],
+      [String(stats.breakers), 'PURSUIT BREAKERS'],
       [String(stats.routesLearned), 'THEY LEARNED YOUR ROUTES'],
       [fmtTime(stats.bestTime) + 's', 'PERSONAL BEST'],
     ];

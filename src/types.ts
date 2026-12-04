@@ -119,6 +119,7 @@ export interface Barrier {
   x: number; z: number;
   heading: number;
   idx: number;
+  breaker?: boolean;    // pursuit breaker set-piece (area-of-effect takedown)
 }
 
 // deployable spike strip across a road
@@ -155,7 +156,9 @@ export type GameEvent =
   | { t: 'blind' }                                                     // heli lost the light (player under cover)
   | { t: 'reacquire' }                                                // heli has eyes again
   | { t: 'undercover' }                                                // unmarked unit flipped lights on
-  | { t: 'holdoff' };                                                  // perimeter hold (anti pile-up)
+  | { t: 'holdoff' }                                                   // perimeter hold (anti pile-up)
+  | { t: 'breaker'; x: number; z: number }                            // pursuit breaker smashed by the player
+  | { t: 'evaded' };                                                   // cooldown bar filled: the field lost the suspect
 
 export interface Records {
   bestTime: number;

@@ -71,6 +71,16 @@ function boot(): void {
       return c ? c.id : -1;
     },
     forceBox: () => { (game as any).director.deployBoxIn(game.player); },
+    forceBreaker: () => {
+      // detonate the pursuit-breaker logic at the runner's position +40m ahead
+      const d = (game as any).director;
+      const p = game.player;
+      return d.breakerBlast(p.x + Math.sin(p.heading) * 40, p.z + Math.cos(p.heading) * 40);
+    },
+    evadeInfo: () => {
+      const d = (game as any).director;
+      return { progress: d.evadeProgress, need: d.evadeNeed, evades: d.stats.evades };
+    },
     spawnSpikes: () => {
       const d = (game as any).director;
       const p = game.player;

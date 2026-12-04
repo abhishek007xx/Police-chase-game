@@ -4,7 +4,7 @@
 
 import { SpatialHash } from '../utils/SpatialHash';
 import { wrapAngle } from '../utils/math';
-import { PIT, RAM } from '../core/Config';
+import { PIT, RAM, BREAKER } from '../core/Config';
 import type { City } from '../world/City';
 import type { GameEvent } from '../types';
 import type { PlayerCar } from '../entities/PlayerCar';
@@ -53,6 +53,12 @@ export class Physics {
         const aligned = Math.abs(wrapAngle(p.heading - player.heading)) < 0.85;
         const inPitZone = longitud < -0.8 && longitud > -4.4 && Math.abs(lat) > 1.1 && Math.abs(lat) < 4.6;
         const deliberate = p.role === 'PIT' && p.pitPhase === 'EXECUTE';
+        // NFS authenticity: a roadblock car's nose is the heavy end. Hit a
+        // blocker/roller unit from behind (same heading) and you punch
+        // through the weak rear — you take less, they take more.
+        const wallUnit = p.role === 'BLOCK' || p.role === 'ROLLBLOCK';
+        const rearHit = wallUnit && aligned && longitud > 0;
+        const tough = wallUnit && !rearHit; // nose/head-on into the mass
         if ((deliberate || (inPitZone && aligned)) && impact > 2.2 && lat !== 0) {
           // THE move: nudge the rear quarter, nose snaps toward contact, rear steps out
           const side = Math.sign(lat);
@@ -67,7 +73,7 @@ export class Physics {
         } else {
           // damage player (scaled by the police vehicle mass; ramming units hit harder)
           if (impact > 6 && p.hitCd <= 0) {
-            player.applyDamage((impact - 6) * 0.85 * massFac);
+            player.applyDamage((impact - 6) * 0.85 * massFac * (rearHit ? 0.62 : tough ? 1.25 : 1));
             p.hitCd = rammer ? 0.9 : 0.6;
             if (rammer) {
               // the charge carries extra shove along the contact normal
@@ -78,8 +84,9 @@ export class Physics {
             }
           }
         }
-        // damage police (player ramming is rewarded)
-        const pDmg = (impact - 8) * 2.1 * (1 + Math.min(player.speed, 40) / 45);
+        // damage police (player ramming is rewarded; rear-hits break walls)
+        const pDmg = (impact - 8) * 2.1 * (1 + Math.min(player.speed, 40) / 45)
+          * (rearHit ? 1.5 : 1);
         if (impact > 8) {
           p.health -= pDmg;
         }
@@ -245,13 +252,22 @@ export class Physics {
       const b = city.sampleBarrier(player.x, player.z, player.r);
       if (b) {
         const sp = Math.hypot(player.vx, player.vz);
-        if (sp > 9) {
+        const breaker = !!b.breaker;
+        const breakSpeed = breaker ? BREAKER.minSpeed : 9;
+        if (sp > breakSpeed) {
           city.breakBarrier(b);
           fx.spawnSpark(b.x, 0.8, b.z, 26, 4, 9);
           fx.spawnDebris(b.x, 0.5, b.z, 5, 6);
-          ev.push({ t: 'barrier', x: b.x, z: b.z });
+          if (breaker) {
+            // pursuit breaker: the structure comes down on the swarm behind it
+            ev.push({ t: 'breaker', x: b.x, z: b.z });
+            fx.spawnFlash(b.x, 3.5, b.z, 12);
+            fx.spawnDebris(b.x, 3, b.z, 14, 9);
+          } else {
+            ev.push({ t: 'barrier', x: b.x, z: b.z });
+          }
           player.vx *= 0.92; player.vz *= 0.92;
-          player.applyDamage(1.5);
+          player.applyDamage(breaker ? 2.5 : 1.5);
         } else {
           // push out
           const dx = player.x - b.x, dz = player.z - b.z;

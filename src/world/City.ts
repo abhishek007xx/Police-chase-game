@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
-  PITCH, LINES_HALF, EXTENT, WALL, ROAD_HALF,
+  PITCH, LINES_HALF, EXTENT, WALL, ROAD_HALF, BREAKER,
 } from '../core/Config';
 import { rand, randInt, hash01 } from '../utils/math';
 import { SpatialHash } from '../utils/SpatialHash';
@@ -1002,11 +1002,62 @@ export class City {
     stripes.frustumCulled = false;
     this.group.add(inst, stripes);
     (this as any).barrierMeshes = [inst, stripes];
+    this.buildBreakers();
+  }
+
+  // ------------------------------------------------------------------
+  // pursuit breakers: tall collapsible set-pieces at intersection
+  // corners. Smash one at speed and everything in its area of effect
+  // goes down with it (NFS chain-takedown).
+  // ------------------------------------------------------------------
+  private buildBreakers(): void {
+    const COUNT = BREAKER.count;
+    const towerMat = new THREE.MeshStandardMaterial({
+      color: 0x1a2030, metalness: 0.55, roughness: 0.42,
+      emissive: 0x33200a, emissiveIntensity: 0.9,
+    });
+    const crownMat = new THREE.MeshBasicMaterial({ color: 0xffb02b });
+    const tower = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(2.6, 7.4, 2.6), towerMat, COUNT);
+    const crown = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(3.5, 0.55, 3.5), crownMat, COUNT);
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0xffd27a });
+    const ring = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(3.1, 0.3, 3.1), ringMat, COUNT);
+
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const v = new THREE.Vector3();
+    const s = new THREE.Vector3(1, 1, 1);
+
+    for (let i = 0; i < COUNT; i++) {
+      // random intersection, one of its four corners (just off the road)
+      const kx = randInt(-LINES_HALF + 1, LINES_HALF - 1);
+      const kz = randInt(-LINES_HALF + 1, LINES_HALF - 1);
+      const sx = Math.random() < 0.5 ? 1 : -1;
+      const sz = Math.random() < 0.5 ? 1 : -1;
+      const x = kx * PITCH + sx * (ROAD_HALF + 2.4);
+      const z = kz * PITCH + sz * (ROAD_HALF + 2.4);
+      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0);
+      v.set(x, 3.7, z); m4.compose(v, q, s); tower.setMatrixAt(i, m4);
+      v.set(x, 7.6, z); m4.compose(v, q, s); crown.setMatrixAt(i, m4);
+      v.set(x, 4.6, z); m4.compose(v, q, s); ring.setMatrixAt(i, m4);
+      this.barriers.push({ active: true, x, z, heading: 0, idx: i, breaker: true });
+      this.barrierHash.insert(this.barriers[this.barriers.length - 1], 6);
+    }
+    for (const mesh of [tower, crown, ring]) {
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.frustumCulled = false;
+      this.group.add(mesh);
+    }
+    (this as any).breakerMeshes = [tower, crown, ring];
   }
 
   breakBarrier(b: Barrier): void {
     b.active = false;
-    const meshes: THREE.InstancedMesh[] | undefined = (this as any).barrierMeshes;
+    const meshes: THREE.InstancedMesh[] | undefined = b.breaker
+      ? (this as any).breakerMeshes
+      : (this as any).barrierMeshes;
     if (meshes) {
       const m4 = new THREE.Matrix4();
       m4.makeScale(0.0001, 0.0001, 0.0001);
