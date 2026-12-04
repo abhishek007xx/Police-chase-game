@@ -8,7 +8,7 @@ import type { Records } from '../types';
 export interface GoStats {
   time: number; maxPursuers: number; kills: number; nearMiss: number;
   maxSpeed: number; distance: number; penalties: number; finalTime: number;
-  bestTime: number;
+  bestTime: number; driftMeters: number;
 }
 
 export class UI {
@@ -27,6 +27,7 @@ export class UI {
       'panel-records', 'panel-controls', 'panel-settings', 'records-body',
       'hud', 'hud-time', 'hud-best', 'hud-dist', 'hud-count', 'hud-kills', 'hud-nearmiss',
       'hud-heat-stars', 'hud-heat-name', 'hud-speed', 'hud-gear',
+      'hud-drift', 'hud-drift-val', 'hud-drift-fill',
       'bar-health', 'bar-nitro', 'minimap', 'fps', 'busted', 'busted-arc',
       'warnings', 'toasts', 'hud-hint',
       'pause', 'pause-time',
@@ -166,6 +167,7 @@ export class UI {
     for (const id of ['menu', 'hud', 'pause', 'gameover']) {
       this.el[id].classList.add('hidden');
     }
+    this.el['hud-drift'].classList.add('hidden');
     this.hidePanels();
     this.el['busted'].classList.add('hidden');
     this.clearWarnings();
@@ -212,6 +214,19 @@ export class UI {
     if (v === null) { this.el['fps'].classList.add('hidden'); return; }
     this.el['fps'].classList.remove('hidden');
     this.el['fps'].textContent = v;
+  }
+
+  // drift angle meter (visible while committed to a slide)
+  driftMeter(deg: number, active: boolean, norm: number): void {
+    const el = this.el['hud-drift'];
+    if (!active) {
+      el.classList.add('hidden');
+      return;
+    }
+    el.classList.remove('hidden');
+    el.classList.toggle('hot', norm > 0.72);
+    this.el['hud-drift-val'].innerHTML = deg + '&deg;';
+    (this.el['hud-drift-fill'] as HTMLElement).style.transform = `scaleX(${Math.min(1, norm)})`;
   }
 
   hideHint(): void {
@@ -327,6 +342,7 @@ export class UI {
       [String(stats.kills), 'UNITS DISABLED'],
       [String(stats.nearMiss), 'NEAR MISSES'],
       [Math.round(stats.maxSpeed * 3.6) + ' km/h', 'TOP SPEED'],
+      [stats.driftMeters >= 1000 ? (stats.driftMeters / 1000).toFixed(2) + ' km' : Math.round(stats.driftMeters) + ' m', 'DISTANCE DRIFTED'],
       [stats.distance >= 1000 ? (stats.distance / 1000).toFixed(2) + ' km' : Math.round(stats.distance) + ' m', 'DISTANCE'],
       [fmtTime(stats.bestTime) + 's', 'PERSONAL BEST'],
     ];

@@ -12,6 +12,48 @@ no server, no assets to download besides the code itself (music is optional).
 
 ---
 
+## v1.1 — Drift & Visual Overhaul
+
+**Drift (the handling upgrade):**
+
+- New **breakaway grip model**: grip is a smoothed state that snaps loose when
+  you pull the handbrake and recovers gradually — slides carry after you
+  release, instead of snapping straight.
+- **Handbrake kick**: a fresh press at speed throws the rear out instantly.
+  Hold + steer to keep feeding the slide; throttle mid-drift extends it
+  (power oversteer).
+- **Counter-steer authority**: extra yaw while sliding, so you can hold,
+  deepen, and catch slides deliberately (up to ~40°+ angles).
+- **Drift camera**: the chase swings toward your velocity vector while
+  sliding, with a slight dutch tilt and FOV push — the car visibly crosses
+  the frame.
+- **Drift rewards**: sustained slides earn nitro ("SIDEWAYS. +NITRO"), with
+  milestone toasts; a live **drift-angle meter** appears on the HUD, and
+  DISTANCE DRIFTED is tracked on the game-over screen.
+- Fatter skid marks (width scales with slide strength), white tire smoke off
+  both rear wheels, loose wheel-spin visuals, stronger body roll.
+
+**Visuals:**
+
+- **NeonGrade post-processing**: vignette, speed/drift-reactive chromatic
+  aberration, film grain, subtle scanlines, synthwave color grade.
+- **New player supercar**: extruded fastback wedge body with aero kit
+  (splitter, diffuser, skirts, GT wing), LED headlight strips, full-width
+  tail light bar with brake glow, pulsing underglow that tints magenta while
+  drifting, chrome-rimmed wheels, glowing exhausts.
+- **Fixed police cars sinking into the road** — bodies/cabins now sit on the
+  surface, with added **push bars and glowing side bands**.
+- **Wet asphalt** (reflective metalness + richer synthetic neon environment),
+  **GPU rain** (one draw call, camera-following volume), stronger bloom.
+- Nitro afterburner trail, smoke from wrecked pursuers, brighter night
+  lighting baseline, fixed the clipped "NEW PERSONAL RECORD" badge.
+
+**Also:** small passive nitro regen, skid audio tied to slide angle, and all
+quality presets now always get the post-processing pass (LOW gets a lighter
+variant).
+
+---
+
 ## Quick start
 
 ```bash
@@ -63,6 +105,9 @@ steer · `A` handbrake · `X` nitro · `Y` camera · `B` reset · `Start` pause.
   a shared director: pincer rings, roadblocks on your predicted path, hidden
   ambush squads, armored trucks, supercar interceptors, helicopters with
   spotlights, and kamikaze pursuit drones.
+- **Drift to earn nitro**: hold SPACE + steer into a corner, feather the
+  throttle, counter-steer to hold the angle. Longer, deeper slides refill
+  the nitro bar faster — drifting is now a survival tool, not just style.
 - **Ram pursuers at high speed** to disable them (rewards nitro). Glancing
   hits only slow you down and let the swarm catch up.
 - **Near misses** (passing within meters at speed) refill nitro and trigger
@@ -110,11 +155,11 @@ src/
   world/
     RoadGraph.ts        25x25 intersection graph, greedy navigation
     City.ts             procedural neon city: buildings, road markings,
-                        tunnels, ramps, barriers, sky, env reflections,
-                        static collision hash
+                        tunnels, ramps, barriers, sky, wet-asphalt
+                        reflections, GPU rain, static collision hash
   entities/
-    PlayerCar.ts        arcade physics: momentum, grip/drift model, nitro,
-                        ramps/airtime, damage, fake gearbox
+    PlayerCar.ts        arcade physics: breakaway-grip drift model, nitro,
+                        ramps/airtime, damage, fake gearbox, drift scoring
   ai/
     Director.ts         escalation, spawn scheduling (direction+distance),
                         waves, roadblocks, ambushes, pincer rings, helis,
@@ -126,11 +171,13 @@ src/
     Physics.ts          spatial-hash broad phase, impulse collisions,
                         player↔police damage, near-miss detection, barriers
   gfx/
-    Renderer.ts         WebGL2, ACES tonemapping, UnrealBloom, adaptive res
-    VehicleMeshes.ts    GPU-instanced police army (5 vehicle types), player
-                        car, helicopter, drones, blob shadows
+    Renderer.ts         WebGL2, ACES tonemapping, UnrealBloom, NeonGrade
+                        post pass, adaptive resolution
+    VehicleMeshes.ts    GPU-instanced police army (5 vehicle types, push
+                        bars + side bands), extruded-wedge player supercar,
+                        helicopter, drones, blob shadows
     Effects.ts          pooled particles (sparks/smoke/debris/flashes),
-                        skid marks, speed streaks
+                        skid marks, speed streaks, nitro trail
     Minimap.ts          2D canvas radar
   audio/
     AudioEngine.ts      engine/siren/skid/impact synthesis, spatial sirens,

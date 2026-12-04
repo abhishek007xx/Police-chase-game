@@ -19,7 +19,7 @@ import {
   CAM_MODES, CAM_DEFS, HEAT_TIERS, PLAYER, PITCH,
   BUST_TIME, BUST_RADIUS, BUST_CARS, BUST_SPEED, RESET_PENALTY, type Settings,
 } from './core/Config';
-import { clamp, clamp01, damp, rand, fmtTime, dist } from './utils/math';
+import { clamp, clamp01, damp, rand, fmtTime, dist, wrapAngle } from './utils/math';
 import type { Records } from './types';
 
 type Mode = 'boot' | 'menu' | 'playing' | 'paused' | 'gameover';
@@ -69,6 +69,8 @@ export class Game {
   private lastHeatTier = 0;
   private prevAirborne = false;
   private prevNitro = false;
+  private driftToastStage = 0;
+  private wreckSmokeT = 0;
 
   // fps
   private frameAcc = 0;
@@ -207,6 +209,7 @@ export class Game {
     this.critCd = 0;
     this.noWayOutCd = 0;
     this.lastHeatTier = 0;
+    this.driftToastStage = 0;
     this.physics.events.length = 0;
 
     this.player.reset(0, 0, 0);
@@ -308,12 +311,14 @@ export class Game {
     this.renderer.camera.lookAt(this.camLook);
     this.renderer.camera.fov = damp(this.renderer.camera.fov, 52, 4, dt);
     this.renderer.camera.updateProjectionMatrix();
+    this.renderer.setPostFX(performance.now() / 1000, 0.12, 0);
 
     // ambient patrols
     this.director.update(dt, this.player, 0, this.city, 0, false);
     this.syncVisuals(dt, 0, false);
     this.effects.update(dt, performance.now() / 1000);
-    this.city.update(performance.now() / 1000, this.settings.reducedFlash);
+    this.city.update(performance.now() / 1000, this.settings.reducedFlash,
+      this.camPos.x, this.camPos.z);
     this.audio.update(dt, this.player, this.director.police, this.director.helis,
       this.camPos.x, this.camPos.y, this.camPos.z, false, false);
     this.renderer.render();
@@ -393,16 +398,62 @@ export class Game {
     }
     this.prevNitro = p.nitroActive;
 
-    // drifting visuals
-    if (p.slip > 0.25 && p.speed > 8 && !p.airborne) {
+    // ---- drift: skids, smoke (both rear wheels), rewards, milestones ----
+    if (p.slip > 0.22 && p.speed > 8 && !p.airborne) {
       const fx = Math.sin(p.heading), fz = Math.cos(p.heading);
       const lx = fz, lz = -fx;
-      const rlX = p.x - fx * 1.6 + lx * 1.0, rlZ = p.z - fz * 1.6 + lz * 1.0;
-      const rrX = p.x - fx * 1.6 - lx * 1.0, rrZ = p.z - fz * 1.6 - lz * 1.0;
+      const rlX = p.x - fx * 1.66 + lx * 1.04, rlZ = p.z - fz * 1.66 + lz * 1.04;
+      const rrX = p.x - fx * 1.66 - lx * 1.04, rrZ = p.z - fz * 1.66 - lz * 1.04;
       this.effects.addSkid(rlX, rlZ, rrX, rrZ, p.slip, performance.now() / 1000);
-      if (Math.random() < 0.3) this.effects.spawnSmoke(p.x - fx * 1.8, 0.25, p.z - fz * 1.8, 1, true);
+      // white tire smoke off both rear wheels, scaled by slide angle
+      const smokeAmt = p.drifting ? 2 : 1;
+      const white = 0.35 + clamp01(Math.abs(p.driftAngle) / 0.6) * 0.5;
+      if (Math.random() < 0.65) this.effects.spawnSmoke(rlX, 0.28, rlZ, smokeAmt, false, white);
+      if (Math.random() < 0.65) this.effects.spawnSmoke(rrX, 0.28, rrZ, smokeAmt, false, white);
     } else {
       this.effects.endSkid();
+    }
+
+    // drift nitro payouts (pool filled by PlayerCar while sliding)
+    if (p.driftNitroPool >= 1) {
+      const take = Math.floor(p.driftNitroPool);
+      p.driftNitroPool -= take;
+      p.nitro = Math.min(PLAYER.nitroMax, p.nitro + take);
+    }
+    if (p.driftT > 1.6 && this.driftToastStage === 0) {
+      this.driftToastStage = 1;
+      this.ui.toast('SIDEWAYS. +NITRO', 'gold');
+    }
+    if (p.driftMeters > 500 && this.driftToastStage === 1) {
+      this.driftToastStage = 2;
+      this.ui.toast('500M DRIFTED. STYLE POINTS', 'gold');
+    }
+    if (p.driftMeters > 2000 && this.driftToastStage === 2) {
+      this.driftToastStage = 3;
+      this.ui.toast('GHOST OF KOWLOON. 2KM SIDEWAYS', 'gold');
+    }
+
+    // ---- nitro afterburner trail ----
+    if (p.nitroActive && this.effects.streaksEnabled) {
+      const fx = Math.sin(p.heading), fz = Math.cos(p.heading);
+      const lx = fz, lz = -fx;
+      for (const s of [-0.58, 0.58]) {
+        this.effects.spawnStreak(
+          p.x - fx * 2.7 + lx * s, 0.34, p.z - fz * 2.7 + lz * s,
+          -p.vx * 0.42, 0, -p.vz * 0.42, 0.38
+        );
+      }
+    }
+
+    // ---- wrecked pursuers smoke ----
+    this.wreckSmokeT -= dtRaw;
+    if (this.wreckSmokeT <= 0) {
+      this.wreckSmokeT = 0.09;
+      for (const pol of this.director.police) {
+        if (!pol.active || pol.state !== 'WRECK') continue;
+        if (Math.abs(pol.x - p.x) > 110 || Math.abs(pol.z - p.z) > 110) continue;
+        if (Math.random() < 0.5) this.effects.spawnSmoke(pol.x, 1.0, pol.z, 1, false, 0.15);
+      }
     }
 
     // engine smoke when damaged
@@ -421,7 +472,8 @@ export class Game {
     // visuals
     this.syncVisuals(dt, this.time, true);
     this.effects.update(dtRaw, performance.now() / 1000);
-    this.city.update(performance.now() / 1000, this.settings.reducedFlash);
+    this.city.update(performance.now() / 1000, this.settings.reducedFlash,
+      this.renderer.camera.position.x, this.renderer.camera.position.z);
     this.audio.update(dtRaw, p, this.director.police, this.director.helis,
       this.renderer.camera.position.x, this.renderer.camera.position.y, this.renderer.camera.position.z,
       false, this.timeScale < 0.9);
@@ -445,6 +497,12 @@ export class Game {
         health: p.health,
         nitro: p.nitro,
       });
+      // drift angle meter
+      this.ui.driftMeter(
+        Math.round(Math.abs(p.driftAngle) * 57.2958),
+        p.drifting && p.speed > 10,
+        clamp01(Math.abs(p.driftAngle) / 0.7)
+      );
     }
     this.mapT -= dtRaw;
     if (this.mapT <= 0 && this.settings.minimap) {
@@ -475,7 +533,8 @@ export class Game {
     this.director.update(dtRaw, this.player, this.time, this.city, this.settings.density, false);
     this.syncVisuals(dtRaw, this.time, false);
     this.effects.update(dtRaw, performance.now() / 1000);
-    this.city.update(performance.now() / 1000, this.settings.reducedFlash);
+    this.city.update(performance.now() / 1000, this.settings.reducedFlash,
+      this.camPos.x, this.camPos.z);
     this.audio.update(dtRaw, this.player, this.director.police, this.director.helis,
       this.camPos.x, this.camPos.y, this.camPos.z, false, false);
     this.renderer.render();
@@ -669,24 +728,36 @@ export class Game {
   private updateCamera(dtRaw: number, p: PlayerCar): void {
     const cam = this.renderer.camera;
     const def = CAM_DEFS[CAM_MODES[this.camModeIdx]];
-    const fx = Math.sin(p.heading), fz = Math.cos(p.heading);
+
+    // ---- drift camera: blend the chase axis from car heading toward the
+    // velocity vector while sliding, so the car visibly crosses the frame
+    const driftW = clamp01(Math.abs(p.driftAngle) / 0.5);
+    let camYaw = p.heading;
+    if (p.speed > 10) {
+      const velYaw = Math.atan2(p.vx, p.vz);
+      camYaw = p.heading + wrapAngle(velYaw - p.heading) * driftW * 0.8;
+    }
+    const fx = Math.sin(camYaw), fz = Math.cos(camYaw);
     const lx = fz, lz = -fx;
 
     // target position
-    const driftOffset = clamp(p.vL * 0.14, -2.4, 2.4);
+    const driftOffset = clamp(p.vL * 0.08, -1.4, 1.4);
     const speedPull = clamp(p.speed / 60, 0, 1) * 1.8;
     const tx = p.x - fx * (def.dist + speedPull) + lx * driftOffset;
     const tz = p.z - fz * (def.dist + speedPull) + lz * driftOffset;
-    const ty = (p.y * 0.6) + def.height + (this.camModeIdx === 3 ? 0 : clamp(p.speed * 0.012, 0, 1.4));
+    // sink slightly into the drift for drama
+    const driftSink = driftW * 0.55;
+    const ty = (p.y * 0.6) + def.height - driftSink
+      + (this.camModeIdx === 3 ? 0 : clamp(p.speed * 0.012, 0, 1.4));
 
     const lam = CAM_MODES[this.camModeIdx] === 'HOOD' ? 22 : 7.5;
     this.camPos.x = damp(this.camPos.x, tx, lam, dtRaw);
     this.camPos.y = damp(this.camPos.y, ty, lam, dtRaw);
     this.camPos.z = damp(this.camPos.z, tz, lam, dtRaw);
 
-    // shake (trauma system)
+    // shake (trauma system) — drifts add their own rumble
     this.trauma = Math.max(0, this.trauma - dtRaw * 1.35);
-    const rumble = clamp(p.speed / 66, 0, 1) * 0.06;
+    const rumble = clamp(p.speed / 66, 0, 1) * 0.06 + driftW * 0.05;
     const shakeAmp = (this.trauma * this.trauma + rumble) * (this.settings.shake / 100) * def.shakeMul;
     const t = performance.now() / 1000;
     const sx = Math.sin(t * 61) * shakeAmp * 0.9;
@@ -697,19 +768,23 @@ export class Game {
     const lookAhead = def.look;
     this.camLook.set(
       p.x + fx * lookAhead + p.vx * 0.12,
-      p.y + 1.1,
+      p.y + 1.1 - driftSink * 0.5,
       p.z + fz * lookAhead + p.vz * 0.12
     );
     cam.lookAt(this.camLook);
-    cam.rotation.z += sr;
+    // dutch tilt while sliding (classic drift shot)
+    cam.rotation.z += sr - driftW * 0.045;
 
-    // FOV: speed + nitro
-    const targetFov = def.fov + clamp(p.speed / 66, 0, 1) * 20 + (p.nitroActive ? 9 : 0);
+    // FOV: speed + nitro + drift
+    const targetFov = def.fov + clamp(p.speed / 66, 0, 1) * 20 + (p.nitroActive ? 9 : 0) + driftW * 5;
     this.fov = damp(this.fov, targetFov, 5, dtRaw);
     if (Math.abs(cam.fov - this.fov) > 0.05) {
       cam.fov = this.fov;
       cam.updateProjectionMatrix();
     }
+
+    // post fx: aberration driven by speed & drift
+    this.renderer.setPostFX(t, clamp(p.speed / 66, 0, 1), driftW);
 
     // speed streaks
     if (p.speed > 30 && this.effects.streaksEnabled) {
@@ -747,10 +822,11 @@ export class Game {
   private syncVisuals(_dt: number, time: number, playing: boolean): void {
     void playing;
     const p = this.player;
+    const driftN = clamp01(Math.abs(p.driftAngle) / 0.6);
     this.meshes.syncPlayer(
       p.x, p.y, p.z, p.heading, p.roll, p.pitch,
       p.wheelSpin, p.steerAngle,
-      p.inBrake > 0 && p.vF > 1, p.nitroActive, time
+      p.inBrake > 0 && p.vF > 1, p.nitroActive, time, driftN
     );
     this.meshes.syncPolice(this.director.police, time, this.settings.reducedFlash);
     this.meshes.syncHeli(this.director.helis.find(h => h.active) ?? null, time, this.settings.reducedFlash);
@@ -791,6 +867,7 @@ export class Game {
       nearMiss: this.nearMiss,
       maxSpeed: this.player.maxSpeedSeen,
       distance: this.player.distance,
+      driftMeters: this.player.driftMeters,
       penalties: this.penalties,
       finalTime,
       bestTime: this.records.bestTime,

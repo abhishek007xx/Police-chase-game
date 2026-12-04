@@ -1,8 +1,10 @@
-// Player car: momentum-based arcade physics with drift, nitro, air time,
-// damage model and audio-relevant derived state (rpm, gear, slip).
+// Player car: momentum-based arcade physics with a dedicated drift model
+// (breakaway grip + hysteresis, handbrake kick, counter-steer authority,
+// throttle oversteer), nitro, air time, damage model and audio-relevant
+// derived state (rpm, gear, slip, driftAngle).
 
 import { PLAYER } from '../core/Config';
-import { clamp, wrapAngle } from '../utils/math';
+import { clamp, clamp01, wrapAngle } from '../utils/math';
 
 export class PlayerCar {
   x = 0; z = 0; y = 0;
@@ -13,8 +15,17 @@ export class PlayerCar {
   speed = 0;          // |velocity|
   vF = 0;             // forward speed
   vL = 0;             // lateral speed
-  slip = 0;           // 0..1 drift intensity
+  slip = 0;           // 0..1 drift intensity (angle based)
   offroad = false;
+
+  // ---- drift state ----
+  driftAngle = 0;     // signed slide angle (rad) between heading and travel
+  drifting = false;   // committed drift (hysteresis engaged)
+  driftT = 0;         // seconds in current drift
+  driftMeters = 0;    // accumulated drift distance this run
+  driftNitroPool = 0; // nitro earned by drifting (consumed by Game)
+  grip = PLAYER.grip; // live grip value (smoothed)
+  private prevHandbrake = 0;
 
   health = PLAYER.health;
   nitro = PLAYER.nitroMax;
@@ -35,6 +46,8 @@ export class PlayerCar {
   // input snapshot for this frame
   inThrottle = 0; inBrake = 0; inSteer = 0; inHandbrake = 0; inNitro = 0;
 
+  landedHard = false;
+
   reset(x: number, z: number, heading: number): void {
     this.x = x; this.z = z; this.y = 0;
     this.vx = 0; this.vz = 0; this.vy = 0;
@@ -42,6 +55,13 @@ export class PlayerCar {
     this.heading = heading;
     this.speed = this.vF = this.vL = 0;
     this.slip = 0;
+    this.driftAngle = 0;
+    this.drifting = false;
+    this.driftT = 0;
+    this.driftMeters = 0;
+    this.driftNitroPool = 0;
+    this.grip = PLAYER.grip;
+    this.prevHandbrake = 0;
     this.health = PLAYER.health;
     this.nitro = PLAYER.nitroMax;
     this.nitroActive = false;
@@ -82,6 +102,8 @@ export class PlayerCar {
     this.nitroActive = this.inNitro > 0.5 && this.nitro > 0 && !this.reversing && this.health > 0;
     if (this.nitroActive) {
       this.nitro = Math.max(0, this.nitro - P.nitroDrain * dt);
+    } else {
+      this.nitro = Math.min(P.nitroMax, this.nitro + P.nitroRegen * dt);
     }
 
     // ---- longitudinal forces ----
@@ -95,6 +117,8 @@ export class PlayerCar {
     } else {
       if (this.inThrottle > 0 && !this.reversing) {
         this.vF += accelBase * this.inThrottle * offMul * dt;
+        // throttle maintains momentum mid-drift (arcade drift carry)
+        if (this.drifting) this.vF += P.accel * 0.3 * this.inThrottle * dt;
       }
       if (this.inBrake > 0) {
         if (this.vF > 0.5) {
@@ -105,8 +129,10 @@ export class PlayerCar {
           this.vF = Math.max(this.vF, -P.reverseTop);
         }
       }
-      // drag & rolling resistance
-      const drag = dragBase * this.vF * Math.abs(this.vF) + P.rolling * (this.offroad ? 3 : 1) * Math.sign(this.vF);
+      // drag & rolling resistance (softer scrub while sliding sideways)
+      const slideEase = this.drifting ? 0.62 : 1;
+      const drag = dragBase * this.vF * Math.abs(this.vF) * slideEase
+        + P.rolling * (this.offroad ? 3 : 1) * Math.sign(this.vF) * slideEase;
       this.vF -= drag * dt;
       if (Math.abs(this.vF) < 0.4 && this.inThrottle === 0) this.vF = 0;
     }
@@ -114,26 +140,66 @@ export class PlayerCar {
     const topSpeed = (this.nitroActive ? 66 : 52) * speedCapMul;
     this.vF = clamp(this.vF, -P.reverseTop, topSpeed);
 
-    // ---- lateral grip / drift ----
-    let grip = P.grip;
-    if (this.inHandbrake > 0.5) grip = P.driftGrip;
-    if (this.offroad) grip = Math.min(grip, P.offroadGrip);
-    if (this.airborne) grip = 0.4;
-    // power slide: heavy throttle + steering at speed loosens grip slightly
-    if (this.inThrottle > 0.5 && Math.abs(this.inSteer) > 0.4 && this.vF > 24) {
-      grip *= 0.72;
+    // ================================================================
+    // ---- lateral grip / DRIFT (breakaway model with hysteresis) ----
+    // ================================================================
+    const slide = Math.abs(this.vL);
+    // heavy throttle + steering at speed = power oversteer (loosens rear)
+    const powerSlide = this.inThrottle > 0.5 && Math.abs(this.inSteer) > 0.42
+      && this.vF > 20 && !this.airborne;
+
+    // target grip from driver inputs
+    let targetGrip = P.grip;
+    if (this.inHandbrake > 0.5) targetGrip = P.driftGrip;
+    else if (powerSlide) targetGrip = Math.min(targetGrip, P.grip * P.powerSlideGrip);
+    // committed slide stays loose even after the handbrake is released
+    if (this.drifting) targetGrip = Math.min(targetGrip, P.driftHoldGrip);
+    if (this.offroad) targetGrip = Math.min(targetGrip, P.offroadGrip);
+    if (this.airborne) targetGrip = Math.min(targetGrip, 0.4);
+
+    // engage / release hysteresis for the "drifting" state
+    if (!this.drifting && slide > P.driftEnter && this.speed > 9) {
+      this.drifting = true;
     }
-    // handbrake converts some forward motion to lateral when turning
-    if (this.inHandbrake > 0.5 && Math.abs(this.inSteer) > 0.3 && this.vF > 10) {
-      this.vL += this.vF * 0.9 * this.inSteer * dt * 1.35;
-      this.vF *= (1 - 0.55 * dt);
+    if (this.drifting && (slide < 3.4 || this.speed < 7 || this.vF < 2)) {
+      this.drifting = false;
     }
-    const decay = Math.exp(-grip * dt);
+
+    // grip transitions: snaps loose fast, recovers smoothly (drift carries)
+    const gripRate = targetGrip < this.grip ? P.gripBreakRate : P.gripRecoverRate;
+    this.grip += (targetGrip - this.grip) * Math.min(1, gripRate * dt);
+
+    // handbrake kick: a fresh press at speed throws the rear out instantly
+    if (this.inHandbrake > 0.5 && this.prevHandbrake <= 0.5 && this.vF > 9) {
+      const kickDir = this.inSteer !== 0 ? Math.sign(this.inSteer)
+        : Math.sign(this.vL || 1);
+      this.vL += kickDir * Math.min(7, this.vF * P.kickGain);
+      this.grip = Math.min(this.grip, P.driftGrip * 0.7);
+    }
+    this.prevHandbrake = this.inHandbrake;
+
+    // throttle-oversteer: power extends an established slide
+    if (this.drifting && this.inThrottle > 0.4 && this.vF > 10) {
+      const dir = Math.sign(this.vL || this.inSteer || 1);
+      this.vL += dir * P.powerSlideGain * this.inThrottle * dt;
+    }
+
+    // handbrake hold + steering keeps feeding lateral velocity
+    if (this.inHandbrake > 0.5 && Math.abs(this.inSteer) > 0.25 && this.vF > 7) {
+      this.vL += this.vF * 1.05 * this.inSteer * dt * 1.45;
+      this.vF *= (1 - P.driftScrub * dt);
+    }
+
+    // lateral grip decay (the actual slide loss)
+    const decay = Math.exp(-this.grip * dt);
     this.vL *= decay;
 
     // ---- steering ----
     const absVF = Math.abs(this.vF);
-    const steerRate = 2.5 / (1 + absVF * 0.055) * (this.inHandbrake > 0.5 && absVF > 12 ? 1.35 : 1);
+    // counter-steer / slide authority: extra yaw while sliding (donut feel)
+    const slideFactor = clamp01(slide / 12);
+    const driftYawBoost = 1 + slideFactor * P.driftYawBoost;
+    const steerRate = 2.6 / (1 + absVF * 0.05) * driftYawBoost;
     let yawRate = 0;
     if (!this.airborne) {
       yawRate = this.inSteer * steerRate * clamp(absVF / 8, 0, 1) * Math.sign(this.vF || 1);
@@ -141,13 +207,28 @@ export class PlayerCar {
       yawRate = this.inSteer * 0.7;
     }
     this.heading = wrapAngle(this.heading + yawRate * dt);
-    this.steerAngle = this.inSteer * clamp(0.5 - absVF * 0.007, 0.14, 0.5);
+    // visual steer angle (bigger lock while drifting, looks planted)
+    const steerLock = this.drifting ? 0.42 : clamp(0.5 - absVF * 0.007, 0.14, 0.5);
+    this.steerAngle = this.inSteer * steerLock;
 
     // recompose velocity
     const nfx = Math.sin(this.heading), nfz = Math.cos(this.heading);
     const nlx = nfz, nlz = -nfx;
     this.vx = nfx * this.vF + nlx * this.vL;
     this.vz = nfz * this.vF + nlz * this.vL;
+
+    // ---- drift derived state / rewards ----
+    this.driftAngle = this.speed > 4
+      ? Math.atan2(this.vL, Math.abs(this.vF) + 2)
+      : 0;
+    if (this.drifting) {
+      this.driftT += dt;
+      const ang = Math.abs(this.driftAngle);
+      this.driftMeters += this.speed * dt * (0.5 + clamp01(ang / 0.6));
+      this.driftNitroPool += P.driftNitroRate * dt * (0.35 + clamp01(ang / 0.5));
+    } else {
+      this.driftT = 0;
+    }
 
     // ---- vertical / ramps / air ----
     const ground = world.groundHeightAt(this.x, this.z);
@@ -175,7 +256,7 @@ export class PlayerCar {
 
     // ---- derived state ----
     this.speed = Math.hypot(this.vx, this.vz);
-    this.slip = clamp(Math.abs(this.vL) / Math.max(6, this.speed * 0.55), 0, 1);
+    this.slip = clamp01(Math.abs(this.driftAngle) / 0.85);
     this.distance += this.speed * dt;
     this.maxSpeedSeen = Math.max(this.maxSpeedSeen, this.speed);
 
@@ -190,10 +271,12 @@ export class PlayerCar {
     const lo = spans[this.gear === 0 ? 0 : this.gear - 1];
     const hi = spans[this.gear === 0 ? 1 : this.gear];
     this.rpm = clamp((this.vF - lo) / Math.max(1, hi - lo), 0, 1);
-    this.wheelSpin += (this.vF / 0.46) * dt;
+    // wheel spin breaks loose while sliding (visual + audio flavor)
+    this.wheelSpin += (this.vF / 0.46 + (this.drifting ? 9 : 0)) * dt;
 
-    // visual roll & pitch
-    const targetRoll = clamp(-this.vL * 0.018 - this.inSteer * clamp(this.vF / 40, 0, 1) * 0.10, -0.22, 0.22);
+    // visual roll & pitch (stronger lean while drifting)
+    const driftRoll = clamp(-this.vL * 0.022, -0.26, 0.26);
+    const targetRoll = clamp(driftRoll - this.inSteer * clamp(this.vF / 40, 0, 1) * 0.10, -0.30, 0.30);
     const targetPitch = clamp((this.inBrake > 0 && this.vF > 2 ? 0.05 : this.inThrottle > 0 ? -0.03 : 0) + (this.airborne ? clamp(this.vy * 0.012, -0.16, 0.22) : 0), -0.2, 0.2);
     this.roll += (targetRoll - this.roll) * Math.min(1, 8 * dt);
     this.pitch += (targetPitch - this.pitch) * Math.min(1, 6 * dt);
@@ -202,6 +285,4 @@ export class PlayerCar {
     this.x += this.vx * dt;
     this.z += this.vz * dt;
   }
-
-  landedHard = false;
 }

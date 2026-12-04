@@ -26,7 +26,7 @@ export class Effects {
   private smokeGeo!: THREE.BufferGeometry;
   private smokePos!: Float32Array;
   private smokeCol!: Float32Array;
-  private smokeData: { vx: number; vy: number; vz: number; life: number; maxLife: number; size: number }[] = [];
+  private smokeData: { vx: number; vy: number; vz: number; life: number; maxLife: number; size: number; white: number }[] = [];
   private smokeCount = 0;
   private smokeHead = 0;
 
@@ -114,7 +114,7 @@ export class Effects {
     this.smokeGeo.setAttribute('color', new THREE.BufferAttribute(this.smokeCol, 3).setUsage(THREE.DynamicDrawUsage));
     this.smokeGeo.setAttribute('psize', new THREE.BufferAttribute(new Float32Array(SMOKE_CAP), 1).setUsage(THREE.DynamicDrawUsage));
     for (let i = 0; i < SMOKE_CAP; i++) {
-      this.smokeData.push({ vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1, size: 1 });
+      this.smokeData.push({ vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1, size: 1, white: 0 });
     }
     const mat = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false,
@@ -241,7 +241,7 @@ export class Effects {
     }
   }
 
-  spawnSmoke(x: number, y: number, z: number, n: number, dark = false): void {
+  spawnSmoke(x: number, y: number, z: number, n: number, dark = false, white = 0): void {
     const budgetN = Math.max(1, Math.floor(n * this.budget));
     for (let i = 0; i < budgetN; i++) {
       const idx = this.smokeHead;
@@ -250,6 +250,7 @@ export class Effects {
       d.vx = rand(-1.2, 1.2); d.vz = rand(-1.2, 1.2); d.vy = rand(1.2, 3.0);
       d.life = d.maxLife = rand(0.8, 1.6);
       d.size = rand(1.2, 2.6);
+      d.white = white;
       this.smokePos[idx * 3] = x + rand(-0.5, 0.5); this.smokePos[idx * 3 + 1] = y; this.smokePos[idx * 3 + 2] = z + rand(-0.5, 0.5);
     }
   }
@@ -300,7 +301,9 @@ export class Effects {
           const x1 = w === 0 ? lx : rx, z1 = w === 0 ? lz : rz;
           const dx = x1 - x0, dz = z1 - z0;
           const len = Math.hypot(dx, dz) || 1;
-          const nx = -dz / len * 0.19, nz = dx / len * 0.19;
+          // tire mark width grows with slide strength (hard drifts lay fat rubber)
+          const halfW = 0.17 + Math.min(1, strength) * 0.12;
+          const nx = -dz / len * halfW, nz = dx / len * halfW;
           const idx = this.skidHead;
           this.skidHead = (this.skidHead + 1) % SKID_QUADS;
           const o = idx * 18;
@@ -324,14 +327,14 @@ export class Effects {
 
   endSkid(): void { this.lastSkid = null; }
 
-  spawnStreak(px: number, py: number, pz: number, vx: number, vy: number, vz: number): void {
+  spawnStreak(px: number, py: number, pz: number, vx: number, vy: number, vz: number, life = 0.22): void {
     if (!this.streaksEnabled) return;
     const idx = this.streakHead;
     this.streakHead = (this.streakHead + 1) % STREAK_CAP;
     const d = this.streakData[idx];
     d.x = px; d.y = py; d.z = pz;
     d.vx = vx; d.vy = vy; d.vz = vz;
-    d.life = 0.22;
+    d.life = life;
   }
 
   // ------------------------------------------------------------------
@@ -369,7 +372,11 @@ export class Effects {
       this.smokePos[i * 3 + 1] += d.vy * dt;
       this.smokePos[i * 3 + 2] += d.vz * dt;
       const t = Math.max(0, d.life / d.maxLife);
-      this.smokeCol[i * 3] = 0.16 * t + 0.03; this.smokeCol[i * 3 + 1] = 0.17 * t + 0.03; this.smokeCol[i * 3 + 2] = 0.2 * t + 0.035;
+      // white tire smoke reads as rubber burning off a drift
+      const w = d.white;
+      this.smokeCol[i * 3] = (0.16 + w * 0.44) * t + 0.03;
+      this.smokeCol[i * 3 + 1] = (0.17 + w * 0.46) * t + 0.03;
+      this.smokeCol[i * 3 + 2] = (0.2 + w * 0.44) * t + 0.035;
       (this.smokeGeo.attributes.psize as THREE.BufferAttribute).array[i] = d.size * (1.4 - t * 0.7);
       m++;
     }

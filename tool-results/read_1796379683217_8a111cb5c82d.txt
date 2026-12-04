@@ -1,0 +1,748 @@
+     1→// Procedural neon city: ground, roads, buildings, tunnels, ramps, barriers,
+     2→// elevated expressway visuals, sky, environment reflections, world collisions.
+     3→
+     4→import * as THREE from 'three';
+     5→import {
+     6→  PITCH, LINES_HALF, EXTENT, WALL, ROAD_HALF,
+     7→} from '../core/Config';
+     8→import { rand, randInt, hash01 } from '../utils/math';
+     9→import { SpatialHash } from '../utils/SpatialHash';
+    10→import { RoadGraph } from './RoadGraph';
+    11→import type { Aabb, RampDef, Barrier } from '../types';
+    12→
+    13→interface Contact { nx: number; nz: number; pen: number; }
+    14→
+    15→export class City {
+    16→  group = new THREE.Group();
+    17→  graph: RoadGraph = new RoadGraph();
+    18→
+    19→  ramps: RampDef[] = [];
+    20→  barriers: Barrier[] = [];
+    21→  private staticHash: SpatialHash<{ x: number; z: number; aabb: Aabb }>;
+    22→  private barrierHash: SpatialHash<Barrier>;
+    23→  private buildings: { x: number; z: number; w: number; d: number; h: number }[] = [];
+    24→
+    25→  // animated bits
+    26→  private billboardMats: THREE.MeshBasicMaterial[] = [];
+    27→  private archMats: THREE.MeshBasicMaterial[] = [];
+    28→  private sunMat!: THREE.MeshBasicMaterial;
+    29→  private tunnelLights: THREE.PointLight[] = [];
+    30→
+    31→  constructor() {
+    32→    this.staticHash = new SpatialHash(48);
+    33→    this.barrierHash = new SpatialHash(24);
+    34→  }
+    35→
+    36→  // ------------------------------------------------------------------
+    37→  build(scene: THREE.Scene, renderer: THREE.WebGLRenderer): void {
+    38→    scene.add(this.group);
+    39→
+    40→    this.buildEnvironment(scene, renderer);
+    41→    this.buildSky();
+    42→    this.buildGround();
+    43→    this.buildRoadMarkings();
+    44→    this.buildBuildings();
+    45→    this.buildPerimeter();
+    46→    this.buildTunnels();
+    47→    this.buildExpressway();
+    48→    this.buildArches();
+    49→    this.buildRamps();
+    50→    this.buildBarriers();
+    51→  }
+    52→
+    53→  // ------------------------------------------------------------------
+    54→  private buildEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRenderer): void {
+    55→    // tiny synthetic environment for reflections (neon strips in the void)
+    56→    const env = new THREE.Scene();
+    57→    const geo = new THREE.PlaneGeometry(40, 8);
+    58→    const mk = (color: number, x: number, y: number, z: number, ry: number, s: number) => {
+    59→      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color }));
+    60→      m.position.set(x, y, z); m.rotation.y = ry; m.scale.setScalar(s);
+    61→      env.add(m);
+    62→    };
+    63→    mk(0x003038, 0, 30, -50, 0, 3);
+    64→    mk(0x30003a, -45, 20, 0, Math.PI / 2, 2.5);
+    65→    mk(0x1a0a06, 45, 12, 0, -Math.PI / 2, 2);
+    66→    mk(0x00080c, 0, -20, 40, Math.PI, 4);
+    67→    const pmrem = new THREE.PMREMGenerator(renderer);
+    68→    const tex = pmrem.fromScene(env, 0.04).texture;
+    69→    scene.environment = tex;
+    70→    pmrem.dispose();
+    71→  }
+    72→
+    73→  private buildSky(): void {
+    74→    const sky = new THREE.Mesh(
+    75→      new THREE.SphereGeometry(1700, 24, 16),
+    76→      new THREE.ShaderMaterial({
+    77→        side: THREE.BackSide,
+    78→        depthWrite: false,
+    79→        fog: false,
+    80→        vertexShader: `
+    81→          varying vec3 vDir;
+    82→          void main() {
+    83→            vDir = normalize(position);
+    84→            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    85→          }`,
+    86→        fragmentShader: `
+    87→          varying vec3 vDir;
+    88→          void main() {
+    89→            float h = vDir.y;
+    90→            vec3 top = vec3(0.006, 0.008, 0.018);
+    91→            vec3 mid = vec3(0.030, 0.026, 0.060);
+    92→            vec3 col = mix(mid, top, smoothstep(0.02, 0.55, h));
+    93→            // horizon glow bands
+    94→            float band = exp(-pow((h - 0.015) * 14.0, 2.0));
+    95→            float side = smoothstep(-1.0, 1.0, vDir.x);
+    96→            col += vec3(0.16, 0.02, 0.13) * band * (1.0 - side * 0.7);
+    97→            col += vec3(0.01, 0.10, 0.13) * band * side;
+    98→            if (h < 0.0) col = vec3(0.008, 0.010, 0.016);
+    99→            gl_FragColor = vec4(col, 1.0);
+   100→          }`,
+   101→      })
+   102→    );
+   103→    sky.frustumCulled = false;
+   104→    this.group.add(sky);
+   105→
+   106→    // retro sun ring, low on the horizon
+   107→    this.sunMat = new THREE.MeshBasicMaterial({ color: 0xff2bd6, fog: false, transparent: true, opacity: 0.85 });
+   108→    const sun = new THREE.Group();
+   109→    const ring = new THREE.Mesh(new THREE.RingGeometry(120, 132, 64), this.sunMat);
+   110→    const disc = new THREE.Mesh(
+   111→      new THREE.CircleGeometry(118, 48),
+   112→      new THREE.MeshBasicMaterial({ color: 0x550a48, fog: false, transparent: true, opacity: 0.55 })
+   113→    );
+   114→    sun.add(ring, disc);
+   115→    sun.position.set(-260, 110, -1400);
+   116→    sun.lookAt(0, 60, 0);
+   117→    this.group.add(sun);
+   118→
+   119→    // stars
+   120→    const n = 700;
+   121→    const pos = new Float32Array(n * 3);
+   122→    for (let i = 0; i < n; i++) {
+   123→      const a = rand(0, Math.PI * 2);
+   124→      const y = rand(0.25, 0.95);
+   125→      const rr = Math.sqrt(1 - y * y);
+   126→      pos[i * 3] = Math.cos(a) * rr * 1600;
+   127→      pos[i * 3 + 1] = y * 1600;
+   128→      pos[i * 3 + 2] = Math.sin(a) * rr * 1600;
+   129→    }
+   130→    const sg = new THREE.BufferGeometry();
+   131→    sg.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+   132→    const stars = new THREE.Points(sg, new THREE.PointsMaterial({
+   133→      color: 0x9fd8ff, size: 1.6, sizeAttenuation: false, fog: false, transparent: true, opacity: 0.8,
+   134→    }));
+   135→    stars.frustumCulled = false;
+   136→    this.group.add(stars);
+   137→  }
+   138→
+   139→  private buildGround(): void {
+   140→    const g = new THREE.Mesh(
+   141→      new THREE.PlaneGeometry(WALL * 2 + 40, WALL * 2 + 40),
+   142→      new THREE.MeshStandardMaterial({
+   143→        color: 0x10141d, metalness: 0.72, roughness: 0.3, envMapIntensity: 0.5,
+   144→      })
+   145→    );
+   146→    g.rotation.x = -Math.PI / 2;
+   147→    g.receiveShadow = false;
+   148→    this.group.add(g);
+   149→  }
+   150→
+   151→  // ------------------------------------------------------------------
+   152→  private buildRoadMarkings(): void {
+   153→    const pos: number[] = [];
+   154→    const col: number[] = [];
+   155→    const CYAN = [0.0, 1.0, 1.0];
+   156→    const CYAN_DIM = [0.05, 0.38, 0.45];
+   157→    const MAG = [1.0, 0.17, 0.84];
+   158→    const MAG_DIM = [0.55, 0.10, 0.48];
+   159→    const WHITE = [0.6, 0.75, 0.8];
+   160→
+   161→    const quad = (x: number, z: number, w: number, l: number, c: number[], alongX: boolean) => {
+   162→      const hw = alongX ? l / 2 : w / 2;
+   163→      const hl = alongX ? w / 2 : l / 2;
+   164→      const y = 0.045;
+   165→      // two triangles, CCW viewed from above
+   166→      pos.push(
+   167→        x - hw, y, z - hl, x + hw, y, z - hl, x + hw, y, z + hl,
+   168→        x - hw, y, z - hl, x + hw, y, z + hl, x - hw, y, z + hl,
+   169→      );
+   170→      for (let i = 0; i < 6; i++) col.push(c[0], c[1], c[2]);
+   171→    };
+   172→
+   173→    const segLen = PITCH - ROAD_HALF * 2 - 2; // clear of intersections
+   174→    for (let k = -LINES_HALF; k <= LINES_HALF; k++) {
+   175→      for (let m = -LINES_HALF; m < LINES_HALF; m++) {
+   176→        const cz = (m + 0.5) * PITCH;
+   177→        // horizontal road (along x) at z = k*PITCH: dashed center line
+   178→        for (let d = -3; d <= 3; d++) {
+   179→          quad(k * PITCH + d * 9.5, cz, 0.55, 4.2, CYAN, true);
+   180→        }
+   181→        quad(k * PITCH, cz + ROAD_HALF - 0.7, 0.38, segLen, MAG_DIM, true);
+   182→        quad(k * PITCH, cz - ROAD_HALF + 0.7, 0.38, segLen, MAG_DIM, true);
+   183→        // vertical road (along z) at x = k*PITCH
+   184→        for (let d = -3; d <= 3; d++) {
+   185→          quad(k * PITCH, cz + d * 9.5, 0.55, 4.2, CYAN, false);
+   186→        }
+   187→        quad(k * PITCH + ROAD_HALF - 0.7, cz, 0.38, segLen, MAG_DIM, false);
+   188→        quad(k * PITCH - ROAD_HALF + 0.7, cz, 0.38, segLen, MAG_DIM, false);
+   189→        // crosswalk ticks at intersection approaches (dim)
+   190→        for (let t = -2; t <= 2; t++) {
+   191→          quad(k * PITCH + t * 2.4, cz + ROAD_HALF + 1.6, 0.7, 2.6, CYAN_DIM, true);
+   192→          quad(k * PITCH + t * 2.4, cz - ROAD_HALF - 1.6, 0.7, 2.6, CYAN_DIM, true);
+   193→          quad(k * PITCH + ROAD_HALF + 1.6, cz + t * 2.4, 2.6, 0.7, CYAN_DIM, false);
+   194→          quad(k * PITCH - ROAD_HALF - 1.6, cz + t * 2.4, 2.6, 0.7, CYAN_DIM, false);
+   195→        }
+   196→      }
+   197→    }
+   198→    // intersection corner plates
+   199→    for (let k = -LINES_HALF; k <= LINES_HALF; k++) {
+   200→      for (let m = -LINES_HALF; m <= LINES_HALF; m++) {
+   201→        const x = k * PITCH, z = m * PITCH;
+   202→        quad(x, z, ROAD_HALF * 2 + 3, ROAD_HALF * 2 + 3, [0.008, 0.02, 0.028], true);
+   203→      }
+   204→    }
+   205→    // white lane arrows on a few center dashes for flavor
+   206→    for (let i = 0; i < 140; i++) {
+   207→      const k = randInt(-LINES_HALF, LINES_HALF);
+   208→      const m = randInt(-LINES_HALF, LINES_HALF - 1);
+   209→      const alongX = Math.random() < 0.5;
+   210→      if (alongX) quad(k * PITCH, (m + 0.5) * PITCH, 0.55, 5, WHITE, true);
+   211→      else quad((m + 0.5) * PITCH, k * PITCH, 5, 0.55, WHITE, false);
+   212→    }
+   213→
+   214→    const geo = new THREE.BufferGeometry();
+   215→    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+   216→    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+   217→    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+   218→    mesh.frustumCulled = false;
+   219→    this.group.add(mesh);
+   220→  }
+   221→
+   222→  // ------------------------------------------------------------------
+   223→  private addBuildingBox(x: number, z: number, w: number, d: number, h: number, district: number): void {
+   224→    this.buildings.push({ x, z, w, d, h });
+   225→    const half = Math.hypot(w, d) / 2;
+   226→    this.staticHash.insert({ x, z, aabb: { minX: x - w / 2, maxX: x + w / 2, minZ: z - d / 2, maxZ: z + d / 2 } }, half);
+   227→  }
+   228→
+   229→  private buildBuildings(): void {
+   230→    const tmpMat4 = new THREE.Matrix4();
+   231→    const tmpQ = new THREE.Quaternion();
+   232→    const tmpP = new THREE.Vector3();
+   233→    const tmpS = new THREE.Vector3();
+   234→    const tmpC = new THREE.Color();
+   235→
+   236→    type BDef = { x: number; z: number; w: number; d: number; h: number; district: number };
+   237→    const defs: BDef[] = [];
+   238→
+   239→    for (let k = -LINES_HALF; k < LINES_HALF; k++) {
+   240→      for (let m = -LINES_HALF; m < LINES_HALF; m++) {
+   241→        const bx = (k + 0.5) * PITCH;
+   242→        const bz = (m + 0.5) * PITCH;
+   243→        const distC = Math.hypot(bx, bz);
+   244→        // district: 0 downtown, 1 midtown, 2 outskirts
+   245→        const district = distC < 300 ? 0 : distC < 620 ? 1 : 2;
+   246→        // leave some blocks open (plazas / parking) and reserve ramp pockets
+   247→        const open = hash01(k * 57 + m * 131 + 7) < 0.07;
+   248→        if (open) continue;
+   249→
+   250→        const maxHalf = (PITCH - ROAD_HALF * 2) / 2 - 3; // ~30
+   251→        if (hash01(k * 31 + m * 17 + 3) < 0.62) {
+   252→          // single tower
+   253→          const w = rand(20, maxHalf * 2 - 6);
+   254→          const d = rand(20, maxHalf * 2 - 6);
+   255→          const h = district === 0 ? rand(42, 128) : district === 1 ? rand(24, 62) : rand(12, 34);
+   256→          defs.push({ x: bx, z: bz, w, d, h, district });
+   257→        } else {
+   258→          // two to four mid-rises with alley gaps (dangerous shortcuts)
+   259→          const quads: [number, number][] = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
+   260→          const cnt = randInt(2, 4);
+   261→          for (let i = 0; i < cnt; i++) {
+   262→            const [qx, qz] = quads[i];
+   263→            const w = rand(11, 22), d = rand(11, 22);
+   264→            const h = district === 0 ? rand(22, 66) : district === 1 ? rand(16, 44) : rand(10, 26);
+   265→            const cx = bx + qx * (w / 2 + rand(4, 10));
+   266→            const cz = bz + qz * (d / 2 + rand(4, 10));
+   267→            defs.push({ x: cx, z: cz, w, d, h, district });
+   268→          }
+   269→        }
+   270→      }
+   271→    }
+   272→
+   273→    // limit for safety
+   274→    while (defs.length > 1400) defs.splice(Math.floor(Math.random() * defs.length), 1);
+   275→
+   276→    // instanced boxes
+   277→    const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+   278→    const boxMat = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.55, roughness: 0.42, envMapIntensity: 0.35 });
+   279→    const inst = new THREE.InstancedMesh(boxGeo, boxMat, defs.length);
+   280→    inst.frustumCulled = false;
+   281→
+   282→    // neon edges as one LineSegments
+   283→    const edgePos: number[] = [];
+   284→    const edgeCol: number[] = [];
+   285→
+   286→    // window stripes instanced
+   287→    const winGeo = new THREE.PlaneGeometry(1, 1);
+   288→    const winMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+   289→    const winDefs: { x: number; y: number; z: number; w: number; ry: number; c: THREE.Color }[] = [];
+   290→
+   291→    for (let i = 0; i < defs.length; i++) {
+   292→      const b = defs[i];
+   293→      this.addBuildingBox(b.x, b.z, b.w, b.d, b.h, b.district);
+   294→      tmpP.set(b.x, b.h / 2, b.z);
+   295→      tmpS.set(b.w, b.h, b.d);
+   296→      tmpQ.identity();
+   297→      tmpMat4.compose(tmpP, tmpQ, tmpS);
+   298→      inst.setMatrixAt(i, tmpMat4);
+   299→      const shade = 0.5 + hash01(i * 3.7) * 0.5;
+   300→      if (b.district === 0) tmpC.setRGB(0.020 * shade, 0.026 * shade, 0.045 * shade);
+   301→      else if (b.district === 1) tmpC.setRGB(0.024 * shade, 0.020 * shade, 0.040 * shade);
+   302→      else tmpC.setRGB(0.026 * shade, 0.024 * shade, 0.034 * shade);
+   303→      inst.setColorAt(i, tmpC);
+   304→
+   305→      // edges
+   306→      const hw = b.w / 2, hd = b.d / 2, hh = b.h / 2;
+   307→      const x0 = b.x - hw, x1 = b.x + hw, z0 = b.z - hd, z1 = b.z + hd, y0 = 0, y1 = b.h;
+   308→      const E: [number, number, number, number, number, number][] = [
+   309→        [x0, y0, z0, x1, y0, z0], [x1, y0, z0, x1, y0, z1], [x1, y0, z1, x0, y0, z1], [x0, y0, z1, x0, y0, z0],
+   310→        [x0, y1, z0, x1, y1, z0], [x1, y1, z0, x1, y1, z1], [x1, y1, z1, x0, y1, z1], [x0, y1, z1, x0, y1, z0],
+   311→        [x0, y0, z0, x0, y1, z0], [x1, y0, z0, x1, y1, z0], [x1, y0, z1, x1, y1, z1], [x0, y0, z1, x0, y1, z1],
+   312→      ];
+   313→      let r: number, g: number, bl: number;
+   314→      const inten = (0.35 + hash01(i * 9.1) * 0.65) * (b.district === 0 ? 0.9 : b.district === 1 ? 0.6 : 0.35);
+   315→      if (b.district === 0) { r = 0.0 * inten; g = 0.9 * inten; bl = 1.0 * inten; }
+   316→      else if (b.district === 1) { r = 0.62 * inten; g = 0.22 * inten; bl = 1.0 * inten; }
+   317→      else { r = 0.14 * inten; g = 0.34 * inten; bl = 1.0 * inten; }
+   318→      for (const e of E) {
+   319→        edgePos.push(e[0], e[1], e[2], e[3], e[4], e[5]);
+   320→        for (let v = 0; v < 2; v++) edgeCol.push(r, g, bl);
+   321→      }
+   322→
+   323→      // window stripes on tall buildings
+   324→      if (b.h > 26 && hash01(i * 5.3) < 0.55) {
+   325→        const floors = Math.floor((b.h - 10) / 5);
+   326→        const faces: { ry: number; ox: number; oz: number }[] = [
+   327→          { ry: 0, ox: 0, oz: b.d / 2 + 0.14 },
+   328→          { ry: Math.PI, ox: 0, oz: -b.d / 2 - 0.14 },
+   329→          { ry: Math.PI / 2, ox: b.w / 2 + 0.14, oz: 0 },
+   330→          { ry: -Math.PI / 2, ox: -b.w / 2 - 0.14, oz: 0 },
+   331→        ];
+   332→        const f = faces[randInt(0, 3)];
+   333→        for (let fl = 0; fl < floors; fl++) {
+   334→          if (hash01(i * 13.7 + fl) < 0.42) continue;
+   335→          const y = 8 + fl * 5;
+   336→          const wLen = Math.min(b.w, b.d) * rand(0.4, 0.8);
+   337→          const lit = hash01(i * 7.9 + fl * 2.1);
+   338→          const c = lit < 0.55 ? new THREE.Color(0.05, 0.28, 0.34)
+   339→            : lit < 0.85 ? new THREE.Color(0.22, 0.07, 0.26)
+   340→            : new THREE.Color(0.30, 0.24, 0.06);
+   341→          winDefs.push({ x: b.x + f.ox, y, z: b.z + f.oz, w: wLen, ry: f.ry, c });
+   342→        }
+   343→      }
+   344→    }
+   345→    inst.instanceMatrix.needsUpdate = true;
+   346→    this.group.add(inst);
+   347→
+   348→    const edgeGeo = new THREE.BufferGeometry();
+   349→    edgeGeo.setAttribute('position', new THREE.Float32BufferAttribute(edgePos, 3));
+   350→    edgeGeo.setAttribute('color', new THREE.Float32BufferAttribute(edgeCol, 3));
+   351→    const edges = new THREE.LineSegments(edgeGeo, new THREE.LineBasicMaterial({ vertexColors: true }));
+   352→    edges.frustumCulled = false;
+   353→    this.group.add(edges);
+   354→
+   355→    const winInst = new THREE.InstancedMesh(winGeo, winMat, winDefs.length);
+   356→    for (let i = 0; i < winDefs.length; i++) {
+   357→      const w = winDefs[i];
+   358→      tmpP.set(w.x, w.y, w.z);
+   359→      tmpQ.setFromAxisAngle(new THREE.Vector3(0, 1, 0), w.ry);
+   360→      tmpS.set(w.w, 0.5, 1);
+   361→      tmpMat4.compose(tmpP, tmpQ, tmpS);
+   362→      winInst.setMatrixAt(i, tmpMat4);
+   363→      winInst.setColorAt(i, w.c);
+   364→    }
+   365→    winInst.instanceMatrix.needsUpdate = true;
+   366→    winInst.frustumCulled = false;
+   367→    this.group.add(winInst);
+   368→
+   369→    // billboards with canvas text
+   370→    this.buildBillboards(defs);
+   371→  }
+   372→
+   373→  private buildBillboards(defs: { x: number; z: number; w: number; d: number; h: number }[]): void {
+   374→    const texts = ['NO ESCAPE', 'HEAT INFINITY', 'RUN.', 'SECTOR 7', 'NO WAY OUT', 'DRIVE OR DIE'];
+   375→    const colors = ['#00f0ff', '#ff2bd6', '#ffb02b', '#b44cff'];
+   376→    const textures: THREE.CanvasTexture[] = [];
+   377→    for (let i = 0; i < texts.length; i++) {
+   378→      const c = document.createElement('canvas');
+   379→      c.width = 512; c.height = 128;
+   380→      const g = c.getContext('2d')!;
+   381→      g.fillStyle = '#030408';
+   382→      g.fillRect(0, 0, 512, 128);
+   383→      g.strokeStyle = colors[i % colors.length];
+   384→      g.lineWidth = 6;
+   385→      g.strokeRect(4, 4, 504, 120);
+   386→      g.font = '900 64px Orbitron, Arial Black, sans-serif';
+   387→      g.textAlign = 'center';
+   388→      g.textBaseline = 'middle';
+   389→      g.fillStyle = colors[i % colors.length];
+   390→      g.shadowColor = colors[i % colors.length];
+   391→      g.shadowBlur = 24;
+   392→      g.fillText(texts[i], 256, 66);
+   393→      const tex = new THREE.CanvasTexture(c);
+   394→      tex.colorSpace = THREE.SRGBColorSpace;
+   395→      textures.push(tex);
+   396→    }
+   397→
+   398→    // pick tall buildings near center, attach billboards
+   399→    const tall = defs.filter(d => d.h > 40).sort(() => Math.random() - 0.5).slice(0, 18);
+   400→    tall.forEach((b, i) => {
+   401→      const mat = new THREE.MeshBasicMaterial({ map: textures[i % textures.length], transparent: true, opacity: 0.95 });
+   402→      this.billboardMats.push(mat);
+   403→      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(16, 4), mat);
+   404→      const face = randInt(0, 3);
+   405→      if (face === 0) { mesh.position.set(b.x, b.h * 0.72, b.z + b.d / 2 + 0.3); }
+   406→      else if (face === 1) { mesh.position.set(b.x, b.h * 0.72, b.z - b.d / 2 - 0.3); mesh.rotation.y = Math.PI; }
+   407→      else if (face === 2) { mesh.position.set(b.x + b.w / 2 + 0.3, b.h * 0.72, b.z); mesh.rotation.y = Math.PI / 2; }
+   408→      else { mesh.position.set(b.x - b.w / 2 - 0.3, b.h * 0.72, b.z); mesh.rotation.y = -Math.PI / 2; }
+   409→      this.group.add(mesh);
+   410→    });
+   411→  }
+   412→
+   413→  // ------------------------------------------------------------------
+   414→  private buildPerimeter(): void {
+   415→    const H = 14;
+   416→    const mat = new THREE.MeshStandardMaterial({ color: 0x05070d, metalness: 0.6, roughness: 0.5 });
+   417→    const glowMat = new THREE.MeshBasicMaterial({ color: 0xff2b4a });
+   418→    const mkWall = (x: number, z: number, w: number, d: number) => {
+   419→      const m = new THREE.Mesh(new THREE.BoxGeometry(w, H, d), mat);
+   420→      m.position.set(x, H / 2, z);
+   421→      this.group.add(m);
+   422→      const strip = new THREE.Mesh(new THREE.BoxGeometry(w === 6 ? 0.2 : w, 0.28, d === 6 ? 0.2 : d), glowMat);
+   423→      strip.position.set(x, H - 0.4, z);
+   424→      this.group.add(strip);
+   425→      this.staticHash.insert({
+   426→        x, z, aabb: { minX: x - w / 2, maxX: x + w / 2, minZ: z - d / 2, maxZ: z + d / 2 },
+   427→      }, Math.hypot(w, d) / 2);
+   428→    };
+   429→    mkWall(0, WALL, WALL * 2, 6);
+   430→    mkWall(0, -WALL, WALL * 2, 6);
+   431→    mkWall(WALL, 0, 6, WALL * 2);
+   432→    mkWall(-WALL, 0, 6, WALL * 2);
+   433→  }
+   434→
+   435→  // ------------------------------------------------------------------
+   436→  private buildTunnels(): void {
+   437→    // two tunnel segments on horizontal roads
+   438→    const defs = [
+   439→      { x: 2.5 * PITCH, z: -5 * PITCH },
+   440→      { x: -6.5 * PITCH, z: 7 * PITCH },
+   441→    ];
+   442→    const wallMat = new THREE.MeshStandardMaterial({ color: 0x04060b, metalness: 0.7, roughness: 0.4 });
+   443→    const stripMat = new THREE.MeshBasicMaterial({ color: 0x00c8ff });
+   444→    for (const d of defs) {
+   445→      const L = PITCH, W = 21, H = 8;
+   446→      // side walls
+   447→      for (const s of [-1, 1]) {
+   448→        const wall = new THREE.Mesh(new THREE.BoxGeometry(L, H, 1.6), wallMat);
+   449→        wall.position.set(d.x, H / 2, d.z + s * (W / 2));
+   450→        this.group.add(wall);
+   451→        this.staticHash.insert({
+   452→          x: wall.position.x, z: wall.position.z,
+   453→          aabb: { minX: d.x - L / 2, maxX: d.x + L / 2, minZ: d.z + s * W / 2 - 0.8, maxZ: d.z + s * W / 2 + 0.8 },
+   454→        }, L / 2);
+   455→        const strip = new THREE.Mesh(new THREE.BoxGeometry(L * 0.92, 0.22, 0.12), stripMat);
+   456→        strip.position.set(d.x, 4.6, d.z + s * (W / 2 - 0.9));
+   457→        this.group.add(strip);
+   458→      }
+   459→      // roof
+   460→      const roof = new THREE.Mesh(new THREE.BoxGeometry(L, 1.4, W + 2), wallMat);
+   461→      roof.position.set(d.x, H + 0.7, d.z);
+   462→      this.group.add(roof);
+   463→      // portal frames
+   464→      for (const s of [-1, 1]) {
+   465→        const frame = new THREE.Mesh(new THREE.BoxGeometry(1.2, H + 2, W + 2), new THREE.MeshStandardMaterial({ color: 0x070a12, metalness: 0.6, roughness: 0.5 }));
+   466→        frame.position.set(d.x + s * (L / 2), (H + 2) / 2, d.z);
+   467→        this.group.add(frame);
+   468→        const glow = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.3, W), new THREE.MeshBasicMaterial({ color: s < 0 ? 0xff2b4a : 0x00f0ff }));
+   469→        glow.position.set(d.x + s * (L / 2 + 0.1), H, d.z);
+   470→        this.group.add(glow);
+   471→      }
+   472→      // interior lights
+   473→      for (const s of [-0.3, 0.3]) {
+   474→        const light = new THREE.PointLight(0x00b8e0, 40, 46, 1.8);
+   475→        light.position.set(d.x + s * L, 5.6, d.z);
+   476→        this.group.add(light);
+   477→        this.tunnelLights.push(light);
+   478→      }
+   479→    }
+   480→  }
+   481→
+   482→  // ------------------------------------------------------------------
+   483→  private buildExpressway(): void {
+   484→    const z = 7 * PITCH;
+   485→    const deckMat = new THREE.MeshStandardMaterial({ color: 0x05070d, metalness: 0.65, roughness: 0.45 });
+   486→    const magenta = new THREE.MeshBasicMaterial({ color: 0xff2bd6 });
+   487→    const deck = new THREE.Mesh(new THREE.BoxGeometry(840, 1.6, 18), deckMat);
+   488→    deck.position.set(0, 10.2, z);
+   489→    this.group.add(deck);
+   490→    for (const s of [-1, 1]) {
+   491→      const rail = new THREE.Mesh(new THREE.BoxGeometry(840, 0.25, 0.22), magenta);
+   492→      rail.position.set(0, 11.1, z + s * 9);
+   493→      this.group.add(rail);
+   494→    }
+   495→    const pillarMat = new THREE.MeshStandardMaterial({ color: 0x04060b, metalness: 0.5, roughness: 0.6 });
+   496→    for (let x = -400; x <= 400; x += 56) {
+   497→      for (const s of [-1, 1]) {
+   498→        const p = new THREE.Mesh(new THREE.BoxGeometry(2.4, 10.2, 2.4), pillarMat);
+   499→        p.position.set(x, 5.1, z + s * 10.6);
+   500→        this.group.add(p);
+   501→        this.staticHash.insert({ x, z: z + s * 10.6, aabb: { minX: x - 1.4, maxX: x + 1.4, minZ: z + s * 10.6 - 1.4, maxZ: z + s * 10.6 + 1.4 } }, 3);
+   502→      }
+   503→    }
+   504→    // neon underglow strips on pillars
+   505→    const under = new THREE.MeshBasicMaterial({ color: 0x00f0ff });
+   506→    for (let x = -400; x <= 400; x += 112) {
+   507→      const s = new THREE.Mesh(new THREE.BoxGeometry(0.3, 3, 0.3), under);
+   508→      s.position.set(x, 8.6, z);
+   509→      this.group.add(s);
+   510→    }
+   511→  }
+   512→
+   513→  private buildArches(): void {
+   514→    const cyan = new THREE.MeshBasicMaterial({ color: 0x00f0ff });
+   515→    const magenta = new THREE.MeshBasicMaterial({ color: 0xff2bd6 });
+   516→    const postMat = new THREE.MeshStandardMaterial({ color: 0x05070d, metalness: 0.6, roughness: 0.5 });
+   517→    const spots: [number, number][] = [];
+   518→    for (let i = 0; i < 9; i++) {
+   519→      const k = randInt(-LINES_HALF + 2, LINES_HALF - 2);
+   520→      const m = randInt(-LINES_HALF + 2, LINES_HALF - 2);
+   521→      spots.push([k * PITCH, m * PITCH]);
+   522→    }
+   523→    for (let i = 0; i < spots.length; i++) {
+   524→      const [x, z] = spots[i];
+   525→      const alongX = i % 2 === 0;
+   526→      const mat = i % 3 === 0 ? magenta : cyan;
+   527→      this.archMats.push(mat);
+   528→      const off = ROAD_HALF + 2.4;
+   529→      const mkPost = (px: number, pz: number) => {
+   530→        const post = new THREE.Mesh(new THREE.BoxGeometry(1.1, 9, 1.1), postMat);
+   531→        post.position.set(px, 4.5, pz);
+   532→        this.group.add(post);
+   533→        this.staticHash.insert({ x: px, z: pz, aabb: { minX: px - 0.8, maxX: px + 0.8, minZ: pz - 0.8, maxZ: pz + 0.8 } }, 2);
+   534→        const tip = new THREE.Mesh(new THREE.BoxGeometry(0.4, 1.4, 0.4), mat);
+   535→        tip.position.set(px, 9.4, pz);
+   536→        this.group.add(tip);
+   537→      };
+   538→      const beamLen = off * 2 + 1;
+   539→      if (alongX) {
+   540→        mkPost(x, z - off); mkPost(x, z + off);
+   541→        const beam = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, beamLen), mat);
+   542→        beam.position.set(x, 9.2, z);
+   543→        this.group.add(beam);
+   544→      } else {
+   545→        mkPost(x - off, z); mkPost(x + off, z);
+   546→        const beam = new THREE.Mesh(new THREE.BoxGeometry(beamLen, 0.5, 0.5), mat);
+   547→        beam.position.set(x, 9.2, z);
+   548→        this.group.add(beam);
+   549→      }
+   550→    }
+   551→  }
+   552→
+   553→  // ------------------------------------------------------------------
+   554→  private buildRamps(): void {
+   555→    // ramps placed on straight road segments, aligned with the road
+   556→    const rampMat = new THREE.MeshStandardMaterial({ color: 0x0a0e18, metalness: 0.7, roughness: 0.35, envMapIntensity: 0.6 });
+   557→    const edgeMat = new THREE.MeshBasicMaterial({ color: 0xffb02b });
+   558→    const usedSegs = new Set<string>();
+   559→    for (let i = 0; i < 12; i++) {
+   560→      const alongX = i % 2 === 0;
+   561→      const k = randInt(-LINES_HALF, LINES_HALF);
+   562→      const m = randInt(-LINES_HALF, LINES_HALF - 1);
+   563→      const key = `${alongX ? 'x' : 'z'}${k}_${m}`;
+   564→      if (usedSegs.has(key)) continue;
+   565→      usedSegs.add(key);
+   566→      const t = rand(0.3, 0.7);
+   567→      const len = 17, w = 7.5, h = 3.0;
+   568→      let cx: number, cz: number, dirX: number, dirZ: number;
+   569→      if (alongX) {
+   570→        cx = (m + t) * PITCH; cz = k * PITCH; dirX = 1; dirZ = 0;
+   571→      } else {
+   572→        cx = k * PITCH; cz = (m + t) * PITCH; dirX = 0; dirZ = 1;
+   573→      }
+   574→      const startX = cx - dirX * len / 2, startZ = cz - dirZ * len / 2;
+   575→      const def: RampDef = {
+   576→        x: startX, z: startZ, dx: dirX, dz: dirZ, len, w, h,
+   577→        minX: Math.min(startX, startX + dirX * len) - w / 2 * Math.abs(dirZ) - (dirX ? 0 : w / 2) * 0,
+   578→        maxX: 0, minZ: 0, maxZ: 0,
+   579→      };
+   580→      // axis-aligned AABB of the ramp footprint
+   581→      const ex = startX + dirX * len, ez = startZ + dirZ * len;
+   582→      def.minX = Math.min(startX, ex) - (dirX ? 0 : w / 2);
+   583→      def.maxX = Math.max(startX, ex) + (dirX ? 0 : w / 2);
+   584→      def.minZ = Math.min(startZ, ez) - (dirZ ? 0 : w / 2);
+   585→      def.maxZ = Math.max(startZ, ez) + (dirZ ? 0 : w / 2);
+   586→      this.ramps.push(def);
+   587→
+   588→      // mesh: wedge prism
+   589→      const geo = new THREE.BufferGeometry();
+   590→      const hw = w / 2;
+   591→      // local space: x along dir, z across, start at x=0
+   592→      const v: number[] = [];
+   593→      const push = (px: number, py: number, pz: number) => v.push(
+   594→        startX + dirX * px + dirZ * pz, py, startZ + dirZ * px + dirX * -pz
+   595→      );
+   596→      // top slope quad (from (0,0) to (len,h))
+   597→      push(0, 0, -hw); push(0, 0, hw); push(len, h, hw);
+   598→      push(0, 0, -hw); push(len, h, hw); push(len, h, -hw);
+   599→      // back quad (vertical at end)
+   600→      push(len, 0, hw); push(len, 0, -hw); push(len, h, -hw);
+   601→      push(len, 0, hw); push(len, h, -hw); push(len, h, hw);
+   602→      // sides
+   603→      push(0, 0, -hw); push(len, 0, -hw); push(len, h, -hw);
+   604→      push(0, 0, -hw); push(len, h, -hw); push(0, 0, -hw);
+   605→      push(0, 0, hw); push(len, h, hw); push(len, 0, hw);
+   606→      push(0, 0, hw); push(len, h, hw); push(0, 0, hw);
+   607→      geo.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+   608→      geo.computeVertexNormals();
+   609→      const mesh = new THREE.Mesh(geo, rampMat);
+   610→      this.group.add(mesh);
+   611→      // glow edge along the top
+   612→      const edge = new THREE.Mesh(new THREE.BoxGeometry(dirX ? len : 0.24, 0.16, dirX ? 0.24 : len), edgeMat);
+   613→      edge.position.set(cx + dirX * len / 2, h + 0.06, cz + dirZ * len / 2);
+   614→      this.group.add(edge);
+   615→    }
+   616→  }
+   617→
+   618→  // ------------------------------------------------------------------
+   619→  private buildBarriers(): void {
+   620→    const geo = new THREE.BoxGeometry(6.4, 1.0, 0.5);
+   621→    const mat = new THREE.MeshStandardMaterial({ color: 0x141824, metalness: 0.4, roughness: 0.5, emissive: 0x2a1c00, emissiveIntensity: 0.7 });
+   622→    const stripeMat = new THREE.MeshBasicMaterial({ color: 0xffb02b });
+   623→    const COUNT = 72;
+   624→    const inst = new THREE.InstancedMesh(geo, mat, COUNT);
+   625→    const stripes = new THREE.InstancedMesh(new THREE.BoxGeometry(6.0, 0.16, 0.12), stripeMat, COUNT);
+   626→    const m4 = new THREE.Matrix4();
+   627→    const q = new THREE.Quaternion();
+   628→    const v = new THREE.Vector3();
+   629→    const s = new THREE.Vector3(1, 1, 1);
+   630→
+   631→    for (let i = 0; i < COUNT; i++) {
+   632→      const alongX = i % 2 === 0;
+   633→      const k = randInt(-LINES_HALF, LINES_HALF);
+   634→      const m = randInt(-LINES_HALF, LINES_HALF - 1);
+   635→      const t = rand(0.35, 0.75);
+   636→      const side = Math.random() < 0.5 ? 1 : -1;
+   637→      let x: number, z: number, heading: number;
+   638→      if (alongX) { x = (m + t) * PITCH; z = k * PITCH + side * (ROAD_HALF - 1.2); heading = Math.PI / 2; }
+   639→      else { x = k * PITCH + side * (ROAD_HALF - 1.2); z = (m + t) * PITCH; heading = 0; }
+   640→      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), heading);
+   641→      v.set(x, 0.5, z);
+   642→      m4.compose(v, q, s);
+   643→      inst.setMatrixAt(i, m4);
+   644→      v.set(x, 1.05, z);
+   645→      m4.compose(v, q, s);
+   646→      stripes.setMatrixAt(i, m4);
+   647→      this.barriers.push({ active: true, x, z, heading, idx: i });
+   648→      this.barrierHash.insert(this.barriers[i], 4);
+   649→    }
+   650→    inst.instanceMatrix.needsUpdate = true;
+   651→    stripes.instanceMatrix.needsUpdate = true;
+   652→    inst.frustumCulled = false;
+   653→    stripes.frustumCulled = false;
+   654→    this.group.add(inst, stripes);
+   655→    (this as any).barrierMeshes = [inst, stripes];
+   656→  }
+   657→
+   658→  breakBarrier(b: Barrier): void {
+   659→    b.active = false;
+   660→    const meshes: THREE.InstancedMesh[] | undefined = (this as any).barrierMeshes;
+   661→    if (meshes) {
+   662→      const m4 = new THREE.Matrix4();
+   663→      m4.makeScale(0.0001, 0.0001, 0.0001);
+   664→      m4.setPosition(b.x, -50, b.z);
+   665→      for (const mesh of meshes) {
+   666→        mesh.setMatrixAt(b.idx, m4);
+   667→        mesh.instanceMatrix.needsUpdate = true;
+   668→      }
+   669→    }
+   670→  }
+   671→
+   672→  // ------------------------------------------------------------------
+   673→  // world queries
+   674→  // ------------------------------------------------------------------
+   675→
+   676→  private qOut: { x: number; z: number; aabb: Aabb }[] = [];
+   677→
+   678→  // resolve a circle against static AABBs; returns contact list (max 4)
+   679→  resolveCircle(x: number, z: number, r: number, out: Contact[]): Contact[] {
+   680→    out.length = 0;
+   681→    this.staticHash.query(x, z, r + 1, this.qOut);
+   682→    for (let i = 0; i < this.qOut.length && out.length < 4; i++) {
+   683→      const b = this.qOut[i].aabb;
+   684→      const cx = Math.max(b.minX, Math.min(x, b.maxX));
+   685→      const cz = Math.max(b.minZ, Math.min(z, b.maxZ));
+   686→      let dx = x - cx, dz = z - cz;
+   687→      let d = Math.hypot(dx, dz);
+   688→      if (d >= r) continue;
+   689→      if (d < 1e-6) {
+   690→        // center inside: push along the min-penetration axis
+   691→        const px = Math.min(x - b.minX, b.maxX - x);
+   692→        const pz = Math.min(z - b.minZ, b.maxZ - z);
+   693→        if (px < pz) { dx = (x - b.minX < b.maxX - x) ? -1 : 1; dz = 0; d = 0.001; }
+   694→        else { dx = 0; dz = (z - b.minZ < b.maxZ - z) ? -1 : 1; d = 0.001; }
+   695→      }
+   696→      const nx = dx / d, nz = dz / d;
+   697→      out.push({ nx, nz, pen: r - d });
+   698→    }
+   699→    return out;
+   700→  }
+   701→
+   702→  private bOut: Barrier[] = [];
+   703→  sampleBarrier(x: number, z: number, r: number): Barrier | null {
+   704→    this.barrierHash.query(x, z, r + 3, this.bOut);
+   705→    for (let i = 0; i < this.bOut.length; i++) {
+   706→      const b = this.bOut[i];
+   707→      if (!b.active) continue;
+   708→      if (Math.hypot(b.x - x, b.z - z) < r + 2.5) return b;
+   709→    }
+   710→    return null;
+   711→  }
+   712→
+   713→  groundHeightAt(x: number, z: number): number {
+   714→    for (let i = 0; i < this.ramps.length; i++) {
+   715→      const rp = this.ramps[i];
+   716→      if (x < rp.minX || x > rp.maxX || z < rp.minZ || z > rp.maxZ) continue;
+   717→      const dx = x - rp.x, dz = z - rp.z;
+   718→      const t = (dx * rp.dx + dz * rp.dz) / rp.len;
+   719→      return Math.max(0, Math.min(1, t)) * rp.h;
+   720→    }
+   721→    return 0;
+   722→  }
+   723→
+   724→  // ------------------------------------------------------------------
+   725→  update(time: number, reducedFlash: boolean): void {
+   726→    // subtle flicker on a few billboards
+   727→    for (let i = 0; i < this.billboardMats.length; i++) {
+   728→      if (hash01(i) < 0.3) {
+   729→        const f = 0.82 + 0.18 * Math.sin(time * (7 + i) + i * 3);
+   730→        this.billboardMats[i].opacity = f;
+   731→      }
+   732→    }
+   733→    // arch pulse
+   734→    const pulse = reducedFlash ? 0.85 : 0.7 + 0.3 * Math.sin(time * 2.1);
+   735→    for (const m of this.archMats) m.color.setScalar(0).offsetHSL(0, 0, 0);
+   736→    for (let i = 0; i < this.archMats.length; i++) {
+   737→      const base = i % 3 === 0 ? [1, 0.17, 0.84] : [0, 0.94, 1];
+   738→      this.archMats[i].color.setRGB(base[0] * pulse, base[1] * pulse, base[2] * pulse);
+   739→    }
+   740→    // sun shimmer
+   741→    this.sunMat.opacity = 0.78 + 0.1 * Math.sin(time * 0.7);
+   742→    // tunnel light flicker
+   743→    for (let i = 0; i < this.tunnelLights.length; i++) {
+   744→      this.tunnelLights[i].intensity = 36 + 8 * Math.sin(time * 11 + i * 2.4);
+   745→    }
+   746→  }
+   747→}
+   748→

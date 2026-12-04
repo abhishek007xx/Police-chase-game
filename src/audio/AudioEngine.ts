@@ -270,8 +270,8 @@ export class AudioEngine {
 
     // ---- skid ----
     const slipAmt = alive ? clamp01(player.slip * (player.speed > 6 ? 1 : 0)) : 0;
-    this.skidGain.gain.setTargetAtTime(slipAmt * 0.24, now, 0.05);
-    this.skidFilter.frequency.setTargetAtTime(700 + slipAmt * 900, now, 0.1);
+    this.skidGain.gain.setTargetAtTime(slipAmt * 0.3, now, 0.05);
+    this.skidFilter.frequency.setTargetAtTime(650 + slipAmt * 1000, now, 0.1);
 
     // ---- wind ----
     this.windGain.gain.setTargetAtTime(alive ? clamp01((player.speed - 18) / 60) * 0.16 : 0, now, 0.15);

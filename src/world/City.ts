@@ -27,6 +27,8 @@ export class City {
   private archMats: THREE.MeshBasicMaterial[] = [];
   private sunMat!: THREE.MeshBasicMaterial;
   private tunnelLights: THREE.PointLight[] = [];
+  private rainMat!: THREE.ShaderMaterial;
+  private rainMesh!: THREE.LineSegments;
 
   constructor() {
     this.staticHash = new SpatialHash(48);
@@ -48,11 +50,12 @@ export class City {
     this.buildArches();
     this.buildRamps();
     this.buildBarriers();
+    this.buildRain();
   }
 
   // ------------------------------------------------------------------
   private buildEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRenderer): void {
-    // tiny synthetic environment for reflections (neon strips in the void)
+    // synthetic neon environment for reflections (what "wet" asphalt mirrors)
     const env = new THREE.Scene();
     const geo = new THREE.PlaneGeometry(40, 8);
     const mk = (color: number, x: number, y: number, z: number, ry: number, s: number) => {
@@ -60,10 +63,20 @@ export class City {
       m.position.set(x, y, z); m.rotation.y = ry; m.scale.setScalar(s);
       env.add(m);
     };
-    mk(0x003038, 0, 30, -50, 0, 3);
+    // magenta sun disc (low, behind)
+    const sun = new THREE.Mesh(new THREE.CircleGeometry(26, 32), new THREE.MeshBasicMaterial({ color: 0xff3bd6 }));
+    sun.position.set(0, 26, -120);
+    env.add(sun);
+    // neon strips at varied heights / angles (rich wet-street reflections)
+    mk(0x00e0f0, 0, 34, -90, 0, 3.2);
+    mk(0x00e0f0, -60, 18, -40, 0.6, 2.6);
+    mk(0xff2bd6, 55, 22, -20, -0.8, 2.4);
+    mk(0xb44cff, -45, 14, 60, Math.PI / 2, 2.2);
+    mk(0x2bd6ff, 45, 10, 70, -Math.PI / 2, 2.0);
     mk(0x30003a, -45, 20, 0, Math.PI / 2, 2.5);
     mk(0x1a0a06, 45, 12, 0, -Math.PI / 2, 2);
     mk(0x00080c, 0, -20, 40, Math.PI, 4);
+    mk(0x0a2830, 0, 4, 110, Math.PI, 5);
     const pmrem = new THREE.PMREMGenerator(renderer);
     const tex = pmrem.fromScene(env, 0.04).texture;
     scene.environment = tex;
@@ -137,10 +150,11 @@ export class City {
   }
 
   private buildGround(): void {
+    // wet reflective asphalt: mirror-ish metalness catches the neon env
     const g = new THREE.Mesh(
       new THREE.PlaneGeometry(WALL * 2 + 40, WALL * 2 + 40),
       new THREE.MeshStandardMaterial({
-        color: 0x10141d, metalness: 0.72, roughness: 0.3, envMapIntensity: 0.5,
+        color: 0x0d1119, metalness: 0.8, roughness: 0.16, envMapIntensity: 1.25,
       })
     );
     g.rotation.x = -Math.PI / 2;
@@ -297,9 +311,9 @@ export class City {
       tmpMat4.compose(tmpP, tmpQ, tmpS);
       inst.setMatrixAt(i, tmpMat4);
       const shade = 0.5 + hash01(i * 3.7) * 0.5;
-      if (b.district === 0) tmpC.setRGB(0.020 * shade, 0.026 * shade, 0.045 * shade);
-      else if (b.district === 1) tmpC.setRGB(0.024 * shade, 0.020 * shade, 0.040 * shade);
-      else tmpC.setRGB(0.026 * shade, 0.024 * shade, 0.034 * shade);
+      if (b.district === 0) tmpC.setRGB(0.030 * shade, 0.040 * shade, 0.070 * shade);
+      else if (b.district === 1) tmpC.setRGB(0.036 * shade, 0.030 * shade, 0.060 * shade);
+      else tmpC.setRGB(0.040 * shade, 0.036 * shade, 0.052 * shade);
       inst.setColorAt(i, tmpC);
 
       // edges
@@ -670,6 +684,62 @@ export class City {
   }
 
   // ------------------------------------------------------------------
+  // GPU rain: one LineSegments draw, all motion computed in the vertex
+  // shader. The volume follows the camera so it always surrounds the player.
+  // ------------------------------------------------------------------
+  private buildRain(): void {
+    const DROPS = 620;
+    const R = 66, H = 52;
+    const pos = new Float32Array(DROPS * 2 * 3);   // x, y(unused), z
+    const aEnd = new Float32Array(DROPS * 2);       // 0 = streak top, 1 = bottom
+    const aSeed = new Float32Array(DROPS * 2);      // per-drop fall phase
+    for (let i = 0; i < DROPS; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.sqrt(Math.random()) * R;
+      const x = Math.cos(a) * r, z = Math.sin(a) * r;
+      const seed = Math.random();
+      for (let v = 0; v < 2; v++) {
+        const o = (i * 2 + v) * 3;
+        pos[o] = x; pos[o + 1] = 0; pos[o + 2] = z;
+        aEnd[i * 2 + v] = v;
+        aSeed[i * 2 + v] = seed;
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('aEnd', new THREE.BufferAttribute(aEnd, 1));
+    geo.setAttribute('aSeed', new THREE.BufferAttribute(aSeed, 1));
+    this.rainMat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, fog: false,
+      uniforms: { uTime: { value: 0 } },
+      vertexShader: /* glsl */ `
+        attribute float aEnd;
+        attribute float aSeed;
+        uniform float uTime;
+        varying float vFade;
+        void main() {
+          float h = ${H}.0;
+          // fall loop: each drop cycles top -> ground at its own phase
+          float yy = h * (1.0 - fract(aSeed + uTime * 0.36));
+          float streak = 1.5;
+          float slant = 2.6; // slight wind slant
+          vec3 p = vec3(position.x - slant * aEnd, yy - aEnd * streak, position.z);
+          vFade = clamp(yy / 9.0, 0.05, 1.0);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+        }`,
+      fragmentShader: /* glsl */ `
+        varying float vFade;
+        void main() {
+          gl_FragColor = vec4(0.42, 0.60, 0.82, 0.30 * vFade);
+        }`,
+    });
+    this.rainMesh = new THREE.LineSegments(geo, this.rainMat);
+    this.rainMesh.frustumCulled = false;
+    this.rainMesh.renderOrder = 3;
+    this.group.add(this.rainMesh);
+  }
+
+  // ------------------------------------------------------------------
   // world queries
   // ------------------------------------------------------------------
 
@@ -722,7 +792,10 @@ export class City {
   }
 
   // ------------------------------------------------------------------
-  update(time: number, reducedFlash: boolean): void {
+  update(time: number, reducedFlash: boolean, camX = 0, camZ = 0): void {
+    // rain follows the camera
+    this.rainMesh.position.set(camX, 0, camZ);
+    this.rainMat.uniforms.uTime.value = time;
     // subtle flicker on a few billboards
     for (let i = 0; i < this.billboardMats.length; i++) {
       if (hash01(i) < 0.3) {
