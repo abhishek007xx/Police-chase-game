@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>NO ESCAPE: HEAT &infin;</title>
+  <meta name="description" content="A brutal neon cyberpunk police pursuit survival game. You can run. You cannot escape." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Rajdhani:wght@500;600;700&family=Share+Tech+Mono&display=swap" rel="stylesheet" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2304050a'/%3E%3Ctext x='16' y='22' font-size='14' font-family='monospace' fill='%2300f0ff' text-anchor='middle'%3E%E2%88%9E%3C/text%3E%3C/svg%3E" />
+  <script type="module" crossorigin src="./assets/index-L4AEL3HY.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-BA143j--.css">
+</head>
+<body>
+  <div id="app">
+    <canvas id="gl"></canvas>
+
+    <!-- ============ SCREEN EFFECTS (CSS overlays) ============ -->
+    <div id="fx-vignette"></div>
+    <div id="fx-damage"></div>
+    <div id="fx-flash"></div>
+    <div id="fx-slowmo"></div>
+    <div id="fx-scanlines"></div>
+
+    <!-- ============ LOADING ============ -->
+    <div id="loading" class="screen">
+      <div class="loading-inner">
+        <div class="loading-logo">NO ESCAPE</div>
+        <div class="loading-sub">HEAT &infin;</div>
+        <div class="loading-bar"><div class="loading-fill" id="loading-fill"></div></div>
+        <div class="loading-text" id="loading-text">CALIBRATING PURSUIT SYSTEMS...</div>
+      </div>
+    </div>
+
+    <!-- ============ MAIN MENU ============ -->
+    <div id="menu" class="screen hidden">
+      <div class="menu-left-glow"></div>
+      <div class="menu-content">
+        <div class="menu-title-block">
+          <div class="menu-kicker">CITY OF NEW KOWLOON // PURSUIT PROTOCOL ACTIVE</div>
+          <h1 class="menu-title glitch" data-text="NO ESCAPE">NO ESCAPE</h1>
+          <div class="menu-title2 glow-cyan">HEAT <span class="infinity">&infin;</span></div>
+          <div class="menu-tagline">YOU CAN RUN. <span class="tag-red">YOU CANNOT ESCAPE.</span></div>
+        </div>
+
+        <nav class="menu-nav" id="menu-nav">
+          <button class="menu-item" data-action="start">
+            <span class="mi-index">01</span><span class="mi-label">BEGIN PURSUIT</span><span class="mi-arrow">&gt;&gt;</span>
+          </button>
+          <button class="menu-item" data-action="records">
+            <span class="mi-index">02</span><span class="mi-label">PERSONAL RECORDS</span><span class="mi-arrow">&gt;&gt;</span>
+          </button>
+          <button class="menu-item" data-action="controls">
+            <span class="mi-index">03</span><span class="mi-label">CONTROLS</span><span class="mi-arrow">&gt;&gt;</span>
+          </button>
+          <button class="menu-item" data-action="settings">
+            <span class="mi-index">04</span><span class="mi-label">SETTINGS</span><span class="mi-arrow">&gt;&gt;</span>
+          </button>
+        </nav>
+
+        <div class="menu-footer">
+          <span class="mf-best" id="menu-best">BEST SURVIVAL: 0.0s</span>
+          <span class="mf-hint">ENTER / CLICK TO ENGAGE &mdash; GAMEPAD SUPPORTED</span>
+        </div>
+      </div>
+
+      <!-- side panels -->
+      <div class="side-panel hidden" id="panel-records">
+        <div class="sp-head"><span>PERSONAL RECORDS</span><button class="sp-close" data-close>&times;</button></div>
+        <div class="sp-body" id="records-body"></div>
+        <div class="sp-note">Records are stored locally in your browser.</div>
+      </div>
+
+      <div class="side-panel hidden" id="panel-controls">
+        <div class="sp-head"><span>CONTROLS</span><button class="sp-close" data-close>&times;</button></div>
+        <div class="sp-body">
+          <table class="ctrl-table">
+            <tr><td class="ck">W / UP</td><td>Accelerate</td></tr>
+            <tr><td class="ck">S / DOWN</td><td>Brake / Reverse</td></tr>
+            <tr><td class="ck">A / D</td><td>Steer</td></tr>
+            <tr><td class="ck">SPACE</td><td>Handbrake / Drift</td></tr>
+            <tr><td class="ck">SHIFT</td><td>Nitro boost</td></tr>
+            <tr><td class="ck">C</td><td>Change camera</td></tr>
+            <tr><td class="ck">R</td><td>Reset vehicle (+3.0s penalty)</td></tr>
+            <tr><td class="ck">ESC</td><td>Pause</td></tr>
+            <tr><td class="ck sep" colspan="2">GAMEPAD</td></tr>
+            <tr><td class="ck">RT / LT</td><td>Accelerate / Brake</td></tr>
+            <tr><td class="ck">LEFT STICK</td><td>Steer</td></tr>
+            <tr><td class="ck">A</td><td>Handbrake</td></tr>
+            <tr><td class="ck">X</td><td>Nitro</td></tr>
+            <tr><td class="ck">Y</td><td>Camera</td></tr>
+            <tr><td class="ck">B</td><td>Reset vehicle</td></tr>
+            <tr><td class="ck">START</td><td>Pause</td></tr>
+          </table>
+        </div>
+        <div class="sp-note">Ram pursuers at high speed to disable them. Near misses refill nitro.</div>
+      </div>
+
+      <div class="side-panel hidden" id="panel-settings">
+        <div class="sp-head"><span>SETTINGS</span><button class="sp-close" data-close>&times;</button></div>
+        <div class="sp-body">
+          <div class="set-row">
+            <label>Graphics quality</label>
+            <div class="seg" id="set-quality">
+              <button data-v="0">LOW</button><button data-v="1">MED</button><button data-v="2">HIGH</button><button data-v="3">ULTRA</button>
+            </div>
+          </div>
+          <div class="set-row">
+            <label>Adaptive resolution</label>
+            <div class="seg" id="set-adaptive"><button data-v="1">ON</button><button data-v="0">OFF</button></div>
+          </div>
+          <div class="set-row">
+            <label>Pursuit density</label>
+            <div class="seg" id="set-density">
+              <button data-v="70">LOW</button><button data-v="120">MEDIUM</button><button data-v="200">FULL</button>
+            </div>
+          </div>
+          <div class="set-row slider"><label>Camera shake <span id="val-shake">70%</span></label><input type="range" id="set-shake" min="0" max="100" value="70" /></div>
+          <div class="set-row"><label>Reduced flashing</label><div class="seg" id="set-flash"><button data-v="1">ON</button><button data-v="0">OFF</button></div></div>
+          <div class="set-row slider"><label>Music volume <span id="val-music">80%</span></label><input type="range" id="set-music" min="0" max="100" value="80" /></div>
+          <div class="set-row slider"><label>SFX volume <span id="val-sfx">90%</span></label><input type="range" id="set-sfx" min="0" max="100" value="90" /></div>
+          <div class="set-row slider"><label>Engine volume <span id="val-engine">75%</span></label><input type="range" id="set-engine" min="0" max="100" value="75" /></div>
+          <div class="set-row"><label>Minimap</label><div class="seg" id="set-minimap"><button data-v="1">ON</button><button data-v="0">OFF</button></div></div>
+          <div class="set-row"><label>Show FPS</label><div class="seg" id="set-fps"><button data-v="1">ON</button><button data-v="0">OFF</button></div></div>
+        </div>
+        <div class="sp-note">FULL pursuit density simulates up to 200 active pursuers. Lower it on slower machines.</div>
+      </div>
+    </div>
+
+    <!-- ============ HUD ============ -->
+    <div id="hud" class="screen hidden">
+      <div class="hud-tl">
+        <div class="hud-time" id="hud-time">0.00</div>
+        <div class="hud-sub"><span class="lbl">BEST</span><span id="hud-best">0.00</span></div>
+        <div class="hud-sub"><span class="lbl">DIST</span><span id="hud-dist">0 m</span></div>
+      </div>
+
+      <div class="hud-tr">
+        <div class="heat-block">
+          <div class="heat-stars" id="hud-heat-stars"></div>
+          <div class="heat-name" id="hud-heat-name">PURSUIT</div>
+        </div>
+        <div class="hud-sub right"><span class="lbl">PURSUERS</span><span id="hud-count">0</span></div>
+        <div class="hud-sub right"><span class="lbl">DISABLED</span><span id="hud-kills">0</span></div>
+        <div class="hud-sub right"><span class="lbl">NEAR MISS</span><span id="hud-nearmiss">0</span></div>
+      </div>
+
+      <div class="hud-bl">
+        <canvas id="minimap" width="180" height="180"></canvas>
+      </div>
+
+      <div class="hud-br">
+        <div class="speedo">
+          <div class="speed-val"><span id="hud-speed">0</span><span class="speed-unit">KM/H</span></div>
+          <div class="gear" id="hud-gear">D1</div>
+        </div>
+        <div class="bars">
+          <div class="bar-row"><span class="bar-lbl">HULL</span><div class="bar hull"><div class="bar-fill" id="bar-health"></div></div></div>
+          <div class="bar-row"><span class="bar-lbl">NITRO</span><div class="bar nitro"><div class="bar-fill" id="bar-nitro"></div></div></div>
+        </div>
+      </div>
+
+      <div id="fps" class="hidden">60 FPS</div>
+      <div id="busted" class="hidden">
+        <div class="busted-label">CAPTURE IN PROGRESS</div>
+        <div class="busted-ring"><svg viewBox="0 0 120 120"><circle class="br-bg" cx="60" cy="60" r="52"/><circle class="br-fill" id="busted-arc" cx="60" cy="60" r="52"/></svg></div>
+        <div class="busted-sub">MOVE. NOW.</div>
+      </div>
+      <div id="hud-hint">C CAMERA &middot; SPACE DRIFT &middot; SHIFT NITRO &middot; R RESET &middot; ESC PAUSE</div>
+    </div>
+
+    <!-- warnings + toasts -->
+    <div id="warnings"></div>
+    <div id="toasts"></div>
+
+    <!-- ============ PAUSE ============ -->
+    <div id="pause" class="screen hidden">
+      <div class="pause-box">
+        <div class="pause-title">SIGNAL LOST // PAUSED</div>
+        <div class="pause-stat" id="pause-time">SURVIVED 0.00s</div>
+        <nav class="menu-nav small">
+          <button class="menu-item" data-action="resume"><span class="mi-label">RESUME</span></button>
+          <button class="menu-item" data-action="restart"><span class="mi-label">RESTART PURSUIT</span></button>
+          <button class="menu-item" data-action="pause-settings"><span class="mi-label">SETTINGS</span></button>
+          <button class="menu-item" data-action="quit"><span class="mi-label">ABANDON TO MENU</span></button>
+        </nav>
+        <div class="pause-hint">ESC TO RESUME</div>
+      </div>
+    </div>
+
+    <!-- ============ GAME OVER ============ -->
+    <div id="gameover" class="screen hidden">
+      <div class="go-box">
+        <div class="go-reason" id="go-reason">WRECKED</div>
+        <div class="go-sub" id="go-sub">THE CITY CLAIMED ANOTHER CAR.</div>
+        <div class="go-newbest hidden" id="go-newbest">NEW PERSONAL RECORD</div>
+        <div class="go-time" id="go-time">0.00s</div>
+        <div class="go-grid" id="go-grid"></div>
+        <div class="go-actions">
+          <button class="btn-primary" id="go-retry">TRY AGAIN</button>
+          <button class="btn-ghost" id="go-menu">MAIN MENU</button>
+        </div>
+        <div class="go-hint">PRESS ENTER / SPACE TO RESTART</div>
+      </div>
+    </div>
+
+    <!-- ============ CRITICAL ERROR ============ -->
+    <div id="fatal" class="screen hidden">
+      <div class="fatal-box">
+        <div class="fatal-title">SYSTEM FAILURE</div>
+        <div id="fatal-msg">WebGL could not be initialized. Your browser or GPU may not support this game.</div>
+      </div>
+    </div>
+  </div>
+
+</body>
+</html>

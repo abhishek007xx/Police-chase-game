@@ -1,0 +1,832 @@
+// NO ESCAPE: HEAT INFINITY - game orchestrator.
+// Modes, camera, adrenaline system (slow-mo, trauma shake, flashes),
+// busted/wrecked logic, escalation warnings, records, instant restart.
+
+import * as THREE from 'three';
+import { Renderer } from './gfx/Renderer';
+import { City } from './world/City';
+import { Effects } from './gfx/Effects';
+import { VehicleMeshes } from './gfx/VehicleMeshes';
+import { Minimap } from './gfx/Minimap';
+import { PlayerCar } from './entities/PlayerCar';
+import { Director } from './ai/Director';
+import { Physics } from './physics/Physics';
+import { AudioEngine } from './audio/AudioEngine';
+import { UI } from './ui/UI';
+import { Input } from './core/Input';
+import { loadSettings, saveSettings, loadRecords, saveRecords } from './core/Storage';
+import {
+  CAM_MODES, CAM_DEFS, HEAT_TIERS, PLAYER, PITCH,
+  BUST_TIME, BUST_RADIUS, BUST_CARS, BUST_SPEED, RESET_PENALTY, type Settings,
+} from './core/Config';
+import { clamp, clamp01, damp, rand, fmtTime, dist } from './utils/math';
+import type { Records } from './types';
+
+type Mode = 'boot' | 'menu' | 'playing' | 'paused' | 'gameover';
+
+export class Game {
+  renderer: Renderer;
+  city: City;
+  effects: Effects;
+  meshes: VehicleMeshes;
+  minimap: Minimap;
+  player = new PlayerCar();
+  director: Director;
+  physics = new Physics();
+  audio = new AudioEngine();
+  ui = new UI();
+  input = new Input();
+
+  settings: Settings;
+  records: Records;
+
+  mode: Mode = 'boot';
+  time = 0;
+  penalties = 0;
+  kills = 0;
+  nearMiss = 0;
+  bustT = 0;
+  private menuAngle = 0;
+  private goAngle = 0;
+
+  // camera
+  camModeIdx = 0;
+  private camPos = new THREE.Vector3(0, 6, -14);
+  private camLook = new THREE.Vector3();
+  private trauma = 0;
+  private fov = 64;
+
+  // slow motion
+  private timeScale = 1;
+  private slowmoT = 0;
+  private slowmoCd = 0;
+
+  // warning state
+  private warned100 = false;
+  private surroundedCd = 0;
+  private critCd = 0;
+  private noWayOutCd = 0;
+  private lastHeatTier = 0;
+  private prevAirborne = false;
+  private prevNitro = false;
+
+  // fps
+  private frameAcc = 0;
+  private frameN = 0;
+  private fpsTimer = 0;
+  private avgMs = 16;
+  private hudT = 0;
+  private mapT = 0;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.settings = loadSettings();
+    this.records = loadRecords();
+
+    this.renderer = new Renderer(canvas);
+    this.renderer.setQuality(this.settings.quality);
+    this.renderer.setAdaptive(this.settings.adaptive);
+
+    this.city = new City();
+    this.city.build(this.renderer.scene, this.renderer.renderer);
+    this.effects = new Effects(this.renderer.scene);
+    this.meshes = new VehicleMeshes(this.renderer.scene);
+    this.director = new Director(this.meshes, this.effects);
+    this.minimap = new Minimap(document.getElementById('minimap') as HTMLCanvasElement);
+
+    this.wireUI();
+    this.input.attach();
+    this.input.onAnyInput = () => this.audio.init();
+
+    // place the hero car at the central intersection
+    this.player.reset(0, 0, 0);
+
+    this.audio.volumes = {
+      music: this.settings.musicVol / 100,
+      sfx: this.settings.sfxVol / 100,
+      engine: this.settings.engineVol / 100,
+    };
+    this.ui.reflectSettings(this.settings);
+    this.ui.showMinimap(this.settings.minimap);
+    this.ui.setMenuBest(this.records);
+    this.director.spawnPatrols(this.city, 12, this.player);
+
+    this.mode = 'menu';
+    this.ui.showMenu();
+    this.resize();
+  }
+
+  // ------------------------------------------------------------------
+  private wireUI(): void {
+    this.ui.uiMove = () => this.audio.uiMove();
+    this.ui.uiSelect = () => this.audio.uiSelect();
+
+    this.ui.onAction = (a) => {
+      this.audio.init();
+      switch (a) {
+        case 'start': this.audio.uiSelect(); this.startRun(); break;
+        case 'records': this.ui.showPanel('records'); this.renderRecords(); break;
+        case 'controls': this.ui.showPanel('controls'); break;
+        case 'settings': this.ui.showPanel('settings'); break;
+        case 'close-panel': this.audio.uiBack(); break;
+        case 'resume': this.resume(); break;
+        case 'restart': this.audio.uiSelect(); this.startRun(); break;
+        case 'pause-settings': this.ui.showPauseSettings(); break;
+        case 'quit': this.audio.uiBack(); this.toMenu(); break;
+      }
+    };
+
+    this.ui.onSettingChanged = (key, value) => {
+      const s = this.settings as unknown as Record<string, unknown>;
+      s[key] = value;
+      saveSettings(this.settings);
+      this.applySettings(key);
+    };
+  }
+
+  private applySettings(key: string): void {
+    const s = this.settings;
+    switch (key) {
+      case 'quality': this.renderer.setQuality(s.quality); break;
+      case 'adaptive': this.renderer.setAdaptive(s.adaptive); break;
+      case 'musicVol': case 'sfxVol': case 'engineVol':
+        this.audio.setVolumes(s.musicVol / 100, s.sfxVol / 100, s.engineVol / 100);
+        break;
+      case 'minimap': this.ui.showMinimap(s.minimap); break;
+      case 'showFps': if (!s.showFps) this.ui.setFps(null); break;
+    }
+  }
+
+  private renderRecords(): void {
+    const r = this.records;
+    const rows: [string, string, boolean][] = [
+      ['BEST SURVIVAL', r.bestTime > 0 ? fmtTime(r.bestTime) + 's' : '---', true],
+      ['LAST RUN', r.lastTime > 0 ? fmtTime(r.lastTime) + 's' : '---', false],
+      ['TOTAL PURSUITS', String(r.runs), false],
+      ['MAX PURSUERS', r.bestMaxPursuers > 0 ? String(r.bestMaxPursuers) : '---', false],
+      ['UNITS DISABLED', r.bestKills > 0 ? String(r.bestKills) : '---', false],
+      ['NEAR MISSES', r.bestNearMiss > 0 ? String(r.bestNearMiss) : '---', false],
+      ['BEST DISTANCE', r.bestDistance > 0 ? (r.bestDistance >= 1000 ? (r.bestDistance / 1000).toFixed(2) + ' km' : Math.round(r.bestDistance) + ' m') : '---', false],
+    ];
+    const body = document.getElementById('records-body')!;
+    body.innerHTML = '';
+    for (const [k, v, gold] of rows) {
+      const row = document.createElement('div');
+      row.className = 'rec-row';
+      const kEl = document.createElement('span');
+      kEl.className = 'rk';
+      kEl.textContent = k;
+      const vEl = document.createElement('span');
+      vEl.className = 'rv' + (gold ? ' gold' : '');
+      vEl.textContent = v;
+      row.appendChild(kEl);
+      row.appendChild(vEl);
+      body.appendChild(row);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  resize(): void {
+    this.renderer.resize(window.innerWidth, window.innerHeight);
+  }
+
+  // ------------------------------------------------------------------
+  startRun(): void {
+    // full state reset (no page reload)
+    this.mode = 'playing';
+    this.time = 0;
+    this.penalties = 0;
+    this.kills = 0;
+    this.nearMiss = 0;
+    this.bustT = 0;
+    this.trauma = 0;
+    this.timeScale = 1;
+    this.slowmoT = 0;
+    this.slowmoCd = 0;
+    this.warned100 = false;
+    this.surroundedCd = 0;
+    this.critCd = 0;
+    this.noWayOutCd = 0;
+    this.lastHeatTier = 0;
+    this.physics.events.length = 0;
+
+    this.player.reset(0, 0, 0);
+    this.director.reset();
+    this.effects.clear();
+    this.ui.hideAll();
+    this.ui.showHUD();
+    this.ui.showMinimap(this.settings.minimap);
+    this.ui.hideHint();
+    this.ui.lastHeatStars = -1;
+    this.ui.warning('THEY ARE COMING.', 'SURVIVE.', false, true);
+    this.audio.init();
+    this.audio.musicTier(0);
+    this.audio.duckMusic();
+
+    // snap the camera behind the car
+    const f = CAM_DEFS.CHASE;
+    this.camPos.set(this.player.x, f.height, this.player.z - f.dist);
+    this.camLook.set(this.player.x, 1, this.player.z + f.look);
+  }
+
+  toMenu(): void {
+    this.mode = 'menu';
+    this.director.reset();
+    this.effects.clear();
+    this.player.reset(0, 0, 0);
+    this.director.spawnPatrols(this.city, 12, this.player);
+    this.ui.hideAll();
+    this.ui.showMenu();
+    this.ui.setMenuBest(this.records);
+    this.ui.hidePanels();
+    this.audio.musicTier(0);
+  }
+
+  resume(): void {
+    if (this.mode !== 'paused') return;
+    this.mode = 'playing';
+    this.ui.hidePause();
+    this.audio.init();
+  }
+
+  pause(): void {
+    if (this.mode !== 'playing') return;
+    this.mode = 'paused';
+    this.ui.showPause(this.time);
+    this.audio.uiBack();
+  }
+
+  // ------------------------------------------------------------------
+  frame(dtMs: number): void {
+    const dtRaw = Math.min(dtMs / 1000, 1 / 15);
+    this.input.poll();
+
+    // slow motion scaling
+    const targetScale = this.slowmoT > 0 ? 0.42 : 1;
+    this.timeScale = damp(this.timeScale, targetScale, 8, dtRaw);
+    if (this.slowmoT > 0) this.slowmoT -= dtRaw;
+    this.slowmoCd = Math.max(0, this.slowmoCd - dtRaw);
+    const dt = dtRaw * this.timeScale;
+
+    switch (this.mode) {
+      case 'boot': this.renderer.render(); break;
+      case 'menu': this.updateMenu(dtRaw); break;
+      case 'playing': this.updatePlaying(dt, dtRaw); break;
+      case 'paused': break;
+      case 'gameover': this.updateGameOver(dtRaw); break;
+    }
+
+    this.input.endFrame();
+    this.ui.tickWarnCooldown(dtRaw);
+
+    // fps / adaptive resolution
+    this.frameAcc += dtMs;
+    this.frameN++;
+    this.fpsTimer += dtRaw;
+    if (this.fpsTimer >= 1) {
+      this.avgMs = this.frameAcc / Math.max(1, this.frameN);
+      const fps = Math.round(1000 / Math.max(1, this.avgMs));
+      if (this.settings.showFps) this.ui.setFps(`${fps} FPS`);
+      if (this.mode === 'playing') {
+        const adj = this.renderer.autoScale(this.avgMs);
+        if (adj === 'down') this.ui.toast('RESOLUTION SCALED FOR PERFORMANCE', 'bad');
+      }
+      this.frameAcc = 0; this.frameN = 0; this.fpsTimer = 0;
+    }
+  }
+
+  // ------------------------------------------------------------------
+  private updateMenu(dt: number): void {
+    this.menuAngle += dt * 0.16;
+    const r = 17;
+    this.camPos.set(
+      this.player.x + Math.sin(this.menuAngle) * r,
+      4.6 + Math.sin(this.menuAngle * 0.6) * 1.2,
+      this.player.z + Math.cos(this.menuAngle) * r
+    );
+    this.camLook.set(this.player.x, 1.0, this.player.z);
+    this.renderer.camera.position.copy(this.camPos);
+    this.renderer.camera.lookAt(this.camLook);
+    this.renderer.camera.fov = damp(this.renderer.camera.fov, 52, 4, dt);
+    this.renderer.camera.updateProjectionMatrix();
+
+    // ambient patrols
+    this.director.update(dt, this.player, 0, this.city, 0, false);
+    this.syncVisuals(dt, 0, false);
+    this.effects.update(dt, performance.now() / 1000);
+    this.city.update(performance.now() / 1000, this.settings.reducedFlash);
+    this.audio.update(dt, this.player, this.director.police, this.director.helis,
+      this.camPos.x, this.camPos.y, this.camPos.z, false, false);
+    this.renderer.render();
+  }
+
+  // ------------------------------------------------------------------
+  private updatePlaying(dt: number, dtRaw: number): void {
+    const inp = this.input;
+
+    if (inp.pausePressed()) { this.pause(); return; }
+    if (inp.cameraPressed()) {
+      this.camModeIdx = (this.camModeIdx + 1) % CAM_MODES.length;
+      this.audio.uiSelect();
+      this.ui.toast('CAMERA: ' + CAM_MODES[this.camModeIdx]);
+    }
+    if (inp.resetPressed()) this.resetVehicle();
+
+    // player input
+    const p = this.player;
+    p.inThrottle = inp.throttle;
+    p.inBrake = inp.brake;
+    p.inSteer = clamp(inp.steer, -1, 1);
+    p.inHandbrake = inp.handbrake;
+    p.inNitro = inp.nitro;
+
+    this.time += dt;
+
+    p.update(dt, {
+      groundHeightAt: (x, z) => this.city.groundHeightAt(x, z),
+      isOnRoad: (x, z) => this.city.graph.isOnRoad(x, z),
+    });
+
+    // director + physics
+    this.director.update(dt, p, this.time, this.city, this.settings.density, true);
+    this.physics.step(dt, p, this.director.police, this.city, this.effects, this.slowmoT > 0);
+
+    this.processEvents();
+    this.processDirectorEvents();
+
+    // wreck any dead police
+    for (const pol of this.director.police) {
+      if (pol.active && pol.state !== 'WRECK' && pol.state !== 'GONE' && pol.health <= 0) {
+        const byPlayer = dist(pol.x, pol.z, p.x, p.z) < 9;
+        this.director.wreck(pol, byPlayer, this.effects);
+      }
+    }
+
+    // player wrecked?
+    if (p.wrecked) {
+      this.effects.explosion(p.x, 0.8, p.z);
+      this.audio.wreckBoom();
+      this.gameOver('WRECKED');
+      return;
+    }
+
+    // busted logic
+    this.updateBusted(dt);
+
+    // jump / land feedback
+    if (p.airborne && !this.prevAirborne && p.vy > 3) {
+      this.trauma = Math.min(1, this.trauma + 0.18);
+      this.ui.toast('AIRBORNE');
+      this.audio.nitroWhoosh();
+    }
+    if (!p.airborne && this.prevAirborne && p.landedHard) {
+      p.applyDamage(4);
+      this.trauma = Math.min(1, this.trauma + 0.3);
+      this.audio.landHard();
+      this.effects.spawnSmoke(p.x, 0.4, p.z, 4);
+    }
+    this.prevAirborne = p.airborne;
+
+    // nitro start
+    if (p.nitroActive && !this.prevNitro) {
+      this.audio.nitroWhoosh();
+      this.trauma = Math.min(1, this.trauma + 0.12);
+    }
+    this.prevNitro = p.nitroActive;
+
+    // drifting visuals
+    if (p.slip > 0.25 && p.speed > 8 && !p.airborne) {
+      const fx = Math.sin(p.heading), fz = Math.cos(p.heading);
+      const lx = fz, lz = -fx;
+      const rlX = p.x - fx * 1.6 + lx * 1.0, rlZ = p.z - fz * 1.6 + lz * 1.0;
+      const rrX = p.x - fx * 1.6 - lx * 1.0, rrZ = p.z - fz * 1.6 - lz * 1.0;
+      this.effects.addSkid(rlX, rlZ, rrX, rrZ, p.slip, performance.now() / 1000);
+      if (Math.random() < 0.3) this.effects.spawnSmoke(p.x - fx * 1.8, 0.25, p.z - fz * 1.8, 1, true);
+    } else {
+      this.effects.endSkid();
+    }
+
+    // engine smoke when damaged
+    if (p.health < 45) {
+      const fx = Math.sin(p.heading), fz = Math.cos(p.heading);
+      if (Math.random() < (p.health < 25 ? 0.5 : 0.22)) {
+        this.effects.spawnSmoke(p.x + fx * 1.8, 0.9, p.z + fz * 1.8, 1, p.health < 25);
+      }
+    }
+
+    this.updateWarnings();
+    this.updateSlowmoTriggers();
+    this.updateCamera(dtRaw, p);
+    this.updateAudioTier();
+
+    // visuals
+    this.syncVisuals(dt, this.time, true);
+    this.effects.update(dtRaw, performance.now() / 1000);
+    this.city.update(performance.now() / 1000, this.settings.reducedFlash);
+    this.audio.update(dtRaw, p, this.director.police, this.director.helis,
+      this.renderer.camera.position.x, this.renderer.camera.position.y, this.renderer.camera.position.z,
+      false, this.timeScale < 0.9);
+    this.ui.slowmoTint(this.timeScale < 0.9);
+
+    // HUD (20 Hz) + minimap (30 Hz)
+    this.hudT -= dtRaw;
+    if (this.hudT <= 0) {
+      this.hudT = 0.05;
+      this.ui.updateHUD({
+        time: Math.max(0, this.time - this.penalties),
+        best: this.records.bestTime,
+        dist: p.distance,
+        count: this.director.stats.activeCount,
+        kills: this.kills,
+        nearMiss: this.nearMiss,
+        heat: this.director.heat,
+        heatName: this.director.heatName,
+        speed: p.speed * 3.6,
+        gear: p.gear,
+        health: p.health,
+        nitro: p.nitro,
+      });
+    }
+    this.mapT -= dtRaw;
+    if (this.mapT <= 0 && this.settings.minimap) {
+      this.mapT = 0.033;
+      this.minimap.draw(p.x, p.z, p.heading, this.director.police,
+        this.director.helis.find(h => h.active) ?? null, this.director.drones, performance.now() / 1000);
+    }
+
+    this.ui.damageVignette(clamp01((45 - p.health) / 45) * 0.8);
+
+    this.renderer.render();
+  }
+
+  // ------------------------------------------------------------------
+  private updateGameOver(dtRaw: number): void {
+    this.goAngle += dtRaw * 0.3;
+    const r = 15;
+    this.camPos.set(
+      this.player.x + Math.sin(this.goAngle) * r,
+      6.5,
+      this.player.z + Math.cos(this.goAngle) * r
+    );
+    this.camLook.set(this.player.x, 1, this.player.z);
+    this.renderer.camera.position.copy(this.camPos);
+    this.renderer.camera.lookAt(this.camLook);
+
+    // the swarm keeps circling the wreck
+    this.director.update(dtRaw, this.player, this.time, this.city, this.settings.density, false);
+    this.syncVisuals(dtRaw, this.time, false);
+    this.effects.update(dtRaw, performance.now() / 1000);
+    this.city.update(performance.now() / 1000, this.settings.reducedFlash);
+    this.audio.update(dtRaw, this.player, this.director.police, this.director.helis,
+      this.camPos.x, this.camPos.y, this.camPos.z, false, false);
+    this.renderer.render();
+  }
+
+  // ------------------------------------------------------------------
+  private processEvents(): void {
+    const evs = this.physics.events;
+    for (const e of evs) {
+      switch (e.t) {
+        case 'crash':
+          if (e.impact > 5) {
+            this.audio.crash(e.impact);
+            this.trauma = Math.min(1, this.trauma + e.impact * 0.012);
+            if (e.player && e.impact > 14) this.ui.redFlash(0.18);
+          }
+          break;
+        case 'wreck':
+          if (e.byPlayer) {
+            this.kills++;
+            this.player.nitro = Math.min(PLAYER.nitroMax, this.player.nitro + PLAYER.wreckNitro);
+            this.ui.toast('PURSUER DISABLED  +NITRO', 'gold');
+          }
+          this.audio.wreckBoom();
+          break;
+        case 'barrier':
+          this.audio.barrierBreak();
+          this.trauma = Math.min(1, this.trauma + 0.06);
+          break;
+        case 'nearmiss': {
+          this.nearMiss++;
+          this.player.nitro = Math.min(PLAYER.nitroMax, this.player.nitro + PLAYER.nearMissNitro);
+          this.trauma = Math.min(1, this.trauma + 0.05);
+          if (e.impact > 42) this.triggerSlowmo(0.4, 0.35);
+          if (this.nearMiss % 5 === 0) this.ui.toast(`${this.nearMiss} NEAR MISSES  +NITRO`);
+          break;
+        }
+        case 'dronehit':
+          this.audio.droneBoom();
+          this.ui.redFlash(0.3);
+          this.trauma = Math.min(1, this.trauma + 0.3);
+          break;
+        case 'warn':
+          this.ui.warning('REINFORCEMENTS INBOUND', 'MULTIPLE CONTACTS CLOSING', false);
+          this.audio.warnKlaxon();
+          break;
+        case 'roadblock':
+          this.ui.warning('ROADBLOCK DETECTED', 'BREAK THROUGH OR AVOID', false);
+          this.audio.warnKlaxon();
+          break;
+        case 'ambush':
+          this.ui.warning('AMBUSH', 'INTERCEPTORS WAITING AHEAD', false);
+          this.audio.warnKlaxon();
+          break;
+        case 'heli':
+          this.ui.warning('AIR SUPPORT INBOUND', 'SPOTLIGHT ENGAGED', false);
+          this.audio.warnKlaxon();
+          break;
+      }
+    }
+    evs.length = 0;
+  }
+
+  private processDirectorEvents(): void {
+    const evs = this.director.events;
+    for (const e of evs) {
+      switch (e.t) {
+        case 'wreck':
+          if (e.byPlayer) {
+            this.kills++;
+            this.player.nitro = Math.min(PLAYER.nitroMax, this.player.nitro + PLAYER.wreckNitro);
+            this.ui.toast('PURSUER DISABLED  +NITRO', 'gold');
+          }
+          this.audio.wreckBoom();
+          break;
+        case 'warn':
+          this.ui.warning('REINFORCEMENTS INBOUND', 'MULTIPLE CONTACTS CLOSING', false);
+          this.audio.warnKlaxon();
+          break;
+        case 'roadblock':
+          this.ui.warning('ROADBLOCK DETECTED', 'BREAK THROUGH OR AVOID', false);
+          this.audio.warnKlaxon();
+          break;
+        case 'ambush':
+          this.ui.warning('AMBUSH', 'INTERCEPTORS WAITING AHEAD', false);
+          this.audio.warnKlaxon();
+          break;
+        case 'heli':
+          this.ui.warning('AIR SUPPORT INBOUND', 'SPOTLIGHT ENGAGED', false);
+          this.audio.warnKlaxon();
+          break;
+        case 'dronehit':
+          this.audio.droneBoom();
+          this.ui.redFlash(0.3);
+          this.trauma = Math.min(1, this.trauma + 0.3);
+          break;
+      }
+    }
+    evs.length = 0;
+  }
+
+  private triggerSlowmo(duration: number, cooldown: number): void {
+    if (this.slowmoCd > 0) return;
+    this.slowmoT = duration;
+    this.slowmoCd = duration + cooldown;
+  }
+
+  private updateSlowmoTriggers(): void {
+    // heavy wall impacts also trigger slow-mo
+    for (const e of this.physics.events) {
+      if (e.t === 'crash' && e.player && e.impact > 24) {
+        this.triggerSlowmo(0.45, 5);
+        this.ui.warning('CRITICAL IMPACT', 'HULL INTEGRITY FAILING', false);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------
+  private updateBusted(dt: number): void {
+    const p = this.player;
+    let near = 0;
+    for (const pol of this.director.police) {
+      if (!pol.active || pol.state === 'WRECK' || pol.state === 'GONE' || pol.hidden) continue;
+      if (dist(pol.x, pol.z, p.x, p.z) < BUST_RADIUS) near++;
+    }
+    const busting = p.speed < BUST_SPEED && near >= BUST_CARS && !p.airborne;
+    if (busting) this.bustT += dt;
+    else this.bustT = Math.max(0, this.bustT - dt * 1.8);
+
+    if (this.bustT > 0.1) {
+      this.ui.showBusted();
+      this.ui.bustedProgress(this.bustT / BUST_TIME);
+      if (this.bustT >= BUST_TIME) {
+        this.gameOver('BUSTED');
+      }
+    } else {
+      this.ui.hideBusted();
+    }
+
+    // surrounded warning
+    this.surroundedCd -= dt;
+    if (near >= 8 && p.speed < 16 && this.surroundedCd <= 0) {
+      this.surroundedCd = 14;
+      this.ui.warning('YOU ARE SURROUNDED', 'NO CLEAN EXIT VECTOR', false, true);
+      this.audio.warnKlaxon();
+    }
+  }
+
+  private updateWarnings(): void {
+    const p = this.player;
+    const tier = this.director.heat;
+    if (tier > this.lastHeatTier) {
+      this.lastHeatTier = tier;
+      const name = HEAT_TIERS[Math.min(tier - 1, HEAT_TIERS.length - 1)].name;
+      this.ui.warning(`HEAT LEVEL: ${name}`, 'ESCALATION IN PROGRESS', false, true);
+      this.audio.warnKlaxon();
+      this.ui.redFlash(0.12);
+    }
+
+    if (!this.warned100 && this.director.stats.activeCount >= 100) {
+      this.warned100 = true;
+      this.ui.warning('100+ HOSTILES DETECTED', 'ESCAPE PROBABILITY: NEGLIGIBLE', false, true);
+      this.audio.warnKlaxon();
+    }
+
+    this.critCd -= 0.05;
+    if (p.health < 25 && this.critCd <= 0) {
+      this.critCd = 16;
+      this.ui.warning('HULL CRITICAL', 'ENGINE SPUTTERING', false);
+      this.audio.warnKlaxon();
+    }
+
+    this.noWayOutCd -= 0.05;
+    if (this.time > 120 && this.noWayOutCd <= 0) {
+      this.noWayOutCd = 28;
+      this.ui.warning('NO WAY OUT.', 'THEY WILL NOT STOP.', false, true);
+      this.audio.warnKlaxon();
+    } else if (this.time > 75 && this.director.heat >= 5 && this.noWayOutCd <= 0) {
+      this.noWayOutCd = 22;
+      this.ui.warning('ESCAPE PROBABILITY: NEGLIGIBLE', 'SURRENDER IS STATISTICALLY OPTIMAL', false, true);
+    }
+  }
+
+  private updateAudioTier(): void {
+    const h = this.director.heat;
+    const tier = h < 3 ? 0 : h < 4 ? 1 : h < 5 ? 2 : 3;
+    this.audio.musicTier(tier);
+  }
+
+  // ------------------------------------------------------------------
+  private updateCamera(dtRaw: number, p: PlayerCar): void {
+    const cam = this.renderer.camera;
+    const def = CAM_DEFS[CAM_MODES[this.camModeIdx]];
+    const fx = Math.sin(p.heading), fz = Math.cos(p.heading);
+    const lx = fz, lz = -fx;
+
+    // target position
+    const driftOffset = clamp(p.vL * 0.14, -2.4, 2.4);
+    const speedPull = clamp(p.speed / 60, 0, 1) * 1.8;
+    const tx = p.x - fx * (def.dist + speedPull) + lx * driftOffset;
+    const tz = p.z - fz * (def.dist + speedPull) + lz * driftOffset;
+    const ty = (p.y * 0.6) + def.height + (this.camModeIdx === 3 ? 0 : clamp(p.speed * 0.012, 0, 1.4));
+
+    const lam = CAM_MODES[this.camModeIdx] === 'HOOD' ? 22 : 7.5;
+    this.camPos.x = damp(this.camPos.x, tx, lam, dtRaw);
+    this.camPos.y = damp(this.camPos.y, ty, lam, dtRaw);
+    this.camPos.z = damp(this.camPos.z, tz, lam, dtRaw);
+
+    // shake (trauma system)
+    this.trauma = Math.max(0, this.trauma - dtRaw * 1.35);
+    const rumble = clamp(p.speed / 66, 0, 1) * 0.06;
+    const shakeAmp = (this.trauma * this.trauma + rumble) * (this.settings.shake / 100) * def.shakeMul;
+    const t = performance.now() / 1000;
+    const sx = Math.sin(t * 61) * shakeAmp * 0.9;
+    const sy = Math.sin(t * 53 + 1.7) * shakeAmp * 0.7;
+    const sr = Math.sin(t * 47 + 0.5) * shakeAmp * 0.5;
+
+    cam.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
+    const lookAhead = def.look;
+    this.camLook.set(
+      p.x + fx * lookAhead + p.vx * 0.12,
+      p.y + 1.1,
+      p.z + fz * lookAhead + p.vz * 0.12
+    );
+    cam.lookAt(this.camLook);
+    cam.rotation.z += sr;
+
+    // FOV: speed + nitro
+    const targetFov = def.fov + clamp(p.speed / 66, 0, 1) * 20 + (p.nitroActive ? 9 : 0);
+    this.fov = damp(this.fov, targetFov, 5, dtRaw);
+    if (Math.abs(cam.fov - this.fov) > 0.05) {
+      cam.fov = this.fov;
+      cam.updateProjectionMatrix();
+    }
+
+    // speed streaks
+    if (p.speed > 30 && this.effects.streaksEnabled) {
+      const n = Math.floor((p.speed - 30) / 12) + 1;
+      for (let i = 0; i < n; i++) {
+        const ang = rand(0, Math.PI * 2);
+        const rr = rand(5, 14);
+        this.effects.spawnStreak(
+          p.x + Math.sin(p.heading) * rand(2, 10) + Math.sin(ang) * rr,
+          rand(0.5, 4.5),
+          p.z + Math.cos(p.heading) * rand(2, 10) + Math.cos(ang) * rr,
+          p.vx * 1.4, 0, p.vz * 1.4
+        );
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------
+  private resetVehicle(): void {
+    const p = this.player;
+    const snap = this.city.graph.snap(p.x, p.z);
+    p.x = snap.x;
+    p.z = snap.z;
+    p.heading = this.city.graph.roadHeadingAt(p.x, p.z) === 0 ? 0 : Math.PI / 2;
+    p.vx = 0; p.vz = 0;
+    p.vy = 0; p.airborne = false;
+    p.applyDamage(0);
+    this.penalties += RESET_PENALTY;
+    this.ui.toast(`-${RESET_PENALTY.toFixed(1)}s TIME PENALTY`, 'bad');
+    this.audio.uiBack();
+    this.ui.redFlash(0.15);
+  }
+
+  // ------------------------------------------------------------------
+  private syncVisuals(_dt: number, time: number, playing: boolean): void {
+    void playing;
+    const p = this.player;
+    this.meshes.syncPlayer(
+      p.x, p.y, p.z, p.heading, p.roll, p.pitch,
+      p.wheelSpin, p.steerAngle,
+      p.inBrake > 0 && p.vF > 1, p.nitroActive, time
+    );
+    this.meshes.syncPolice(this.director.police, time, this.settings.reducedFlash);
+    this.meshes.syncHeli(this.director.helis.find(h => h.active) ?? null, time, this.settings.reducedFlash);
+    this.meshes.syncDrones(this.director.drones);
+
+    // blob shadows
+    const list = this.shadowScratch;
+    list.length = 0;
+    if (this.settings.quality >= 1) {
+      list.push({ x: p.x, z: p.z, s: 2.6 });
+      for (const pol of this.director.police) {
+        if (!pol.active || pol.state === 'GONE' || pol.hidden) continue;
+        if (Math.abs(pol.x - p.x) > 220 || Math.abs(pol.z - p.z) > 220) continue;
+        list.push({ x: pol.x, z: pol.z, s: pol.r * 1.35 });
+      }
+      for (const h of this.director.helis) {
+        if (h.active) list.push({ x: h.x, z: h.z, s: 5.5 });
+      }
+    }
+    this.meshes.syncShadows(list);
+  }
+  private shadowScratch: { x: number; z: number; s: number }[] = [];
+
+  // ------------------------------------------------------------------
+  private gameOver(reason: 'WRECKED' | 'BUSTED'): void {
+    if (this.mode === 'gameover') return;
+    this.mode = 'gameover';
+    this.goAngle = Math.atan2(this.renderer.camera.position.x - this.player.x, this.renderer.camera.position.z - this.player.z);
+    this.ui.hideBusted();
+    this.ui.slowmoTint(false);
+    this.ui.damageVignette(0);
+
+    const finalTime = Math.max(0, this.time - this.penalties);
+    const stats = {
+      time: this.time,
+      maxPursuers: this.director.stats.maxSimultaneous,
+      kills: this.kills,
+      nearMiss: this.nearMiss,
+      maxSpeed: this.player.maxSpeedSeen,
+      distance: this.player.distance,
+      penalties: this.penalties,
+      finalTime,
+      bestTime: this.records.bestTime,
+    };
+
+    // records
+    const r = this.records;
+    r.runs++;
+    r.lastTime = finalTime;
+    if (finalTime > r.bestTime) r.bestTime = finalTime;
+    r.bestMaxPursuers = Math.max(r.bestMaxPursuers, stats.maxPursuers);
+    r.bestKills = Math.max(r.bestKills, stats.kills);
+    r.bestNearMiss = Math.max(r.bestNearMiss, stats.nearMiss);
+    r.bestDistance = Math.max(r.bestDistance, stats.distance);
+    saveRecords(r);
+    this.ui.setMenuBest(r);
+
+    setTimeout(() => {
+      this.ui.showGameOver(reason, stats);
+    }, 900);
+  }
+
+  restart(): void {
+    this.startRun();
+  }
+
+  getVitals(): string {
+    const p = this.player;
+    return JSON.stringify({
+      mode: this.mode,
+      time: +this.time.toFixed(2),
+      speed: +(p.speed * 3.6).toFixed(0),
+      health: +p.health.toFixed(1),
+      police: this.director.stats.activeCount,
+      heat: this.director.heat,
+      fps: Math.round(1000 / Math.max(1, this.avgMs)),
+    });
+  }
+}
