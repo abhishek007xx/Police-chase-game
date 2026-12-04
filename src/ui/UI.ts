@@ -197,6 +197,13 @@ export class UI {
     this.el[key].classList.remove('hidden');
   }
 
+  /** true while a menu panel (records/controls/settings) is on screen */
+  isPanelOpen(): boolean {
+    return !this.el['panel-records'].classList.contains('hidden')
+      || !this.el['panel-controls'].classList.contains('hidden')
+      || !this.el['panel-settings'].classList.contains('hidden');
+  }
+
   setMenuBest(r: Records): void {
     this.el['menu-best'].textContent = r.bestTime > 0
       ? `BEST SURVIVAL: ${fmtTime(r.bestTime)}s  |  RUNS: ${r.runs}`

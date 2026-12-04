@@ -280,6 +280,7 @@ quality preset and/or MEDIUM pursuit density in Settings.
 | `SHIFT` | Nitro boost |
 | `C` | Cycle camera (Chase / Hood / Cinematic / Top) |
 | `R` | Reset vehicle to the road (adds a 3.0s time penalty) |
+| `ENTER` / `SPACE` | Start pursuit from the menu / instant restart on the death screen |
 | `ESC` | Pause |
 
 **Gamepad (Xbox layout):** `RT` accelerate · `LT` brake/reverse · left stick

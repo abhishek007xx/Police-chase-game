@@ -53,6 +53,8 @@ export class Game {
   private fovPulse = 0;  // near-miss zoom pulse
   private menuAngle = 0;
   private goAngle = 0;
+  // countdown before Enter/Space can restart the run (anti accidental skip)
+  private goConfirmT = 0;
 
   // camera
   camModeIdx = 0;
@@ -317,6 +319,17 @@ export class Game {
 
   // ------------------------------------------------------------------
   private updateMenu(dt: number): void {
+    // ENTER / SPACE / gamepad A starts the pursuit straight from the menu
+    // (skipped while a panel is open, or when a menu button has focus — the
+    //  browser fires its own click then and we would double-start)
+    if (this.input.confirmPressed()
+        && !this.ui.isPanelOpen()
+        && !(document.activeElement instanceof HTMLButtonElement)) {
+      this.audio.init();
+      this.audio.uiSelect();
+      this.startRun();
+      return;
+    }
     this.menuAngle += dt * 0.16;
     const r = 17;
     this.camPos.set(
@@ -599,6 +612,16 @@ export class Game {
   }
 
   private updateGameOver(dtRaw: number): void {
+    // quick restart: ENTER / SPACE / gamepad A once the screen has settled
+    // (spec: restart within 2 seconds, no page refresh)
+    if (this.goConfirmT > 0) {
+      this.goConfirmT -= dtRaw;
+    } else if (this.input.confirmPressed()
+        && !(document.activeElement instanceof HTMLButtonElement)) {
+      this.audio.uiSelect();
+      this.startRun();
+      return;
+    }
     this.goAngle += dtRaw * 0.3;
     const r = 15;
     this.camPos.set(
@@ -999,6 +1022,7 @@ export class Game {
   private gameOver(reason: 'WRECKED' | 'BUSTED'): void {
     if (this.mode === 'gameover') return;
     this.mode = 'gameover';
+    this.goConfirmT = 1.2; // settle time before quick-restart is armed
     this.goAngle = Math.atan2(this.renderer.camera.position.x - this.player.x, this.renderer.camera.position.z - this.player.z);
     this.ui.hideBusted();
     this.ui.slowmoTint(false);
