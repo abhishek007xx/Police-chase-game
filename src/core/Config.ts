@@ -67,8 +67,8 @@ export const PLAYER = {
   mass: 1.0,
   health: 100,
   nitroMax: 100,
-  nitroDrain: 26,
-  nitroRegen: 7,
+  nitroDrain: 24,
+  nitroRegen: 7.5,
   nearMissNitro: 12,
   wreckNitro: 22,
 };
@@ -135,3 +135,42 @@ export const BUST_CARS = 4;              // number of pursuers needed
 export const BUST_SPEED = 6.5;           // player must be slower than this
 export const RESET_PENALTY = 3.0;
 export const SIREN_POOL = 9;
+
+// ---------- PIT maneuver ----------
+export const PIT = {
+  sideOffset: 2.55,       // lateral standoff while lining up (m from player center)
+  alignWindow: 1.35,      // allowed lateral error to commit (m)
+  executeSpeedBoost: 2.5,// extra m/s while executing the nudge
+  playerSpinTime: 1.15,   // seconds the player suffers grip loss after a PIT
+  playerYawKick: 0.85,    // base yaw impulse (rad) applied to the player
+  counterAssist: 0.65,    // counter-steer grip assist while spinning (0..1)
+  cooldown: 7.5,          // seconds before this unit may PIT again
+  warnDist: 55,           // HUD warning when a PIT unit is this close & aligned
+};
+
+// ---------- ramming ----------
+export const RAM = {
+  damageMul: 1 + 0.0,     // extra damage factor applied on RAM-role contact (mass-based)
+  knockMul: 1.55,        // impulse multiplier on the player when rammed
+  burstTime: 1.6,         // seconds of full-throttle charge
+  restTime: 3.5,          // cooldown between charges
+};
+
+// ---------- spike strips ----------
+export const SPIKE = {
+  damage: 14,
+  shredTime: 9,           // seconds of degraded grip/top speed after shredding tires
+  gripMul: 0.52,          // grip multiplier while shredded
+  topMul: 0.66,           // top-speed multiplier while shredded
+  life: 26,               // strip stays active (s)
+};
+
+// ---------- box-in / bust assist ----------
+export const BOX = {
+  ringStart: 16,          // starting ring radius (m)
+  ringMin: 7.5,           // tightening radius
+  triggerSpeed: 10.5,     // player slower than this (m/s) invites the box
+  escapeSpeed: 13,        // above this the box disbands
+  units: 8,               // max units pulled into the box
+  slowSpeed: 16.5,        // player speed above which BOX never triggers
+};

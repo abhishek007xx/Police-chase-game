@@ -3,6 +3,8 @@
 // near-miss detection. Police + player are "vehicles" with x,z,vx,vz,r,mass.
 
 import { SpatialHash } from '../utils/SpatialHash';
+import { wrapAngle } from '../utils/math';
+import { PIT, RAM } from '../core/Config';
 import type { City } from '../world/City';
 import type { GameEvent } from '../types';
 import type { PlayerCar } from '../entities/PlayerCar';
@@ -31,7 +33,7 @@ export class Physics {
       this.hash.insert({ x: p.x, z: p.z, vx: p.vx, vz: p.vz, r: p.r, mass: p.mass, id: p.id, ent: p }, p.r);
     }
 
-    // ---- player vs police (full impulse + damage) ----
+    // ---- player vs police (full impulse + damage + PIT detection) ----
     this.hash.query(player.x, player.z, player.r + 4, this.qout);
     for (const b of this.qout) {
       if (!b.ent) continue;
@@ -39,17 +41,50 @@ export class Physics {
       const res = this.collide(player, p.r, 1, p, dt);
       if (res > 0) {
         const impact = res;
-        // damage player (scaled by the police vehicle mass)
-        const massFac = 0.55 + p.mass * 0.55;
-        if (impact > 6 && p.hitCd <= 0) {
-          player.applyDamage((impact - 6) * 1.25 * massFac);
-          p.hitCd = 0.35;
+        const rammer = p.role === 'RAM' && p.ramT > 0;
+        const massFac = 0.38 + p.mass * 0.38 * (rammer ? 1.6 : 1);
+
+        // ---- PIT maneuver detection: contact inside the rear-quarter zone ----
+        const pf = Math.sin(player.heading), pzc = Math.cos(player.heading);
+        const prx = pzc, prz = -pf;
+        const relX = p.x - player.x, relZ = p.z - player.z;
+        const longitud = relX * pf + relZ * pzc;  // + = cop ahead of player center
+        const lat = relX * prx + relZ * prz;      // + = cop to player's right
+        const aligned = Math.abs(wrapAngle(p.heading - player.heading)) < 0.85;
+        const inPitZone = longitud < -0.8 && longitud > -4.4 && Math.abs(lat) > 1.1 && Math.abs(lat) < 4.6;
+        const deliberate = p.role === 'PIT' && p.pitPhase === 'EXECUTE';
+        if ((deliberate || (inPitZone && aligned)) && impact > 2.2 && lat !== 0) {
+          // THE move: nudge the rear quarter, nose snaps toward contact, rear steps out
+          const side = Math.sign(lat);
+          player.applyPitSpin(side, impact);
+          player.applyDamage(2.5);
+          // executing unit takes the recoil and staggers through
+          p.state = 'STAGGER'; p.stateT = 0.45 + p.skill * 0.3;
+          p.role = 'CHASE'; p.pitPhase = 'DONE'; p.pitT = -PIT.cooldown;
+          p.laneOffset = 0;
+          ev.push({ t: 'pit', x: (player.x + p.x) / 2, z: (player.z + p.z) / 2, side, impact });
+          fx.spawnFlash((player.x + p.x) / 2, 0.9, (player.z + p.z) / 2, 4 + impact * 0.15);
+        } else {
+          // damage player (scaled by the police vehicle mass; ramming units hit harder)
+          if (impact > 6 && p.hitCd <= 0) {
+            player.applyDamage((impact - 6) * 0.85 * massFac);
+            p.hitCd = rammer ? 0.9 : 0.6;
+            if (rammer) {
+              // the charge carries extra shove along the contact normal
+              const ddx = p.x - player.x, ddz = p.z - player.z;
+              const dd = Math.hypot(ddx, ddz) || 1;
+              player.vx -= (ddx / dd) * impact * 0.22 * RAM.knockMul;
+              player.vz -= (ddz / dd) * impact * 0.22 * RAM.knockMul;
+            }
+          }
         }
         // damage police (player ramming is rewarded)
         const pDmg = (impact - 8) * 2.1 * (1 + Math.min(player.speed, 40) / 45);
         if (impact > 8) {
           p.health -= pDmg;
         }
+        // a landed charge resets the ram cycle
+        if (p.role === 'RAM' && impact > 6) p.ramT = -RAM.restTime;
         ev.push({ t: 'crash', x: (player.x + p.x) / 2, z: (player.z + p.z) / 2, impact, player: true });
         // heading disturbance (spin-out feel on big hits)
         if (impact > 10) {
@@ -249,5 +284,5 @@ export class Physics {
 }
 
 function playerDamageFromWall(p: PlayerCar, impact: number): void {
-  p.applyDamage(Math.max(0, (impact - 9) * 1.15));
+  p.applyDamage(Math.max(0, (impact - 11) * 0.8));
 }

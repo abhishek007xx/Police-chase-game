@@ -414,6 +414,28 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; background: v
 @keyframes toast-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 @keyframes toast-out { to { opacity: 0; transform: translateY(-8px); } }
 
+/* ================= DISPATCH RADIO ================= */
+#dispatch {
+  position: absolute; top: 86px; left: 50%; transform: translateX(-50%); z-index: 15;
+  display: flex; align-items: center; gap: 10px; pointer-events: none;
+  font-family: var(--font-mono); font-size: 13px; letter-spacing: 0.2em;
+  color: rgba(234,252,255,0.92);
+  background: rgba(6,10,18,0.55);
+  border: 1px solid rgba(0,240,255,0.22);
+  padding: 7px 14px 7px 12px;
+  max-width: 78vw;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+.disp-lbl {
+  color: var(--red); text-shadow: 0 0 10px rgba(255,43,74,0.8);
+  font-weight: 700; flex: none;
+}
+#dispatch-text {
+  white-space: nowrap; overflow: hidden;
+  text-shadow: 0 0 10px rgba(234,252,255,0.35);
+}
+
 /* ================= PAUSE ================= */
 
 #pause {

@@ -29,7 +29,7 @@ export class UI {
       'hud-heat-stars', 'hud-heat-name', 'hud-speed', 'hud-gear',
       'hud-drift', 'hud-drift-val', 'hud-drift-fill',
       'bar-health', 'bar-nitro', 'minimap', 'fps', 'busted', 'busted-arc',
-      'warnings', 'toasts', 'hud-hint',
+      'warnings', 'toasts', 'hud-hint', 'dispatch', 'dispatch-text',
       'pause', 'pause-time',
       'gameover', 'go-reason', 'go-sub', 'go-newbest', 'go-time', 'go-grid', 'go-retry', 'go-menu',
       'fatal', 'fatal-msg',
@@ -294,6 +294,24 @@ export class UI {
     while (this.el['toasts'].children.length > 4) {
       (this.el['toasts'].firstChild as HTMLElement).remove();
     }
+  }
+
+  // dispatch radio: shows a chatter line for a few seconds
+  private dispatchTimer: number | undefined;
+  dispatch(text: string): void {
+    const box = this.el['dispatch'] as HTMLElement;
+    const el = this.el['dispatch-text'] as HTMLElement;
+    el.textContent = text.toUpperCase();
+    box.style.opacity = '1';
+    if (this.dispatchTimer) window.clearTimeout(this.dispatchTimer);
+    this.dispatchTimer = window.setTimeout(() => {
+      box.style.opacity = '0';
+    }, 4200);
+  }
+
+  hideDispatch(): void {
+    (this.el['dispatch'] as HTMLElement).style.opacity = '0';
+    if (this.dispatchTimer) window.clearTimeout(this.dispatchTimer);
   }
 
   // ================= screen fx =================

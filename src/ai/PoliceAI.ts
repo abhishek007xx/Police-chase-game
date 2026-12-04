@@ -1,12 +1,30 @@
-// Police vehicle brains: role-based pursuit behaviors with predictive
-// interception, graph navigation, local avoidance, and staggered updates.
+// Police vehicle brains — the pursuit skill layer.
+//
+// Every unit runs the same arcade vehicle model as the player but its brain
+// is a role machine built around one core mission: STOP THE SUSPECT.
+//   CHASE     trail in a pursuit lane (left / center / right) with speed-matching
+//   INTERCEPT solved lead-pursuit cut-off + brake-check when ahead of the suspect
+//   PIT       pull alongside, align with the rear axle, nudge the quarter panel
+//   RAM       dedicated contact unit — charges the suspect to damage and shove
+//   BOX       coordinated surround: seal every exit quadrant, enable busted
+//   BLOCK     parked roadblock / ambush unit
+//   PATROL    menu ambience
+//
+// Driving skill: corner-speed control (brake into bends, power out), lateral
+// drift through fast corners, mutual avoidance so units fan into lanes
+// instead of stacking, whisker probes against walls, fast spin recovery.
 
-import { POLICE_TYPES } from '../core/Config';
-import { clamp, wrapAngle, dist, headingOf } from '../utils/math';
+import { POLICE_TYPES, PIT, RAM, BOX } from '../core/Config';
+import { clamp, clamp01, wrapAngle, dist, headingOf, rand } from '../utils/math';
 import type { PoliceEnt } from '../types';
 import type { PlayerCar } from '../entities/PlayerCar';
 import type { City } from '../world/City';
 import type { RoadGraph } from '../world/RoadGraph';
+
+export interface Neighbor {
+  x: number; z: number; r: number;
+  heading: number;
+}
 
 export interface PoliceCtx {
   player: PlayerCar;
@@ -16,21 +34,26 @@ export interface PoliceCtx {
   time: number;
   lead: number;        // global prediction lead (seconds)
   aggro: number;       // 0..1 adaptive aggression
+  heat: number;        // 1..6
+  // mutual avoidance: query nearby police units (filled by the Director)
+  neighbors: (x: number, z: number, radius: number, out: Neighbor[]) => number;
 }
 
-const RAM_DIST = 34;       // below this: direct ram steering
-const DIRECT_DIST = 52;    // below this: steer straight at target
+const RAM_DIST = 36;       // below this a CHASE unit may be handed attack duty
+const DIRECT_DIST = 54;    // below this: steer straight at the target
+const PIT_ENGAGE_DIST = 150;
+
+// scratch buffers (module-level to avoid per-frame allocation)
+const probeOut: { nx: number; nz: number; pen: number }[] = [];
+const nbOut: Neighbor[] = [];
 
 // ------------------------------------------------------------------
 // per-frame integration (cheap, always runs)
 // ------------------------------------------------------------------
 export function integratePolice(p: PoliceEnt, dt: number, city: City): void {
-  const T = POLICE_TYPES[p.type];
-
   if (p.state === 'GONE') return;
 
   if (p.state === 'WRECK') {
-    // dead weight: heavy drag, slight yaw drift
     p.vx *= Math.exp(-2.4 * dt);
     p.vz *= Math.exp(-2.4 * dt);
     p.heading += p.wreckSpin * dt;
@@ -38,9 +61,7 @@ export function integratePolice(p: PoliceEnt, dt: number, city: City): void {
     p.x += p.vx * dt;
     p.z += p.vz * dt;
     p.stateT -= dt;
-    if (p.stateT <= 0) {
-      p.state = 'GONE';
-    }
+    if (p.stateT <= 0) p.state = 'GONE';
     return;
   }
 
@@ -51,31 +72,42 @@ export function integratePolice(p: PoliceEnt, dt: number, city: City): void {
 
   if (p.state === 'STAGGER') {
     p.stateT -= dt;
-    vF *= Math.exp(-1.8 * dt);
-    vL *= Math.exp(-1.2 * dt);
-    if (p.stateT <= 0) p.state = 'DRIVE';
+    // skilled recovery: steer toward the travel vector, gentle throttle
+    const velYaw = (Math.hypot(p.vx, p.vz) > 3) ? headingOf(p.vx, p.vz) : p.heading;
+    const rec = wrapAngle(velYaw - p.heading);
+    p.heading = wrapAngle(p.heading + clamp(rec, -1, 1) * (0.9 + p.skill) * dt);
+    vF *= Math.exp(-1.6 * dt);
+    vL *= Math.exp(-1.1 * dt);
+    if (p.stateT <= 0 || (Math.abs(rec) < 0.35 && Math.abs(vF) > 2)) {
+      p.state = 'DRIVE';
+    }
   } else if (p.state === 'SPAWN') {
     p.stateT -= dt;
-    // accelerate hard in the spawn direction
     vF += p.accel * 1.4 * dt;
     if (p.stateT <= 0) p.state = 'DRIVE';
   } else {
     // DRIVE: pursue desired speed / heading
-    const grip = 5.2;
+    const dAng = wrapAngle(p.targetHeading - p.heading);
+    // cornering grip model: committed high-speed turns swing the tail out
+    // (drift), straight-line driving snaps back to grip
+    const cornering = Math.abs(dAng) > 0.45 && vF > 16;
+    const grip = cornering ? 2.6 - p.skill * 0.7 : 5.2;
     vL *= Math.exp(-grip * dt);
     if (p.blocked) {
-      // parked (roadblock): hold position
       vF *= Math.exp(-6 * dt);
     } else {
       const diff = p.desiredSpeed - vF;
       if (diff > 0) vF += Math.min(p.accel * dt, diff);
-      else vF -= Math.min(T.accel * 2.2 * dt, -diff);
-      vF = clamp(vF, -6, p.top);
+      else vF -= Math.min(POLICE_TYPES[p.type].accel * 2.2 * dt, -diff);
+      vF = clamp(vF, -7, p.top);
     }
-    // steering
-    const dAng = wrapAngle(p.targetHeading - p.heading);
-    const rate = p.turn * clamp(1.6 / (1 + Math.abs(vF) * 0.05), 0.5, 1.6);
-    p.heading = wrapAngle(p.heading + clamp(dAng, -rate * dt, rate * dt));
+    // steering with speed-sensitive authority (same feel as the player's car)
+    const rate = p.turn * clamp(1.9 / (1 + Math.abs(vF) * 0.055), 0.55, 1.9);
+    // PIT execution gets full-lock authority regardless of speed
+    const boost = p.role === 'PIT' && p.pitPhase === 'EXECUTE' ? 1.35 : 1;
+    p.heading = wrapAngle(p.heading + clamp(dAng, -rate * dt * boost, rate * dt * boost));
+    // the committed corner slide bleeds a little speed (scrub)
+    if (cornering) vF *= Math.exp(-0.22 * dt);
   }
 
   p.speed = vF;
@@ -85,6 +117,8 @@ export function integratePolice(p: PoliceEnt, dt: number, city: City): void {
   p.z += p.vz * dt;
   p.y = 0;
   p.hitCd -= dt;
+  p.pitT -= dt;
+  p.ramT -= dt;
 
   // smoke when badly damaged
   if (p.health < p.maxHealth * 0.35) {
@@ -100,17 +134,24 @@ export function integratePolice(p: PoliceEnt, dt: number, city: City): void {
 // staggered AI decision (runs every N frames depending on distance)
 // ------------------------------------------------------------------
 export function thinkPolice(p: PoliceEnt, ctx: PoliceCtx, fxCallback: (p: PoliceEnt) => void): void {
-  if (p.state === 'GONE' || p.state === 'WRECK') return;
-  const { player, city, graph } = ctx;
-  const pl = player;
+  if (p.state === 'GONE' || p.state === 'WRECK' || p.state === 'STAGGER') return;
+  const { player: pl, city, graph } = ctx;
 
-  // player predicted position
-  const pvx = pl.vx, pvz = pl.vz;
-  const pspeed = pl.speed;
+  if (p.role === 'PATROL') {
+    p.pathT -= ctx.dt;
+    if (p.pathT <= 0 || p.wpReached) {
+      const node = graph.randomNode();
+      p.targetX = graph.nodeX(node);
+      p.targetZ = graph.nodeZ(node);
+      p.pathT = 4;
+      p.wpReached = false;
+    }
+    steerToward(p, p.targetX, p.targetZ);
+    followNav(p, ctx, false);
+    return;
+  }
 
-  // reactive roles
   if (p.role === 'BLOCK') {
-    // parked roadblock or ambush
     if (p.hidden) {
       if (dist(p.x, p.z, pl.x, pl.z) < 85) {
         p.hidden = false;
@@ -121,10 +162,8 @@ export function thinkPolice(p: PoliceEnt, ctx: PoliceCtx, fxCallback: (p: Police
         return;
       }
     }
-    // activated roadblock: if player still far, hold; else chase
     const d = dist(p.x, p.z, pl.x, pl.z);
     if (d > 130) {
-      // hold position angled across the road
       p.targetHeading = p.blockHeading;
       p.desiredSpeed = 0;
       p.blocked = true;
@@ -132,71 +171,151 @@ export function thinkPolice(p: PoliceEnt, ctx: PoliceCtx, fxCallback: (p: Police
     }
     p.blocked = false;
     p.role = 'CHASE';
-  }
-
-  if (p.role === 'PATROL') {
-    // menu ambience: wander the city
-    p.pathT -= ctx.dt;
-    if (p.pathT <= 0 || p.wpReached) {
-      const node = graph.randomNode();
-      p.targetX = graph.nodeX(node);
-      p.targetZ = graph.nodeZ(node);
-      p.pathT = 4;
-      p.wpReached = false;
-    }
-    steerToward(p, p.targetX, p.targetZ, ctx, 0.55);
-    followNav(p, ctx, false);
+    p.laneOffset = laneFor(p.id);
     return;
   }
 
   const dPlayer = dist(p.x, p.z, pl.x, pl.z);
+  const pf = Math.sin(pl.heading), pz = Math.cos(pl.heading);
+  const prx = pz, prz = -pf; // player right axis
 
-  // choose attack point
-  let tx: number, tz: number;
-  if (p.role === 'PINCER') {
-    // ring around the player
-    const ring = 17;
-    tx = pl.x + Math.sin(p.slotAngle) * ring + pvx * ctx.lead * 0.4;
-    tz = pl.z + Math.cos(p.slotAngle) * ring + pvz * ctx.lead * 0.4;
-    if (dPlayer < ring + 6) {
-      // close the noose: aim slightly behind the player (ram)
-      tx = pl.x - pvx * 0.12 + Math.sin(p.slotAngle) * 4;
-      tz = pl.z - pvz * 0.12 + Math.cos(p.slotAngle) * 4;
+  // -----------------------------------------------------------------
+  // PIT maneuver — the signature "stop the suspect" move
+  // -----------------------------------------------------------------
+  if (p.role === 'PIT') { thinkPIT(p, ctx, dPlayer); return; }
+
+  // -----------------------------------------------------------------
+  // BOX — coordinated surround, all units nose-in on the suspect
+  // -----------------------------------------------------------------
+  if (p.role === 'BOX') {
+    if (pl.speed > BOX.escapeSpeed || dPlayer > 90) {
+      p.role = 'CHASE';
+      p.laneOffset = laneFor(p.id);
+      return;
     }
-  } else if (dPlayer < RAM_DIST) {
-    // ram: aim at the player's rear quarter (PIT-style)
-    const side = (p.id % 2 === 0 ? 1 : -1);
-    const fx2 = Math.sin(pl.heading), fz2 = Math.cos(pl.heading);
-    const lx2 = fz2, lz2 = -fx2;
-    const aggroJitter = (p.id % 5 - 2) * 0.8;
-    tx = pl.x - fx2 * 1.6 + lx2 * side * (1.1 + aggroJitter * 0.3) - pvx * 0.1;
-    tz = pl.z - fz2 * 1.6 + lz2 * side * (1.1 + aggroJitter * 0.3) - pvz * 0.1;
-  } else if (p.role === 'INTERCEPT') {
-    const lead = ctx.lead + (p.type === 'INTERCEPTOR' || p.type === 'SUPER' ? 0.25 : 0);
-    tx = pl.x + pvx * lead;
-    tz = pl.z + pvz * lead;
-  } else {
-    // CHASE: light prediction
-    tx = pl.x + pvx * ctx.lead * 0.55;
-    tz = pl.z + pvz * ctx.lead * 0.55;
+    // hold a tightening ring around the suspect; radius driven by approach
+    const shrink = clamp(dPlayer - 4, BOX.ringMin, BOX.ringStart);
+    const use = Math.min(BOX.ringStart, shrink);
+    const ax = Math.sin(p.slotAngle), az = Math.cos(p.slotAngle);
+    const tx = pl.x + ax * use + pl.vx * 0.25;
+    const tz = pl.z + az * use + pl.vz * 0.25;
+    steerToward(p, tx, tz);
+    // face the suspect (nose-in) so the body physically blocks
+    const faceIn = headingOf(pl.x - p.x, pl.z - p.z);
+    if (dPlayer < use + 6) {
+      p.targetHeading = wrapAngle(p.targetHeading * 0.4 + faceIn * 0.6);
+    }
+    p.desiredSpeed = clamp(pl.speed + 2.5, 2.5, 16) * (1 + p.skill * 0.1);
+    p.pathT = 0.1;
+    return;
   }
 
-  // parking-brake assist: when player is slow and we are close, box them in
-  const bustAssist = pspeed < 9 && dPlayer < 26;
-
-  if (dPlayer < DIRECT_DIST) {
-    // direct steering at target
-    steerToward(p, tx, tz, ctx, 1);
-    p.desiredSpeed = bustAssist ? 2 : p.top * speedFactor(p, dPlayer, ctx);
-    p.pathT = 0.5; // refresh nav soon in case we need it again
-  } else {
-    followNav(p, ctx, true, tx, tz);
+  // -----------------------------------------------------------------
+  // RAM — charge the suspect
+  // -----------------------------------------------------------------
+  if (p.role === 'RAM') {
+    if (dPlayer > 260 || pl.speed > p.top + 12) {
+      p.role = 'CHASE';
+      p.laneOffset = laneFor(p.id);
+      return;
+    }
+    // charge/rest cycle
+    if (p.ramT <= -RAM.restTime) p.ramT = RAM.burstTime;
+    const charging = p.ramT > 0;
+    // aim at the suspect's rear/side with light prediction
+    const lead = clamp(dPlayer / Math.max(12, p.top), 0.05, 1.1);
+    const side = (p.id % 2 === 0) ? 1 : -1;
+    const tx = pl.x + pl.vx * lead * 0.35 - pf * 1.2 + prx * side * 0.9;
+    const tz = pl.z + pl.vz * lead * 0.35 - pz * 1.2 + prz * side * 0.9;
+    steerToward(p, tx, tz);
+    p.desiredSpeed = charging ? p.top : pl.speed + 6;
+    p.pathT = 0.1;
+    return;
   }
+
+  // -----------------------------------------------------------------
+  // INTERCEPT — solved lead pursuit + brake-check
+  // -----------------------------------------------------------------
+  if (p.role === 'INTERCEPT' && dPlayer < DIRECT_DIST * 3.2) {
+    // solved interception: iterate to the meeting point
+    let tx = pl.x, tz = pl.z;
+    for (let i = 0; i < 2; i++) {
+      const d = dist(p.x, p.z, tx, tz);
+      const closing = Math.max(6, p.top - pl.speed * 0.4);
+      const t = clamp(d / closing, 0.1, 3.2);
+      tx = pl.x + pl.vx * t;
+      tz = pl.z + pl.vz * t;
+    }
+    steerToward(p, tx, tz);
+    p.desiredSpeed = p.top * (1 + ctx.aggro * 0.06);
+
+    // brake-check: already ahead of the suspect and in their corridor
+    const myLong = (p.x - pl.x) * pf + (p.z - pl.z) * pz;
+    const myLat = (p.x - pl.x) * prx + (p.z - pl.z) * prz;
+    if (ctx.heat >= 2 && myLong > 0.5 && myLong < 18 && Math.abs(myLat) < 3.8 && pl.speed > 14) {
+      // hold the lane and slow down — force the suspect to swerve or hit us
+      p.desiredSpeed = Math.max(6, pl.speed * 0.45);
+      p.pathT = 0.1;
+    } else {
+      p.pathT = 0.35;
+    }
+    if (ctx.heat >= 2 && dPlayer < RAM_DIST && Math.abs(wrapAngle(p.heading - pl.heading)) < 0.8 && pl.speed > 8) {
+      // close enough and authorized: convert to a contact role
+      p.role = 'RAM';
+      p.ramT = RAM.burstTime;
+    }
+    return;
+  }
+
+  // -----------------------------------------------------------------
+  // CHASE — pursuit lane trailing with speed matching
+  // -----------------------------------------------------------------
+  {
+    // reshuffle lane periodically so the pack fans out and re-attacks
+    p.laneT -= ctx.dt;
+    if (p.laneT <= 0) { p.laneT = rand(4, 9); p.laneOffset = laneFor(p.id); }
+
+    // suspect nearly stopped: close all the way in (arrest approach) —
+    // no standoff gap, this is how they physically take a stopped car
+    if (pl.speed < 8) {
+      steerToward(p, pl.x + prx * p.laneOffset * 0.5, pl.z + prz * p.laneOffset * 0.5);
+      p.desiredSpeed = clamp(dPlayer * 0.6, 3, 14);
+      p.pathT = 0.2;
+    } else {
+    const gap = clamp(dPlayer * 0.55, 9, 30);
+    const lead = clamp(gap / Math.max(10, pl.speed + 8), 0.2, 1.4);
+    const tx = pl.x + pl.vx * lead + prx * p.laneOffset;
+    const tz = pl.z + pl.vz * lead + prz * p.laneOffset;
+    p.targetX = tx; p.targetZ = tz;
+
+    if (dPlayer < DIRECT_DIST) {
+      steerToward(p, tx, tz);
+      // speed match: hold a gap, surge when far, ease inside the bubble
+      let f = 1;
+      if (dPlayer > 200) f = 1.22;
+      else if (dPlayer > 120) f = 1.1;
+      else if (dPlayer < 18) f = 0.98;
+      const target = pl.speed * f + (dPlayer - gap) * 0.25;
+      p.desiredSpeed = clamp(target, 0, p.top) * (1 + ctx.aggro * 0.05);
+      p.pathT = 0.4;
+    } else {
+      followNav(p, ctx, true, tx, tz);
+    }
+
+    // pull alongside to overtake when the suspect is slow or we're hot
+    if (dPlayer < 55 && p.speed > pl.speed * 0.9 && pl.speed > 6 &&
+        (p.type === 'INTERCEPTOR' || p.type === 'SUPER' || p.skill > 0.55)) {
+      p.laneOffset = laneFor(p.id + Math.floor(ctx.time)); // fresh side
+    }
+    } // end else (moving suspect)
+  }
+
+  // ---- shared driving-skill layers (CHASE and INTERCEPT fall through) ----
 
   // stuck recovery
   if (p.state === 'DRIVE' && Math.abs(p.speed) < 1.6 && !p.blocked) {
     p.stuckT += p.thinkInterval;
-    if (p.stuckT > 1.4) {
+    if (p.stuckT > 1.2) {
       p.revT = 0.8;
       p.stuckT = 0;
       p.pathT = 0;
@@ -211,44 +330,163 @@ export function thinkPolice(p: PoliceEnt, ctx: PoliceCtx, fxCallback: (p: Police
     return;
   }
 
-  // local obstacle probe (avoid ramming walls at speed)
-  if (Math.abs(p.speed) > 14) {
-    const probeX = p.x + Math.sin(p.heading) * (p.r + 5);
-    const probeZ = p.z + Math.cos(p.heading) * (p.r + 5);
-    city.resolveCircle(probeX, probeZ, 1.6, probeOut);
-    if (probeOut.length > 0) {
-      const c = probeOut[0];
-      const away = wrapAngle(headingOf(c.nx, c.nz));
-      p.targetHeading = wrapAngle(p.targetHeading + clamp(wrapAngle(away - p.targetHeading), -1, 1) * 0.5);
-      p.desiredSpeed *= 0.85;
-    }
+  // corner-speed control: brake into bends proportional to sharpness
+  const dAng = Math.abs(wrapAngle(p.targetHeading - p.heading));
+  if (dAng > 0.5 && Math.abs(p.speed) > 14) {
+    const dTarget = dist(p.x, p.z, p.targetX, p.targetZ);
+    const near = clamp01(1 - dTarget / 40); // closer to the turn = brake harder
+    p.desiredSpeed *= 1 - 0.55 * clamp01((dAng - 0.5) / 1.1) * (0.45 + 0.55 * near);
   }
 
-  void fxCallback; // reserved: per-think effects hook
+  // mutual avoidance — fan into lanes instead of stacking
+  applyNeighborAvoidance(p, ctx);
+
+  // wall whiskers — don't spear into buildings
+  applyWallProbes(p, city);
+
+  void fxCallback;
 }
 
-const probeOut: { nx: number; nz: number; pen: number }[] = [];
+// ------------------------------------------------------------------
+// PIT maneuver state machine
+// ------------------------------------------------------------------
+function thinkPIT(p: PoliceEnt, ctx: PoliceCtx, dPlayer: number): void {
+  const pl = ctx.player;
+  const pf = Math.sin(pl.heading), pz = Math.cos(pl.heading);
+  const prx = pz, prz = -pf;
+  const side = p.pitSide;
 
-function speedFactor(p: PoliceEnt, dPlayer: number, ctx: PoliceCtx): number {
-  // rubber-band: catch up when far, ease off when very close for fairness
-  let f = 1;
-  if (dPlayer > 260) f = 1.22;
-  else if (dPlayer > 120) f = 1.08;
-  else if (dPlayer < 40) f = 0.94;
-  return f * (1 + ctx.aggro * 0.08);
+  if (dPlayer > PIT_ENGAGE_DIST || p.pitT < -3) {
+    // lost the window: fall back to pursuit and cool down
+    p.role = 'CHASE';
+    p.laneOffset = laneFor(p.id);
+    p.pitT = Math.min(p.pitT, -PIT.cooldown + rand(0, 2));
+    return;
+  }
+
+  // player frame coordinates of this unit
+  const myLong = (p.x - pl.x) * pf + (p.z - pl.z) * pz;
+  const myLat = (p.x - pl.x) * prx + (p.z - pl.z) * prz;
+  const latErr = Math.abs(myLat - PIT.sideOffset * side);
+
+  if (p.pitPhase === 'APPROACH') {
+    // trail behind and outside the target quarter, then close in
+    const tx = pl.x - pf * 5.0 + prx * side * (PIT.sideOffset + 2.2) + pl.vx * 0.25;
+    const tz = pl.z - pz * 5.0 + prz * side * (PIT.sideOffset + 2.2) + pl.vz * 0.25;
+    steerToward(p, tx, tz);
+    p.desiredSpeed = clamp(pl.speed + Math.max(3, pl.speed * 0.22), 8, p.top);
+    if (dPlayer < 22 && latErr < 3.4) p.pitPhase = 'ALIGN';
+  } else if (p.pitPhase === 'ALIGN') {
+    // mirror the suspect's line at the quarter panel, match speed
+    const tx = pl.x + prx * side * PIT.sideOffset - pf * 0.9;
+    const tz = pl.z + prz * side * PIT.sideOffset - pz * 0.9;
+    steerToward(p, tx, tz);
+    // pull heading toward parallel-with-suspect (classic pit staging)
+    if (dist(p.x, p.z, tx, tz) < 6) {
+      p.targetHeading = wrapAngle(pl.heading + wrapAngle(p.targetHeading - pl.heading) * 0.3);
+    }
+    p.desiredSpeed = clamp(pl.speed + 0.8, 6, p.top);
+    const aligned = latErr < PIT.alignWindow && Math.abs(myLong + 1.4) < 3.2;
+    const speedOk = Math.abs(p.speed - pl.speed) < 6;
+    const facingOk = Math.abs(wrapAngle(p.heading - pl.heading)) < 0.85;
+    if (aligned && speedOk && facingOk && pl.speed > 9) {
+      p.pitPhase = 'EXECUTE';
+      p.pitT = 0.75; // contact window
+    } else if (dPlayer > 30) {
+      p.pitPhase = 'APPROACH';
+    }
+  } else if (p.pitPhase === 'EXECUTE') {
+    // turn INTO the rear quarter at matched speed — physics does the rest
+    p.targetHeading = wrapAngle(pl.heading - side * 0.95);
+    p.desiredSpeed = clamp(pl.speed + PIT.executeSpeedBoost, 8, p.top);
+    if (p.pitT <= 0) {
+      // missed: cool down and chase
+      p.pitPhase = 'DONE';
+      p.role = 'CHASE';
+      p.laneOffset = laneFor(p.id);
+      p.pitT = -PIT.cooldown;
+    }
+  }
 }
 
-function steerToward(p: PoliceEnt, tx: number, tz: number, ctx: PoliceCtx, _urg: number): void {
+// ------------------------------------------------------------------
+// driving-skill helpers
+// ------------------------------------------------------------------
+function laneFor(id: number): number {
+  // deterministic lane per unit: left / center / right
+  const m = (id * 2654435761) % 1000 / 1000;
+  const lane = Math.floor(m * 3) - 1; // -1, 0, 1
+  return lane * 3.4;
+}
+
+function steerToward(p: PoliceEnt, tx: number, tz: number): void {
   p.targetHeading = headingOf(tx - p.x, tz - p.z);
+  p.targetX = tx; p.targetZ = tz;
 }
 
-// graph navigation: pick waypoint via nextHop, steer to it
+function applyNeighborAvoidance(p: PoliceEnt, ctx: PoliceCtx): void {
+  if (Math.abs(p.speed) < 4.5) return; // crowding at low speed is fine (arrest packs)
+  const n = ctx.neighbors(p.x, p.z, 16, nbOut);
+  if (n === 0) return;
+  const fx = Math.sin(p.heading), fz = Math.cos(p.heading);
+  let steerBias = 0;
+  let blockAhead = 0;
+  for (let i = 0; i < n; i++) {
+    const o = nbOut[i];
+    const dx = o.x - p.x, dz = o.z - p.z;
+    const d = Math.hypot(dx, dz) || 1;
+    const along = (dx * fx + dz * fz) / d;   // 1 = directly ahead
+    if (along < 0.2) continue;              // ignore units behind/abreast
+    // cross-track sign: which side is the neighbor on?
+    const cross = dx * fz - dz * fx;
+    const sideSign = cross > 0 ? -1 : 1;     // steer to the opposite side
+    const urgency = clamp01(along) * (1 - clamp01(d / 16)) * clamp01(1.6 - d / 10);
+    steerBias += sideSign * urgency;
+    if (along > 0.75 && d < (p.r + o.r + 2.5)) blockAhead++;
+  }
+  if (steerBias !== 0) {
+    p.targetHeading = wrapAngle(p.targetHeading + clamp(steerBias, -0.6, 0.6) * 0.55);
+  }
+  if (blockAhead > 0) {
+    p.desiredSpeed *= 1 - 0.18 * blockAhead;
+    // when seriously boxed by sisters, take a side street
+    if (blockAhead > 1) p.pathT = 0;
+  }
+}
+
+function applyWallProbes(p: PoliceEnt, city: City): void {
+  const spd = Math.abs(p.speed);
+  if (spd < 10) return;
+  const probeD = clamp(6 + spd * 0.42, 6, 26);
+  const h = p.heading;
+  let worst = 0, steerAway = 0;
+  for (const off of [-0.32, 0, 0.32]) {
+    const a = h + off;
+    const px = p.x + Math.sin(a) * probeD;
+    const pz = p.z + Math.cos(a) * probeD;
+    city.resolveCircle(px, pz, 1.8, probeOut);
+    if (probeOut.length > 0) {
+      const c = probeOut[0];
+      // push away from the wall normal
+      const away = headingOf(c.nx, c.nz);
+      const weight = off === 0 ? 1.6 : 1;
+      steerAway += wrapAngle(away - h) * weight;
+      worst = Math.max(worst, weight);
+    }
+  }
+  if (worst > 0) {
+    p.targetHeading = wrapAngle(p.targetHeading + clamp(steerAway, -1.1, 1.1) * 0.4);
+    if (worst > 1.2) p.desiredSpeed *= 0.72; // wall dead ahead: brake hard
+  }
+}
+
+// graph navigation with corner awareness: slow into waypoint turns
 function followNav(p: PoliceEnt, ctx: PoliceCtx, chase: boolean, tx?: number, tz?: number): void {
   const { graph, player } = ctx;
   p.pathT -= p.thinkInterval;
   const haveTarget = tx !== undefined && tz !== undefined;
   if (p.pathT <= 0) {
-    p.pathT = 0.45 + Math.random() * 0.3;
+    p.pathT = 0.4 + Math.random() * 0.25;
     const node = graph.nearestNode(p.x, p.z);
     const gx = haveTarget ? tx! : player.x;
     const gz = haveTarget ? tz! : player.z;
@@ -258,15 +496,23 @@ function followNav(p: PoliceEnt, ctx: PoliceCtx, chase: boolean, tx?: number, tz
       p.wpZ = next.z;
       p.wpReached = false;
     } else {
-      // target node reached: go direct
       p.wpX = gx; p.wpZ = gz;
       p.wpReached = true;
     }
   }
-  // waypoint reached?
-  if (!p.wpReached && dist(p.x, p.z, p.wpX, p.wpZ) < 14) {
+  if (!p.wpReached && dist(p.x, p.z, p.wpX, p.wpZ) < 15) {
     p.pathT = 0;
   }
-  steerToward(p, p.wpX, p.wpZ, ctx, 1);
-  p.desiredSpeed = p.top * (chase ? 1 : 0.6) * (Math.abs(wrapAngle(p.targetHeading - p.heading)) > 0.7 ? 0.6 : 1);
+  steerToward(p, p.wpX, p.wpZ);
+  // how hard is the upcoming waypoint turn?
+  const toWp = headingOf(p.wpX - p.x, p.wpZ - p.z);
+  const dWp = dist(p.x, p.z, p.wpX, p.wpZ);
+  let corner = 0;
+  if (dWp < 42) {
+    const beyond = headingOf((haveTarget ? tx! : player.x) - p.wpX, (haveTarget ? tz! : player.z) - p.wpZ);
+    corner = Math.abs(wrapAngle(beyond - toWp));
+  }
+  const total = Math.max(corner, Math.abs(wrapAngle(p.targetHeading - p.heading)));
+  p.desiredSpeed = p.top * (chase ? 1 : 0.6)
+    * (total > 0.55 && dWp < 60 ? clamp01(1 - (total - 0.55) * 0.55) * 0.75 + 0.25 : 1);
 }

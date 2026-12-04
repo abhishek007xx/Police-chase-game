@@ -216,6 +216,7 @@ export class Game {
     this.director.reset();
     this.effects.clear();
     this.ui.hideAll();
+    this.ui.hideDispatch();
     this.ui.showHUD();
     this.ui.showMinimap(this.settings.minimap);
     this.ui.hideHint();
@@ -238,6 +239,7 @@ export class Game {
     this.player.reset(0, 0, 0);
     this.director.spawnPatrols(this.city, 12, this.player);
     this.ui.hideAll();
+    this.ui.hideDispatch();
     this.ui.showMenu();
     this.ui.setMenuBest(this.records);
     this.ui.hidePanels();
@@ -552,6 +554,18 @@ export class Game {
             if (e.player && e.impact > 14) this.ui.redFlash(0.18);
           }
           break;
+        case 'pit': {
+          // they got us — the spin is on, the save is on the driver
+          this.trauma = Math.min(1, this.trauma + 0.55);
+          this.triggerSlowmo(0.55, 3.2);
+          this.audio.crash(Math.max(10, e.impact));
+          this.audio.warnKlaxon();
+          this.ui.redFlash(0.3);
+          this.ui.warning('PIT MANEUVER', 'STEER INTO THE SLIDE. DO NOT LIFT.', false, true);
+          this.ui.toast('PIT DETECTED — COUNTER-STEER', 'bad');
+          this.effects.spawnSpark(e.x, 0.7, e.z, 30, 4, 8);
+          break;
+        }
         case 'wreck':
           if (e.byPlayer) {
             this.kills++;
@@ -625,6 +639,24 @@ export class Game {
         case 'heli':
           this.ui.warning('AIR SUPPORT INBOUND', 'SPOTLIGHT ENGAGED', false);
           this.audio.warnKlaxon();
+          break;
+        case 'pitwarn':
+          this.ui.warning('PIT TEAM MOVING ON YOUR REAR QUARTER', 'SIDE-IMPACT INBOUND', false, true);
+          this.audio.warnKlaxon();
+          break;
+        case 'spike':
+          this.trauma = Math.min(1, this.trauma + 0.45);
+          this.ui.redFlash(0.35);
+          this.ui.warning('TIRES SHREDDED', 'GRIP AND SPEED DEGRADED — SURVIVE IT', false, true);
+          this.audio.droneBoom();
+          this.effects.spawnSpark(e.x, 0.3, e.z, 36, 3, 9);
+          break;
+        case 'box':
+          this.ui.warning('YOU ARE BEING BOXED IN', 'DO NOT STOP. DO NOT SLOW DOWN.', false, true);
+          this.audio.warnKlaxon();
+          break;
+        case 'dispatch':
+          this.ui.dispatch(e.text);
           break;
         case 'dronehit':
           this.audio.droneBoom();
@@ -811,6 +843,8 @@ export class Game {
     p.heading = this.city.graph.roadHeadingAt(p.x, p.z) === 0 ? 0 : Math.PI / 2;
     p.vx = 0; p.vz = 0;
     p.vy = 0; p.airborne = false;
+    p.spinT = 0;
+    p.tireShredT = 0; // fresh tires on reset — that's what the penalty buys
     p.applyDamage(0);
     this.penalties += RESET_PENALTY;
     this.ui.toast(`-${RESET_PENALTY.toFixed(1)}s TIME PENALTY`, 'bad');
@@ -896,6 +930,15 @@ export class Game {
 
   getVitals(): string {
     const p = this.player;
+    let pit = 0, ram = 0, box = 0, chase = 0, inter = 0;
+    for (const pol of this.director.police) {
+      if (!pol.active || pol.state === 'GONE' || pol.state === 'WRECK') continue;
+      if (pol.role === 'PIT') pit++;
+      else if (pol.role === 'RAM') ram++;
+      else if (pol.role === 'BOX') box++;
+      else if (pol.role === 'INTERCEPT') inter++;
+      else chase++;
+    }
     return JSON.stringify({
       mode: this.mode,
       time: +this.time.toFixed(2),
@@ -903,6 +946,9 @@ export class Game {
       health: +p.health.toFixed(1),
       police: this.director.stats.activeCount,
       heat: this.director.heat,
+      roles: { chase, inter, pit, ram, box },
+      spin: +(p.spinT).toFixed(2),
+      shredded: +(p.tireShredT).toFixed(1),
       fps: Math.round(1000 / Math.max(1, this.avgMs)),
     });
   }

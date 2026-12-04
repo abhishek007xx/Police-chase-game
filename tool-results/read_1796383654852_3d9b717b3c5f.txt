@@ -1,0 +1,910 @@
+     1→// NO ESCAPE: HEAT INFINITY - game orchestrator.
+     2→// Modes, camera, adrenaline system (slow-mo, trauma shake, flashes),
+     3→// busted/wrecked logic, escalation warnings, records, instant restart.
+     4→
+     5→import * as THREE from 'three';
+     6→import { Renderer } from './gfx/Renderer';
+     7→import { City } from './world/City';
+     8→import { Effects } from './gfx/Effects';
+     9→import { VehicleMeshes } from './gfx/VehicleMeshes';
+    10→import { Minimap } from './gfx/Minimap';
+    11→import { PlayerCar } from './entities/PlayerCar';
+    12→import { Director } from './ai/Director';
+    13→import { Physics } from './physics/Physics';
+    14→import { AudioEngine } from './audio/AudioEngine';
+    15→import { UI } from './ui/UI';
+    16→import { Input } from './core/Input';
+    17→import { loadSettings, saveSettings, loadRecords, saveRecords } from './core/Storage';
+    18→import {
+    19→  CAM_MODES, CAM_DEFS, HEAT_TIERS, PLAYER, PITCH,
+    20→  BUST_TIME, BUST_RADIUS, BUST_CARS, BUST_SPEED, RESET_PENALTY, type Settings,
+    21→} from './core/Config';
+    22→import { clamp, clamp01, damp, rand, fmtTime, dist, wrapAngle } from './utils/math';
+    23→import type { Records } from './types';
+    24→
+    25→type Mode = 'boot' | 'menu' | 'playing' | 'paused' | 'gameover';
+    26→
+    27→export class Game {
+    28→  renderer: Renderer;
+    29→  city: City;
+    30→  effects: Effects;
+    31→  meshes: VehicleMeshes;
+    32→  minimap: Minimap;
+    33→  player = new PlayerCar();
+    34→  director: Director;
+    35→  physics = new Physics();
+    36→  audio = new AudioEngine();
+    37→  ui = new UI();
+    38→  input = new Input();
+    39→
+    40→  settings: Settings;
+    41→  records: Records;
+    42→
+    43→  mode: Mode = 'boot';
+    44→  time = 0;
+    45→  penalties = 0;
+    46→  kills = 0;
+    47→  nearMiss = 0;
+    48→  bustT = 0;
+    49→  private menuAngle = 0;
+    50→  private goAngle = 0;
+    51→
+    52→  // camera
+    53→  camModeIdx = 0;
+    54→  private camPos = new THREE.Vector3(0, 6, -14);
+    55→  private camLook = new THREE.Vector3();
+    56→  private trauma = 0;
+    57→  private fov = 64;
+    58→
+    59→  // slow motion
+    60→  private timeScale = 1;
+    61→  private slowmoT = 0;
+    62→  private slowmoCd = 0;
+    63→
+    64→  // warning state
+    65→  private warned100 = false;
+    66→  private surroundedCd = 0;
+    67→  private critCd = 0;
+    68→  private noWayOutCd = 0;
+    69→  private lastHeatTier = 0;
+    70→  private prevAirborne = false;
+    71→  private prevNitro = false;
+    72→  private driftToastStage = 0;
+    73→  private wreckSmokeT = 0;
+    74→
+    75→  // fps
+    76→  private frameAcc = 0;
+    77→  private frameN = 0;
+    78→  private fpsTimer = 0;
+    79→  private avgMs = 16;
+    80→  private hudT = 0;
+    81→  private mapT = 0;
+    82→
+    83→  constructor(canvas: HTMLCanvasElement) {
+    84→    this.settings = loadSettings();
+    85→    this.records = loadRecords();
+    86→
+    87→    this.renderer = new Renderer(canvas);
+    88→    this.renderer.setQuality(this.settings.quality);
+    89→    this.renderer.setAdaptive(this.settings.adaptive);
+    90→
+    91→    this.city = new City();
+    92→    this.city.build(this.renderer.scene, this.renderer.renderer);
+    93→    this.effects = new Effects(this.renderer.scene);
+    94→    this.meshes = new VehicleMeshes(this.renderer.scene);
+    95→    this.director = new Director(this.meshes, this.effects);
+    96→    this.minimap = new Minimap(document.getElementById('minimap') as HTMLCanvasElement);
+    97→
+    98→    this.wireUI();
+    99→    this.input.attach();
+   100→    this.input.onAnyInput = () => this.audio.init();
+   101→
+   102→    // place the hero car at the central intersection
+   103→    this.player.reset(0, 0, 0);
+   104→
+   105→    this.audio.volumes = {
+   106→      music: this.settings.musicVol / 100,
+   107→      sfx: this.settings.sfxVol / 100,
+   108→      engine: this.settings.engineVol / 100,
+   109→    };
+   110→    this.ui.reflectSettings(this.settings);
+   111→    this.ui.showMinimap(this.settings.minimap);
+   112→    this.ui.setMenuBest(this.records);
+   113→    this.director.spawnPatrols(this.city, 12, this.player);
+   114→
+   115→    this.mode = 'menu';
+   116→    this.ui.showMenu();
+   117→    this.resize();
+   118→  }
+   119→
+   120→  // ------------------------------------------------------------------
+   121→  private wireUI(): void {
+   122→    this.ui.uiMove = () => this.audio.uiMove();
+   123→    this.ui.uiSelect = () => this.audio.uiSelect();
+   124→
+   125→    this.ui.onAction = (a) => {
+   126→      this.audio.init();
+   127→      switch (a) {
+   128→        case 'start': this.audio.uiSelect(); this.startRun(); break;
+   129→        case 'records': this.ui.showPanel('records'); this.renderRecords(); break;
+   130→        case 'controls': this.ui.showPanel('controls'); break;
+   131→        case 'settings': this.ui.showPanel('settings'); break;
+   132→        case 'close-panel': this.audio.uiBack(); break;
+   133→        case 'resume': this.resume(); break;
+   134→        case 'restart': this.audio.uiSelect(); this.startRun(); break;
+   135→        case 'pause-settings': this.ui.showPauseSettings(); break;
+   136→        case 'quit': this.audio.uiBack(); this.toMenu(); break;
+   137→      }
+   138→    };
+   139→
+   140→    this.ui.onSettingChanged = (key, value) => {
+   141→      const s = this.settings as unknown as Record<string, unknown>;
+   142→      s[key] = value;
+   143→      saveSettings(this.settings);
+   144→      this.applySettings(key);
+   145→    };
+   146→  }
+   147→
+   148→  private applySettings(key: string): void {
+   149→    const s = this.settings;
+   150→    switch (key) {
+   151→      case 'quality': this.renderer.setQuality(s.quality); break;
+   152→      case 'adaptive': this.renderer.setAdaptive(s.adaptive); break;
+   153→      case 'musicVol': case 'sfxVol': case 'engineVol':
+   154→        this.audio.setVolumes(s.musicVol / 100, s.sfxVol / 100, s.engineVol / 100);
+   155→        break;
+   156→      case 'minimap': this.ui.showMinimap(s.minimap); break;
+   157→      case 'showFps': if (!s.showFps) this.ui.setFps(null); break;
+   158→    }
+   159→  }
+   160→
+   161→  private renderRecords(): void {
+   162→    const r = this.records;
+   163→    const rows: [string, string, boolean][] = [
+   164→      ['BEST SURVIVAL', r.bestTime > 0 ? fmtTime(r.bestTime) + 's' : '---', true],
+   165→      ['LAST RUN', r.lastTime > 0 ? fmtTime(r.lastTime) + 's' : '---', false],
+   166→      ['TOTAL PURSUITS', String(r.runs), false],
+   167→      ['MAX PURSUERS', r.bestMaxPursuers > 0 ? String(r.bestMaxPursuers) : '---', false],
+   168→      ['UNITS DISABLED', r.bestKills > 0 ? String(r.bestKills) : '---', false],
+   169→      ['NEAR MISSES', r.bestNearMiss > 0 ? String(r.bestNearMiss) : '---', false],
+   170→      ['BEST DISTANCE', r.bestDistance > 0 ? (r.bestDistance >= 1000 ? (r.bestDistance / 1000).toFixed(2) + ' km' : Math.round(r.bestDistance) + ' m') : '---', false],
+   171→    ];
+   172→    const body = document.getElementById('records-body')!;
+   173→    body.innerHTML = '';
+   174→    for (const [k, v, gold] of rows) {
+   175→      const row = document.createElement('div');
+   176→      row.className = 'rec-row';
+   177→      const kEl = document.createElement('span');
+   178→      kEl.className = 'rk';
+   179→      kEl.textContent = k;
+   180→      const vEl = document.createElement('span');
+   181→      vEl.className = 'rv' + (gold ? ' gold' : '');
+   182→      vEl.textContent = v;
+   183→      row.appendChild(kEl);
+   184→      row.appendChild(vEl);
+   185→      body.appendChild(row);
+   186→    }
+   187→  }
+   188→
+   189→  // ------------------------------------------------------------------
+   190→  resize(): void {
+   191→    this.renderer.resize(window.innerWidth, window.innerHeight);
+   192→  }
+   193→
+   194→  // ------------------------------------------------------------------
+   195→  startRun(): void {
+   196→    // full state reset (no page reload)
+   197→    this.mode = 'playing';
+   198→    this.time = 0;
+   199→    this.penalties = 0;
+   200→    this.kills = 0;
+   201→    this.nearMiss = 0;
+   202→    this.bustT = 0;
+   203→    this.trauma = 0;
+   204→    this.timeScale = 1;
+   205→    this.slowmoT = 0;
+   206→    this.slowmoCd = 0;
+   207→    this.warned100 = false;
+   208→    this.surroundedCd = 0;
+   209→    this.critCd = 0;
+   210→    this.noWayOutCd = 0;
+   211→    this.lastHeatTier = 0;
+   212→    this.driftToastStage = 0;
+   213→    this.physics.events.length = 0;
+   214→
+   215→    this.player.reset(0, 0, 0);
+   216→    this.director.reset();
+   217→    this.effects.clear();
+   218→    this.ui.hideAll();
+   219→    this.ui.showHUD();
+   220→    this.ui.showMinimap(this.settings.minimap);
+   221→    this.ui.hideHint();
+   222→    this.ui.lastHeatStars = -1;
+   223→    this.ui.warning('THEY ARE COMING.', 'SURVIVE.', false, true);
+   224→    this.audio.init();
+   225→    this.audio.musicTier(0);
+   226→    this.audio.duckMusic();
+   227→
+   228→    // snap the camera behind the car
+   229→    const f = CAM_DEFS.CHASE;
+   230→    this.camPos.set(this.player.x, f.height, this.player.z - f.dist);
+   231→    this.camLook.set(this.player.x, 1, this.player.z + f.look);
+   232→  }
+   233→
+   234→  toMenu(): void {
+   235→    this.mode = 'menu';
+   236→    this.director.reset();
+   237→    this.effects.clear();
+   238→    this.player.reset(0, 0, 0);
+   239→    this.director.spawnPatrols(this.city, 12, this.player);
+   240→    this.ui.hideAll();
+   241→    this.ui.showMenu();
+   242→    this.ui.setMenuBest(this.records);
+   243→    this.ui.hidePanels();
+   244→    this.audio.musicTier(0);
+   245→  }
+   246→
+   247→  resume(): void {
+   248→    if (this.mode !== 'paused') return;
+   249→    this.mode = 'playing';
+   250→    this.ui.hidePause();
+   251→    this.audio.init();
+   252→  }
+   253→
+   254→  pause(): void {
+   255→    if (this.mode !== 'playing') return;
+   256→    this.mode = 'paused';
+   257→    this.ui.showPause(this.time);
+   258→    this.audio.uiBack();
+   259→  }
+   260→
+   261→  // ------------------------------------------------------------------
+   262→  frame(dtMs: number): void {
+   263→    const dtRaw = Math.min(dtMs / 1000, 1 / 15);
+   264→    this.input.poll();
+   265→
+   266→    // slow motion scaling
+   267→    const targetScale = this.slowmoT > 0 ? 0.42 : 1;
+   268→    this.timeScale = damp(this.timeScale, targetScale, 8, dtRaw);
+   269→    if (this.slowmoT > 0) this.slowmoT -= dtRaw;
+   270→    this.slowmoCd = Math.max(0, this.slowmoCd - dtRaw);
+   271→    const dt = dtRaw * this.timeScale;
+   272→
+   273→    switch (this.mode) {
+   274→      case 'boot': this.renderer.render(); break;
+   275→      case 'menu': this.updateMenu(dtRaw); break;
+   276→      case 'playing': this.updatePlaying(dt, dtRaw); break;
+   277→      case 'paused': break;
+   278→      case 'gameover': this.updateGameOver(dtRaw); break;
+   279→    }
+   280→
+   281→    this.input.endFrame();
+   282→    this.ui.tickWarnCooldown(dtRaw);
+   283→
+   284→    // fps / adaptive resolution
+   285→    this.frameAcc += dtMs;
+   286→    this.frameN++;
+   287→    this.fpsTimer += dtRaw;
+   288→    if (this.fpsTimer >= 1) {
+   289→      this.avgMs = this.frameAcc / Math.max(1, this.frameN);
+   290→      const fps = Math.round(1000 / Math.max(1, this.avgMs));
+   291→      if (this.settings.showFps) this.ui.setFps(`${fps} FPS`);
+   292→      if (this.mode === 'playing') {
+   293→        const adj = this.renderer.autoScale(this.avgMs);
+   294→        if (adj === 'down') this.ui.toast('RESOLUTION SCALED FOR PERFORMANCE', 'bad');
+   295→      }
+   296→      this.frameAcc = 0; this.frameN = 0; this.fpsTimer = 0;
+   297→    }
+   298→  }
+   299→
+   300→  // ------------------------------------------------------------------
+   301→  private updateMenu(dt: number): void {
+   302→    this.menuAngle += dt * 0.16;
+   303→    const r = 17;
+   304→    this.camPos.set(
+   305→      this.player.x + Math.sin(this.menuAngle) * r,
+   306→      4.6 + Math.sin(this.menuAngle * 0.6) * 1.2,
+   307→      this.player.z + Math.cos(this.menuAngle) * r
+   308→    );
+   309→    this.camLook.set(this.player.x, 1.0, this.player.z);
+   310→    this.renderer.camera.position.copy(this.camPos);
+   311→    this.renderer.camera.lookAt(this.camLook);
+   312→    this.renderer.camera.fov = damp(this.renderer.camera.fov, 52, 4, dt);
+   313→    this.renderer.camera.updateProjectionMatrix();
+   314→    this.renderer.setPostFX(performance.now() / 1000, 0.12, 0);
+   315→
+   316→    // ambient patrols
+   317→    this.director.update(dt, this.player, 0, this.city, 0, false);
+   318→    this.syncVisuals(dt, 0, false);
+   319→    this.effects.update(dt, performance.now() / 1000);
+   320→    this.city.update(performance.now() / 1000, this.settings.reducedFlash,
+   321→      this.camPos.x, this.camPos.z);
+   322→    this.audio.update(dt, this.player, this.director.police, this.director.helis,
+   323→      this.camPos.x, this.camPos.y, this.camPos.z, false, false);
+   324→    this.renderer.render();
+   325→  }
+   326→
+   327→  // ------------------------------------------------------------------
+   328→  private updatePlaying(dt: number, dtRaw: number): void {
+   329→    const inp = this.input;
+   330→
+   331→    if (inp.pausePressed()) { this.pause(); return; }
+   332→    if (inp.cameraPressed()) {
+   333→      this.camModeIdx = (this.camModeIdx + 1) % CAM_MODES.length;
+   334→      this.audio.uiSelect();
+   335→      this.ui.toast('CAMERA: ' + CAM_MODES[this.camModeIdx]);
+   336→    }
+   337→    if (inp.resetPressed()) this.resetVehicle();
+   338→
+   339→    // player input
+   340→    const p = this.player;
+   341→    p.inThrottle = inp.throttle;
+   342→    p.inBrake = inp.brake;
+   343→    p.inSteer = clamp(inp.steer, -1, 1);
+   344→    p.inHandbrake = inp.handbrake;
+   345→    p.inNitro = inp.nitro;
+   346→
+   347→    this.time += dt;
+   348→
+   349→    p.update(dt, {
+   350→      groundHeightAt: (x, z) => this.city.groundHeightAt(x, z),
+   351→      isOnRoad: (x, z) => this.city.graph.isOnRoad(x, z),
+   352→    });
+   353→
+   354→    // director + physics
+   355→    this.director.update(dt, p, this.time, this.city, this.settings.density, true);
+   356→    this.physics.step(dt, p, this.director.police, this.city, this.effects, this.slowmoT > 0);
+   357→
+   358→    this.processEvents();
+   359→    this.processDirectorEvents();
+   360→
+   361→    // wreck any dead police
+   362→    for (const pol of this.director.police) {
+   363→      if (pol.active && pol.state !== 'WRECK' && pol.state !== 'GONE' && pol.health <= 0) {
+   364→        const byPlayer = dist(pol.x, pol.z, p.x, p.z) < 9;
+   365→        this.director.wreck(pol, byPlayer, this.effects);
+   366→      }
+   367→    }
+   368→
+   369→    // player wrecked?
+   370→    if (p.wrecked) {
+   371→      this.effects.explosion(p.x, 0.8, p.z, true);
+   372→      this.audio.wreckBoom();
+   373→      this.gameOver('WRECKED');
+   374→      return;
+   375→    }
+   376→
+   377→    // busted logic
+   378→    this.updateBusted(dt);
+   379→
+   380→    // jump / land feedback
+   381→    if (p.airborne && !this.prevAirborne && p.vy > 3) {
+   382→      this.trauma = Math.min(1, this.trauma + 0.18);
+   383→      this.ui.toast('AIRBORNE');
+   384→      this.audio.nitroWhoosh();
+   385→    }
+   386→    if (!p.airborne && this.prevAirborne && p.landedHard) {
+   387→      p.applyDamage(4);
+   388→      this.trauma = Math.min(1, this.trauma + 0.3);
+   389→      this.audio.landHard();
+   390→      this.effects.spawnSmoke(p.x, 0.4, p.z, 4);
+   391→    }
+   392→    this.prevAirborne = p.airborne;
+   393→
+   394→    // nitro start
+   395→    if (p.nitroActive && !this.prevNitro) {
+   396→      this.audio.nitroWhoosh();
+   397→      this.trauma = Math.min(1, this.trauma + 0.12);
+   398→    }
+   399→    this.prevNitro = p.nitroActive;
+   400→
+   401→    // ---- drift: skids, smoke (both rear wheels), rewards, milestones ----
+   402→    if (p.slip > 0.22 && p.speed > 8 && !p.airborne) {
+   403→      const fx = Math.sin(p.heading), fz = Math.cos(p.heading);
+   404→      const lx = fz, lz = -fx;
+   405→      const rlX = p.x - fx * 1.66 + lx * 1.04, rlZ = p.z - fz * 1.66 + lz * 1.04;
+   406→      const rrX = p.x - fx * 1.66 - lx * 1.04, rrZ = p.z - fz * 1.66 - lz * 1.04;
+   407→      this.effects.addSkid(rlX, rlZ, rrX, rrZ, p.slip, performance.now() / 1000);
+   408→      // white tire smoke off both rear wheels, scaled by slide angle
+   409→      const smokeAmt = p.drifting ? 2 : 1;
+   410→      const white = 0.35 + clamp01(Math.abs(p.driftAngle) / 0.6) * 0.5;
+   411→      if (Math.random() < 0.65) this.effects.spawnSmoke(rlX, 0.28, rlZ, smokeAmt, false, white);
+   412→      if (Math.random() < 0.65) this.effects.spawnSmoke(rrX, 0.28, rrZ, smokeAmt, false, white);
+   413→    } else {
+   414→      this.effects.endSkid();
+   415→    }
+   416→
+   417→    // drift nitro payouts (pool filled by PlayerCar while sliding)
+   418→    if (p.driftNitroPool >= 1) {
+   419→      const take = Math.floor(p.driftNitroPool);
+   420→      p.driftNitroPool -= take;
+   421→      p.nitro = Math.min(PLAYER.nitroMax, p.nitro + take);
+   422→    }
+   423→    if (p.driftT > 1.6 && this.driftToastStage === 0) {
+   424→      this.driftToastStage = 1;
+   425→      this.ui.toast('SIDEWAYS. +NITRO', 'gold');
+   426→    }
+   427→    if (p.driftMeters > 500 && this.driftToastStage === 1) {
+   428→      this.driftToastStage = 2;
+   429→      this.ui.toast('500M DRIFTED. STYLE POINTS', 'gold');
+   430→    }
+   431→    if (p.driftMeters > 2000 && this.driftToastStage === 2) {
+   432→      this.driftToastStage = 3;
+   433→      this.ui.toast('GHOST OF KOWLOON. 2KM SIDEWAYS', 'gold');
+   434→    }
+   435→
+   436→    // ---- nitro afterburner trail ----
+   437→    if (p.nitroActive && this.effects.streaksEnabled) {
+   438→      const fx = Math.sin(p.heading), fz = Math.cos(p.heading);
+   439→      const lx = fz, lz = -fx;
+   440→      for (const s of [-0.58, 0.58]) {
+   441→        this.effects.spawnStreak(
+   442→          p.x - fx * 2.7 + lx * s, 0.34, p.z - fz * 2.7 + lz * s,
+   443→          -p.vx * 0.42, 0, -p.vz * 0.42, 0.38
+   444→        );
+   445→      }
+   446→    }
+   447→
+   448→    // ---- wrecked pursuers smoke ----
+   449→    this.wreckSmokeT -= dtRaw;
+   450→    if (this.wreckSmokeT <= 0) {
+   451→      this.wreckSmokeT = 0.09;
+   452→      for (const pol of this.director.police) {
+   453→        if (!pol.active || pol.state !== 'WRECK') continue;
+   454→        if (Math.abs(pol.x - p.x) > 110 || Math.abs(pol.z - p.z) > 110) continue;
+   455→        if (Math.random() < 0.5) this.effects.spawnSmoke(pol.x, 1.0, pol.z, 1, false, 0.15);
+   456→      }
+   457→    }
+   458→
+   459→    // engine smoke when damaged
+   460→    if (p.health < 45) {
+   461→      const fx = Math.sin(p.heading), fz = Math.cos(p.heading);
+   462→      if (Math.random() < (p.health < 25 ? 0.5 : 0.22)) {
+   463→        this.effects.spawnSmoke(p.x + fx * 1.8, 0.9, p.z + fz * 1.8, 1, p.health < 25);
+   464→      }
+   465→    }
+   466→
+   467→    this.updateWarnings();
+   468→    this.updateSlowmoTriggers();
+   469→    this.updateCamera(dtRaw, p);
+   470→    this.updateAudioTier();
+   471→
+   472→    // visuals
+   473→    this.syncVisuals(dt, this.time, true);
+   474→    this.effects.update(dtRaw, performance.now() / 1000);
+   475→    this.city.update(performance.now() / 1000, this.settings.reducedFlash,
+   476→      this.renderer.camera.position.x, this.renderer.camera.position.z);
+   477→    this.audio.update(dtRaw, p, this.director.police, this.director.helis,
+   478→      this.renderer.camera.position.x, this.renderer.camera.position.y, this.renderer.camera.position.z,
+   479→      false, this.timeScale < 0.9);
+   480→    this.ui.slowmoTint(this.timeScale < 0.9);
+   481→
+   482→    // HUD (20 Hz) + minimap (30 Hz)
+   483→    this.hudT -= dtRaw;
+   484→    if (this.hudT <= 0) {
+   485→      this.hudT = 0.05;
+   486→      this.ui.updateHUD({
+   487→        time: Math.max(0, this.time - this.penalties),
+   488→        best: this.records.bestTime,
+   489→        dist: p.distance,
+   490→        count: this.director.stats.activeCount,
+   491→        kills: this.kills,
+   492→        nearMiss: this.nearMiss,
+   493→        heat: this.director.heat,
+   494→        heatName: this.director.heatName,
+   495→        speed: p.speed * 3.6,
+   496→        gear: p.gear,
+   497→        health: p.health,
+   498→        nitro: p.nitro,
+   499→      });
+   500→      // drift angle meter
+   501→      this.ui.driftMeter(
+   502→        Math.round(Math.abs(p.driftAngle) * 57.2958),
+   503→        p.drifting && p.speed > 10,
+   504→        clamp01(Math.abs(p.driftAngle) / 0.7)
+   505→      );
+   506→    }
+   507→    this.mapT -= dtRaw;
+   508→    if (this.mapT <= 0 && this.settings.minimap) {
+   509→      this.mapT = 0.033;
+   510→      this.minimap.draw(p.x, p.z, p.heading, this.director.police,
+   511→        this.director.helis.find(h => h.active) ?? null, this.director.drones, performance.now() / 1000);
+   512→    }
+   513→
+   514→    this.ui.damageVignette(clamp01((45 - p.health) / 45) * 0.8);
+   515→
+   516→    this.renderer.render();
+   517→  }
+   518→
+   519→  // ------------------------------------------------------------------
+   520→  private updateGameOver(dtRaw: number): void {
+   521→    this.goAngle += dtRaw * 0.3;
+   522→    const r = 15;
+   523→    this.camPos.set(
+   524→      this.player.x + Math.sin(this.goAngle) * r,
+   525→      6.5,
+   526→      this.player.z + Math.cos(this.goAngle) * r
+   527→    );
+   528→    this.camLook.set(this.player.x, 1, this.player.z);
+   529→    this.renderer.camera.position.copy(this.camPos);
+   530→    this.renderer.camera.lookAt(this.camLook);
+   531→
+   532→    // the swarm keeps circling the wreck
+   533→    this.director.update(dtRaw, this.player, this.time, this.city, this.settings.density, false);
+   534→    this.syncVisuals(dtRaw, this.time, false);
+   535→    this.effects.update(dtRaw, performance.now() / 1000);
+   536→    this.city.update(performance.now() / 1000, this.settings.reducedFlash,
+   537→      this.camPos.x, this.camPos.z);
+   538→    this.audio.update(dtRaw, this.player, this.director.police, this.director.helis,
+   539→      this.camPos.x, this.camPos.y, this.camPos.z, false, false);
+   540→    this.renderer.render();
+   541→  }
+   542→
+   543→  // ------------------------------------------------------------------
+   544→  private processEvents(): void {
+   545→    const evs = this.physics.events;
+   546→    for (const e of evs) {
+   547→      switch (e.t) {
+   548→        case 'crash':
+   549→          if (e.impact > 5) {
+   550→            this.audio.crash(e.impact);
+   551→            this.trauma = Math.min(1, this.trauma + e.impact * 0.012);
+   552→            if (e.player && e.impact > 14) this.ui.redFlash(0.18);
+   553→          }
+   554→          break;
+   555→        case 'wreck':
+   556→          if (e.byPlayer) {
+   557→            this.kills++;
+   558→            this.player.nitro = Math.min(PLAYER.nitroMax, this.player.nitro + PLAYER.wreckNitro);
+   559→            this.ui.toast('PURSUER DISABLED  +NITRO', 'gold');
+   560→          }
+   561→          this.audio.wreckBoom();
+   562→          break;
+   563→        case 'barrier':
+   564→          this.audio.barrierBreak();
+   565→          this.trauma = Math.min(1, this.trauma + 0.06);
+   566→          break;
+   567→        case 'nearmiss': {
+   568→          this.nearMiss++;
+   569→          this.player.nitro = Math.min(PLAYER.nitroMax, this.player.nitro + PLAYER.nearMissNitro);
+   570→          this.trauma = Math.min(1, this.trauma + 0.05);
+   571→          if (e.impact > 42) this.triggerSlowmo(0.4, 0.35);
+   572→          if (this.nearMiss % 5 === 0) this.ui.toast(`${this.nearMiss} NEAR MISSES  +NITRO`);
+   573→          break;
+   574→        }
+   575→        case 'dronehit':
+   576→          this.audio.droneBoom();
+   577→          this.ui.redFlash(0.3);
+   578→          this.trauma = Math.min(1, this.trauma + 0.3);
+   579→          break;
+   580→        case 'warn':
+   581→          this.ui.warning('REINFORCEMENTS INBOUND', 'MULTIPLE CONTACTS CLOSING', false);
+   582→          this.audio.warnKlaxon();
+   583→          break;
+   584→        case 'roadblock':
+   585→          this.ui.warning('ROADBLOCK DETECTED', 'BREAK THROUGH OR AVOID', false);
+   586→          this.audio.warnKlaxon();
+   587→          break;
+   588→        case 'ambush':
+   589→          this.ui.warning('AMBUSH', 'INTERCEPTORS WAITING AHEAD', false);
+   590→          this.audio.warnKlaxon();
+   591→          break;
+   592→        case 'heli':
+   593→          this.ui.warning('AIR SUPPORT INBOUND', 'SPOTLIGHT ENGAGED', false);
+   594→          this.audio.warnKlaxon();
+   595→          break;
+   596→      }
+   597→    }
+   598→    evs.length = 0;
+   599→  }
+   600→
+   601→  private processDirectorEvents(): void {
+   602→    const evs = this.director.events;
+   603→    for (const e of evs) {
+   604→      switch (e.t) {
+   605→        case 'wreck':
+   606→          if (e.byPlayer) {
+   607→            this.kills++;
+   608→            this.player.nitro = Math.min(PLAYER.nitroMax, this.player.nitro + PLAYER.wreckNitro);
+   609→            this.ui.toast('PURSUER DISABLED  +NITRO', 'gold');
+   610→          }
+   611→          this.audio.wreckBoom();
+   612→          break;
+   613→        case 'warn':
+   614→          this.ui.warning('REINFORCEMENTS INBOUND', 'MULTIPLE CONTACTS CLOSING', false);
+   615→          this.audio.warnKlaxon();
+   616→          break;
+   617→        case 'roadblock':
+   618→          this.ui.warning('ROADBLOCK DETECTED', 'BREAK THROUGH OR AVOID', false);
+   619→          this.audio.warnKlaxon();
+   620→          break;
+   621→        case 'ambush':
+   622→          this.ui.warning('AMBUSH', 'INTERCEPTORS WAITING AHEAD', false);
+   623→          this.audio.warnKlaxon();
+   624→          break;
+   625→        case 'heli':
+   626→          this.ui.warning('AIR SUPPORT INBOUND', 'SPOTLIGHT ENGAGED', false);
+   627→          this.audio.warnKlaxon();
+   628→          break;
+   629→        case 'dronehit':
+   630→          this.audio.droneBoom();
+   631→          this.ui.redFlash(0.3);
+   632→          this.trauma = Math.min(1, this.trauma + 0.3);
+   633→          break;
+   634→      }
+   635→    }
+   636→    evs.length = 0;
+   637→  }
+   638→
+   639→  private triggerSlowmo(duration: number, cooldown: number): void {
+   640→    if (this.slowmoCd > 0) return;
+   641→    this.slowmoT = duration;
+   642→    this.slowmoCd = duration + cooldown;
+   643→  }
+   644→
+   645→  private updateSlowmoTriggers(): void {
+   646→    // heavy wall impacts also trigger slow-mo
+   647→    for (const e of this.physics.events) {
+   648→      if (e.t === 'crash' && e.player && e.impact > 24) {
+   649→        this.triggerSlowmo(0.45, 5);
+   650→        this.ui.warning('CRITICAL IMPACT', 'HULL INTEGRITY FAILING', false);
+   651→      }
+   652→    }
+   653→  }
+   654→
+   655→  // ------------------------------------------------------------------
+   656→  private updateBusted(dt: number): void {
+   657→    const p = this.player;
+   658→    let near = 0;
+   659→    for (const pol of this.director.police) {
+   660→      if (!pol.active || pol.state === 'WRECK' || pol.state === 'GONE' || pol.hidden) continue;
+   661→      if (dist(pol.x, pol.z, p.x, p.z) < BUST_RADIUS) near++;
+   662→    }
+   663→    const busting = p.speed < BUST_SPEED && near >= BUST_CARS && !p.airborne;
+   664→    if (busting) this.bustT += dt;
+   665→    else this.bustT = Math.max(0, this.bustT - dt * 1.8);
+   666→
+   667→    if (this.bustT > 0.1) {
+   668→      this.ui.showBusted();
+   669→      this.ui.bustedProgress(this.bustT / BUST_TIME);
+   670→      if (this.bustT >= BUST_TIME) {
+   671→        this.gameOver('BUSTED');
+   672→      }
+   673→    } else {
+   674→      this.ui.hideBusted();
+   675→    }
+   676→
+   677→    // surrounded warning
+   678→    this.surroundedCd -= dt;
+   679→    if (near >= 8 && p.speed < 16 && this.surroundedCd <= 0) {
+   680→      this.surroundedCd = 14;
+   681→      this.ui.warning('YOU ARE SURROUNDED', 'NO CLEAN EXIT VECTOR', false, true);
+   682→      this.audio.warnKlaxon();
+   683→    }
+   684→  }
+   685→
+   686→  private updateWarnings(): void {
+   687→    const p = this.player;
+   688→    const tier = this.director.heat;
+   689→    if (tier > this.lastHeatTier) {
+   690→      this.lastHeatTier = tier;
+   691→      const name = HEAT_TIERS[Math.min(tier - 1, HEAT_TIERS.length - 1)].name;
+   692→      this.ui.warning(`HEAT LEVEL: ${name}`, 'ESCALATION IN PROGRESS', false, true);
+   693→      this.audio.warnKlaxon();
+   694→      this.ui.redFlash(0.12);
+   695→    }
+   696→
+   697→    if (!this.warned100 && this.director.stats.activeCount >= 100) {
+   698→      this.warned100 = true;
+   699→      this.ui.warning('100+ HOSTILES DETECTED', 'ESCAPE PROBABILITY: NEGLIGIBLE', false, true);
+   700→      this.audio.warnKlaxon();
+   701→    }
+   702→
+   703→    this.critCd -= 0.05;
+   704→    if (p.health < 25 && this.critCd <= 0) {
+   705→      this.critCd = 16;
+   706→      this.ui.warning('HULL CRITICAL', 'ENGINE SPUTTERING', false);
+   707→      this.audio.warnKlaxon();
+   708→    }
+   709→
+   710→    this.noWayOutCd -= 0.05;
+   711→    if (this.time > 120 && this.noWayOutCd <= 0) {
+   712→      this.noWayOutCd = 28;
+   713→      this.ui.warning('NO WAY OUT.', 'THEY WILL NOT STOP.', false, true);
+   714→      this.audio.warnKlaxon();
+   715→    } else if (this.time > 75 && this.director.heat >= 5 && this.noWayOutCd <= 0) {
+   716→      this.noWayOutCd = 22;
+   717→      this.ui.warning('ESCAPE PROBABILITY: NEGLIGIBLE', 'SURRENDER IS STATISTICALLY OPTIMAL', false, true);
+   718→    }
+   719→  }
+   720→
+   721→  private updateAudioTier(): void {
+   722→    const h = this.director.heat;
+   723→    const tier = h < 3 ? 0 : h < 4 ? 1 : h < 5 ? 2 : 3;
+   724→    this.audio.musicTier(tier);
+   725→  }
+   726→
+   727→  // ------------------------------------------------------------------
+   728→  private updateCamera(dtRaw: number, p: PlayerCar): void {
+   729→    const cam = this.renderer.camera;
+   730→    const def = CAM_DEFS[CAM_MODES[this.camModeIdx]];
+   731→
+   732→    // ---- drift camera: blend the chase axis from car heading toward the
+   733→    // velocity vector while sliding, so the car visibly crosses the frame
+   734→    const driftW = clamp01(Math.abs(p.driftAngle) / 0.5);
+   735→    let camYaw = p.heading;
+   736→    if (p.speed > 10) {
+   737→      const velYaw = Math.atan2(p.vx, p.vz);
+   738→      camYaw = p.heading + wrapAngle(velYaw - p.heading) * driftW * 0.8;
+   739→    }
+   740→    const fx = Math.sin(camYaw), fz = Math.cos(camYaw);
+   741→    const lx = fz, lz = -fx;
+   742→
+   743→    // target position
+   744→    const driftOffset = clamp(p.vL * 0.08, -1.4, 1.4);
+   745→    const speedPull = clamp(p.speed / 60, 0, 1) * 1.8;
+   746→    const tx = p.x - fx * (def.dist + speedPull) + lx * driftOffset;
+   747→    const tz = p.z - fz * (def.dist + speedPull) + lz * driftOffset;
+   748→    // sink slightly into the drift for drama
+   749→    const driftSink = driftW * 0.55;
+   750→    const ty = (p.y * 0.6) + def.height - driftSink
+   751→      + (this.camModeIdx === 3 ? 0 : clamp(p.speed * 0.012, 0, 1.4));
+   752→
+   753→    const lam = CAM_MODES[this.camModeIdx] === 'HOOD' ? 22 : 7.5;
+   754→    this.camPos.x = damp(this.camPos.x, tx, lam, dtRaw);
+   755→    this.camPos.y = damp(this.camPos.y, ty, lam, dtRaw);
+   756→    this.camPos.z = damp(this.camPos.z, tz, lam, dtRaw);
+   757→
+   758→    // shake (trauma system) — drifts add their own rumble
+   759→    this.trauma = Math.max(0, this.trauma - dtRaw * 1.35);
+   760→    const rumble = clamp(p.speed / 66, 0, 1) * 0.06 + driftW * 0.05;
+   761→    const shakeAmp = (this.trauma * this.trauma + rumble) * (this.settings.shake / 100) * def.shakeMul;
+   762→    const t = performance.now() / 1000;
+   763→    const sx = Math.sin(t * 61) * shakeAmp * 0.9;
+   764→    const sy = Math.sin(t * 53 + 1.7) * shakeAmp * 0.7;
+   765→    const sr = Math.sin(t * 47 + 0.5) * shakeAmp * 0.5;
+   766→
+   767→    cam.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
+   768→    const lookAhead = def.look;
+   769→    this.camLook.set(
+   770→      p.x + fx * lookAhead + p.vx * 0.12,
+   771→      p.y + 1.1 - driftSink * 0.5,
+   772→      p.z + fz * lookAhead + p.vz * 0.12
+   773→    );
+   774→    cam.lookAt(this.camLook);
+   775→    // dutch tilt while sliding (classic drift shot)
+   776→    cam.rotation.z += sr - driftW * 0.045;
+   777→
+   778→    // FOV: speed + nitro + drift
+   779→    const targetFov = def.fov + clamp(p.speed / 66, 0, 1) * 20 + (p.nitroActive ? 9 : 0) + driftW * 5;
+   780→    this.fov = damp(this.fov, targetFov, 5, dtRaw);
+   781→    if (Math.abs(cam.fov - this.fov) > 0.05) {
+   782→      cam.fov = this.fov;
+   783→      cam.updateProjectionMatrix();
+   784→    }
+   785→
+   786→    // post fx: aberration driven by speed & drift
+   787→    this.renderer.setPostFX(t, clamp(p.speed / 66, 0, 1), driftW);
+   788→
+   789→    // speed streaks
+   790→    if (p.speed > 30 && this.effects.streaksEnabled) {
+   791→      const n = Math.floor((p.speed - 30) / 12) + 1;
+   792→      for (let i = 0; i < n; i++) {
+   793→        const ang = rand(0, Math.PI * 2);
+   794→        const rr = rand(5, 14);
+   795→        this.effects.spawnStreak(
+   796→          p.x + Math.sin(p.heading) * rand(2, 10) + Math.sin(ang) * rr,
+   797→          rand(0.5, 4.5),
+   798→          p.z + Math.cos(p.heading) * rand(2, 10) + Math.cos(ang) * rr,
+   799→          p.vx * 1.4, 0, p.vz * 1.4
+   800→        );
+   801→      }
+   802→    }
+   803→  }
+   804→
+   805→  // ------------------------------------------------------------------
+   806→  private resetVehicle(): void {
+   807→    const p = this.player;
+   808→    const snap = this.city.graph.snap(p.x, p.z);
+   809→    p.x = snap.x;
+   810→    p.z = snap.z;
+   811→    p.heading = this.city.graph.roadHeadingAt(p.x, p.z) === 0 ? 0 : Math.PI / 2;
+   812→    p.vx = 0; p.vz = 0;
+   813→    p.vy = 0; p.airborne = false;
+   814→    p.applyDamage(0);
+   815→    this.penalties += RESET_PENALTY;
+   816→    this.ui.toast(`-${RESET_PENALTY.toFixed(1)}s TIME PENALTY`, 'bad');
+   817→    this.audio.uiBack();
+   818→    this.ui.redFlash(0.15);
+   819→  }
+   820→
+   821→  // ------------------------------------------------------------------
+   822→  private syncVisuals(_dt: number, time: number, playing: boolean): void {
+   823→    void playing;
+   824→    const p = this.player;
+   825→    const driftN = clamp01(Math.abs(p.driftAngle) / 0.6);
+   826→    this.meshes.syncPlayer(
+   827→      p.x, p.y, p.z, p.heading, p.roll, p.pitch,
+   828→      p.wheelSpin, p.steerAngle,
+   829→      p.inBrake > 0 && p.vF > 1, p.nitroActive, time, driftN
+   830→    );
+   831→    this.meshes.syncPolice(this.director.police, time, this.settings.reducedFlash, p.x, p.z);
+   832→    this.meshes.syncHeli(this.director.helis.find(h => h.active) ?? null, time, this.settings.reducedFlash);
+   833→    this.meshes.syncDrones(this.director.drones);
+   834→
+   835→    // blob shadows
+   836→    const list = this.shadowScratch;
+   837→    list.length = 0;
+   838→    if (this.settings.quality >= 1) {
+   839→      list.push({ x: p.x, z: p.z, s: 2.6 });
+   840→      for (const pol of this.director.police) {
+   841→        if (!pol.active || pol.state === 'GONE' || pol.hidden) continue;
+   842→        if (Math.abs(pol.x - p.x) > 220 || Math.abs(pol.z - p.z) > 220) continue;
+   843→        list.push({ x: pol.x, z: pol.z, s: pol.r * 1.35 });
+   844→      }
+   845→      for (const h of this.director.helis) {
+   846→        if (h.active) list.push({ x: h.x, z: h.z, s: 5.5 });
+   847→      }
+   848→    }
+   849→    this.meshes.syncShadows(list);
+   850→  }
+   851→  private shadowScratch: { x: number; z: number; s: number }[] = [];
+   852→
+   853→  // ------------------------------------------------------------------
+   854→  private gameOver(reason: 'WRECKED' | 'BUSTED'): void {
+   855→    if (this.mode === 'gameover') return;
+   856→    this.mode = 'gameover';
+   857→    this.goAngle = Math.atan2(this.renderer.camera.position.x - this.player.x, this.renderer.camera.position.z - this.player.z);
+   858→    this.ui.hideBusted();
+   859→    this.ui.slowmoTint(false);
+   860→    this.ui.damageVignette(0);
+   861→
+   862→    const finalTime = Math.max(0, this.time - this.penalties);
+   863→    const stats = {
+   864→      time: this.time,
+   865→      maxPursuers: this.director.stats.maxSimultaneous,
+   866→      kills: this.kills,
+   867→      nearMiss: this.nearMiss,
+   868→      maxSpeed: this.player.maxSpeedSeen,
+   869→      distance: this.player.distance,
+   870→      driftMeters: this.player.driftMeters,
+   871→      penalties: this.penalties,
+   872→      finalTime,
+   873→      bestTime: this.records.bestTime,
+   874→    };
+   875→
+   876→    // records
+   877→    const r = this.records;
+   878→    r.runs++;
+   879→    r.lastTime = finalTime;
+   880→    if (finalTime > r.bestTime) r.bestTime = finalTime;
+   881→    r.bestMaxPursuers = Math.max(r.bestMaxPursuers, stats.maxPursuers);
+   882→    r.bestKills = Math.max(r.bestKills, stats.kills);
+   883→    r.bestNearMiss = Math.max(r.bestNearMiss, stats.nearMiss);
+   884→    r.bestDistance = Math.max(r.bestDistance, stats.distance);
+   885→    saveRecords(r);
+   886→    this.ui.setMenuBest(r);
+   887→
+   888→    setTimeout(() => {
+   889→      this.ui.showGameOver(reason, stats);
+   890→    }, 900);
+   891→  }
+   892→
+   893→  restart(): void {
+   894→    this.startRun();
+   895→  }
+   896→
+   897→  getVitals(): string {
+   898→    const p = this.player;
+   899→    return JSON.stringify({
+   900→      mode: this.mode,
+   901→      time: +this.time.toFixed(2),
+   902→      speed: +(p.speed * 3.6).toFixed(0),
+   903→      health: +p.health.toFixed(1),
+   904→      police: this.director.stats.activeCount,
+   905→      heat: this.director.heat,
+   906→      fps: Math.round(1000 / Math.max(1, this.avgMs)),
+   907→    });
+   908→  }
+   909→}
+   910→

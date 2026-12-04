@@ -3,7 +3,7 @@
 // throttle oversteer), nitro, air time, damage model and audio-relevant
 // derived state (rpm, gear, slip, driftAngle).
 
-import { PLAYER } from '../core/Config';
+import { PLAYER, SPIKE, PIT } from '../core/Config';
 import { clamp, clamp01, wrapAngle } from '../utils/math';
 
 export class PlayerCar {
@@ -17,6 +17,11 @@ export class PlayerCar {
   vL = 0;             // lateral speed
   slip = 0;           // 0..1 drift intensity (angle based)
   offroad = false;
+
+  // ---- tactical states ----
+  spinT = 0;          // >0: recovering from a PIT-induced spin (grip loss + counter assist)
+  pitSide = 0;        // sign of the yaw kick that spun us (+1 = nose kicked right)
+  tireShredT = 0;     // >0: tires shredded by a spike strip (grip/top speed cut)
 
   // ---- drift state ----
   driftAngle = 0;     // signed slide angle (rad) between heading and travel
@@ -48,6 +53,7 @@ export class PlayerCar {
   inThrottle = 0; inBrake = 0; inSteer = 0; inHandbrake = 0; inNitro = 0;
 
   landedHard = false;
+  sinceHit = 0;         // seconds since the last hull contact (regen clock)
 
   reset(x: number, z: number, heading: number): void {
     this.x = x; this.z = z; this.y = 0;
@@ -64,11 +70,15 @@ export class PlayerCar {
     this.grip = PLAYER.grip;
     this.steerSmooth = 0;
     this.prevHandbrake = 0;
+    this.spinT = 0;
+    this.pitSide = 0;
+    this.tireShredT = 0;
     this.health = PLAYER.health;
     this.nitro = PLAYER.nitroMax;
     this.nitroActive = false;
     this.gear = 1; this.rpm = 0;
     this.distance = 0; this.maxSpeedSeen = 0;
+    this.sinceHit = 0;
     this.roll = this.pitch = 0;
   }
 
@@ -76,7 +86,19 @@ export class PlayerCar {
 
   applyDamage(amount: number): void {
     if (amount <= 0) return;
+    if (amount >= 1) this.sinceHit = 0; // meaningful contact resets the regen clock
     this.health = Math.max(0, this.health - amount);
+  }
+
+  // ------------------------------------------------------------------
+  // PIT-induced spin: called by physics when a unit nails the rear quarter
+  applyPitSpin(side: number, impact: number): void {
+    this.spinT = PIT.playerSpinTime;
+    this.pitSide = side;
+    // nose kicks toward the contact side, rear slides away
+    this.heading = wrapAngle(this.heading + side * clamp(PIT.playerYawKick + impact * 0.012, 0.4, 1.35));
+    this.vL -= side * clamp(2.5 + impact * 0.22, 3, 9);
+    this.grip = Math.min(this.grip, PLAYER.grip * 0.22);
   }
 
   // ------------------------------------------------------------------
@@ -98,7 +120,18 @@ export class PlayerCar {
     this.offroad = !world.isOnRoad(this.x, this.z) && !this.airborne;
 
     const critHealth = this.health < 25;
-    const speedCapMul = critHealth ? 0.6 : 1;
+    const speedCapMul = critHealth ? 0.6 : (this.tireShredT > 0 ? SPIKE.topMul : 1);
+
+    // ---- tactical states decay ----
+    this.spinT = Math.max(0, this.spinT - dt);
+    this.tireShredT = Math.max(0, this.tireShredT - dt);
+
+    // ---- clean-driving hull regen: 5s without contact slowly patches you
+    // back up to 60% — surviving is about driving away from contact ----
+    this.sinceHit += dt;
+    if (this.sinceHit > 5 && this.health > 0 && this.health < 60) {
+      this.health = Math.min(60, this.health + 2.2 * dt);
+    }
 
     // ---- nitro ----
     this.nitroActive = this.inNitro > 0.5 && this.nitro > 0 && !this.reversing && this.health > 0;
@@ -164,6 +197,16 @@ export class PlayerCar {
     if (this.drifting) targetGrip = Math.min(targetGrip, P.driftHoldGrip);
     if (this.offroad) targetGrip = Math.min(targetGrip, P.offroadGrip);
     if (this.airborne) targetGrip = Math.min(targetGrip, 0.4);
+    // PIT-induced spin: the contact knocked the rear out — grip is gone
+    // unless you are already counter-steering into the slide (then the car
+    // starts to bite and the save is on you)
+    if (this.spinT > 0) {
+      const counter = this.steerSmooth * this.pitSide < -0.12;
+      targetGrip = Math.min(targetGrip, P.grip * (counter ? 0.42 : 0.2));
+      if (counter) this.spinT -= dt * PIT.counterAssist; // counter-steer shortens the spin
+    }
+    // shredded tires: capped grip until they recover
+    if (this.tireShredT > 0) targetGrip = Math.min(targetGrip, P.grip * SPIKE.gripMul);
 
     // engage / release hysteresis for the "drifting" state
     if (!this.drifting && slide > P.driftEnter && this.speed > 9) {

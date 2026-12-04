@@ -56,6 +56,34 @@ function boot(): void {
           Math.random() * Math.PI * 2, 'CHASE');
       }
     },
+    // synthetic driving for automated tests
+    keys: {
+      down: (code: string) => window.dispatchEvent(new KeyboardEvent('keydown', { code })),
+      up: (code: string) => window.dispatchEvent(new KeyboardEvent('keyup', { code })),
+    },
+    // jump the pursuit clock for escalation testing (heat tiers advance)
+    skipTo: (t: number) => { (game as any).time = t; },
+    forcePit: () => {
+      const d = (game as any).director;
+      const c = d.police.filter((p: any) => p.active && p.state === 'DRIVE' && p.role === 'CHASE')
+        .sort((a: any, b: any) => Math.hypot(a.x - game.player.x, a.z - game.player.z) - Math.hypot(b.x - game.player.x, b.z - game.player.z))[0];
+      if (c) { c.role = 'PIT'; c.pitPhase = 'APPROACH'; c.pitSide = 1; c.pitT = 12; }
+      return c ? c.id : -1;
+    },
+    forceBox: () => { (game as any).director.deployBoxIn(game.player); },
+    spawnSpikes: () => {
+      const d = (game as any).director;
+      const p = game.player;
+      d.placeSpike(p.x + Math.sin(p.heading) * 40, p.z + Math.cos(p.heading) * 40, true);
+    },
+    policeDump: () => {
+      const d = (game as any).director;
+      return d.police.slice(0, 200).map((p: any) => ({
+        id: p.id, role: p.role, state: p.state, type: p.type,
+        d: Math.round(Math.hypot(p.x - game.player.x, p.z - game.player.z)),
+        spd: Math.round(p.speed * 3.6), pit: p.pitPhase,
+      }));
+    },
   };
 
   // main loop

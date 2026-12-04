@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { POLICE_TYPES, POLICE_POOL_CAP } from '../core/Config';
 import type { PoliceType } from '../types';
-import type { PoliceEnt, DroneState, HeliState } from '../types';
+import type { PoliceEnt, DroneState, HeliState, SpikeStrip } from '../types';
 
 const BODY_COLOR = new THREE.Color(0x141d33);
 const WRECK_COLOR = new THREE.Color(0x11141a);
@@ -82,10 +82,16 @@ export class VehicleMeshes {
   private heliCone!: THREE.Mesh;
   heliLightOn = false;
 
+  // spike strips (deployable tire-shredder lines)
+  private spikeMesh!: THREE.InstancedMesh;
+  private freeSpikeSlots: number[] = [];
+  private spikeQ = new THREE.Quaternion();
+
   constructor(scene: THREE.Scene) {
     this.buildPolice(scene);
     this.buildDrones(scene);
     this.buildShadows(scene);
+    this.buildSpikes(scene);
     this.playerGroup = this.buildPlayer(scene);
     this.heliGroup = this.buildHeli(scene);
   }
@@ -187,6 +193,54 @@ export class VehicleMeshes {
   }
   freeSlot(type: PoliceType, slot: number): void {
     this.freeSlots.get(type)!.push(slot);
+  }
+
+  // ------------------------------------------------------------------
+  // spike strips: flat amber strip with a row of bright steel teeth
+  // ------------------------------------------------------------------
+  private buildSpikes(scene: THREE.Scene): void {
+    // unit geometry: 1m wide (across travel) x 18m long (spanning the road)
+    const LEN = 18;
+    const parts: THREE.BufferGeometry[] = [];
+    parts.push(cbox(1, 0.035, LEN, 0, 0.02, 0, 0.16, 0.14, 0.2)); // dark base plate
+    for (let i = 0; i < 15; i++) {
+      const off = -LEN / 2 + 0.6 + i * ((LEN - 1.2) / 14);
+      const row = (i % 2 === 0) ? -0.3 : 0.3;
+      // bright amber steel teeth (HDR so bloom catches them)
+      parts.push(cbox(0.1, 0.17, 0.1, row, 0.1, off, 2.4, 1.5, 0.25));
+      parts.push(cbox(0.07, 0.1, 0.07, -row, 0.06, off + 0.45, 1.6, 1.1, 0.2));
+    }
+    const geo = mergeGeometries(parts)!;
+    const mat = new THREE.MeshBasicMaterial({ vertexColors: true });
+    this.spikeMesh = new THREE.InstancedMesh(geo, mat, 8);
+    this.spikeMesh.frustumCulled = false;
+    this.spikeMesh.matrixAutoUpdate = false;
+    this.spikeMesh.count = 0;
+    scene.add(this.spikeMesh);
+    for (let i = 0; i < 8; i++) this.freeSpikeSlots.push(i);
+  }
+
+  allocSpikeSlot(): number {
+    if (this.freeSpikeSlots.length === 0) return -1;
+    return this.freeSpikeSlots.pop()!;
+  }
+  freeSpikeSlot(slot: number): void {
+    if (slot >= 0 && slot < 8 && !this.freeSpikeSlots.includes(slot)) this.freeSpikeSlots.push(slot);
+  }
+
+  syncSpikes(list: SpikeStrip[]): void {
+    let i = 0;
+    for (const s of list) {
+      if (!s.active || i >= 8) continue;
+      // strip spans across the road: heading 0 = spans z (road runs along x)
+      this.spikeQ.setFromAxisAngle(this.up, s.heading === 0 ? 0 : Math.PI / 2);
+      this.tmpP.set(s.x, 0, s.z);
+      this.tmpS.set(1, 1, 1);
+      this.tmpM4.compose(this.tmpP, this.spikeQ, this.tmpS);
+      this.spikeMesh.setMatrixAt(i++, this.tmpM4);
+    }
+    this.spikeMesh.count = i;
+    this.spikeMesh.instanceMatrix.needsUpdate = true;
   }
 
   // ------------------------------------------------------------------

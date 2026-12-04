@@ -103,6 +103,85 @@ variant).
 
 ---
 
+## v1.3 — "Stop The Suspect" Gameplay Overhaul
+
+The police now exist to do one thing: **stop you.** Not chase — stop.
+Every tactical system below is real (no teleporting, no rubber-banding
+tricks): units physically drive into position and make contact.
+
+**PIT maneuver (the signature move):**
+
+- Dedicated **PIT teams** are ordered onto your rear quarter from heat 2 on
+  (more teams at higher heat). The unit stages in a **side-standoff** beside
+  your rear axle, matches your speed, then **turns hard into your quarter
+  panel** at contact speed.
+- A clean hit yaws your nose toward the contact side and steps the rear out —
+  a real, counterable spin: **counter-steer into the slide and stay on the
+  throttle** to drive out of it (counter-steering literally restores grip
+  faster and shortens the spin).
+- PIT contact triggers slow-motion, a klaxon and a "PIT MANEUVER — steer
+  into the slide" warning. Live PIT attempts are announced on the dispatch
+  radio.
+
+**Heavy contact rammers:**
+
+- SUVs, trucks and authorized interceptors take **RAM duty** — they charge
+  in bursts, land a mass-scaled hit with a shove, then back off to re-set.
+  Interceptors that cut ahead of you will **brake-check** to force contact.
+
+**Box-in & BUSTED (their win condition):**
+
+- Slow down, spin out, or get cornered, and the director converts nearby
+  units into a **box**: 4–8 cars take quadrant slots on a tightening ring,
+  nose-in on you, sealing every exit. Stand still while boxed and the
+  **capture meter** fills — BUSTED.
+- The arrest is physical: stopped suspects are swarmed by every unit within
+  range driving right up to the doors (no standoff, no jam). Accelerate out
+  of the box and it disbands back into pursuit.
+
+**Spike strips:**
+
+- From heat 3, roadblocks deploy **spike strips** on your approach side; at
+  heat 4 the director drops standalone strip traps directly on your line.
+  Drive over one and your **tires are shredded**: grip and top speed are
+  degraded for 9 seconds (R resets to fresh tires for the usual time penalty).
+  Amber steel-teeth strips, rendered and visible on the road.
+
+**Dispatch radio:**
+
+- The pursuit talks like a pursuit: a live **dispatch ticker** calls out PIT
+  orders ("TAKE OUT HIS REAR QUARTER"), ram authorizations, box-ins, spike
+  deployments, reinforcements, heat escalations and pursuit commentary.
+
+**Driving skill overhaul (they drive better):**
+
+- **Solved lead pursuit**: interceptors iterate to the actual intercept point
+  instead of chasing your current position.
+- **Pursuit lanes**: chasers fan out into left/center/right lanes behind you
+  (and reshuffle periodically) instead of stacking in a line.
+- **Mutual avoidance**: boids-style separation steering — units fan around
+  sisters and slow for blockages instead of plowing into each other.
+- **Corner-speed control**: brake into bends proportional to sharpness,
+  power out on exit; committed high-speed corners swing the tail out (they
+  drift through corners like real pursuit drivers).
+- **Spin recovery**: staggered units steer back toward their travel vector and
+  rejoin the fight (skill-scaled).
+- Roadblocks are solid walls at heat 3+ with armored ends; gaps only in the
+  early game.
+
+**Player control upgrades:**
+
+- Counter-steer now has real authority under a PIT spin (grip-assist when
+  you steer against the kick).
+- Tire-shred state with visible/audible feedback and speed bleed.
+- **Clean-driving hull regen**: 5+ seconds without contact slowly patches you
+  back to 60% hull — surviving is about driving away from contact, not
+  tanking it.
+- Softer collision damage curve, smarter damage cooldowns, faster reverse
+  (escape the box), slightly stronger nitro economy.
+
+---
+
 ## Quick start
 
 ```bash
@@ -149,14 +228,14 @@ steer · `A` handbrake · `X` nitro · `Y` camera · `B` reset · `Start` pause.
 - The **AI Director** escalates relentlessly. Heat tiers:
   PURSUIT → AGGRESSIVE → EXTREME → NIGHTMARE → CATASTROPHIC → IMPOSSIBLE.
   Active pursuer targets: 15–25 at 0–15s, up to **150–200 after 2 minutes**.
-- Police units use **predictive interception** — they aim where you are going,
-  spawn ahead of your route, cut through side streets, and coordinate through
-  a shared director: pincer rings, roadblocks on your predicted path, hidden
-  ambush squads, armored trucks, supercar interceptors, helicopters with
-  spotlights, and kamikaze pursuit drones.
+- **Their mission is to stop you** — expect PIT maneuvers from alongside,
+  brake-checks from ahead, SUV/truck rams from behind, roadblocks with spike
+  strips on your line, and a coordinated box the moment you slow down.
+  Every tactic is announced on the dispatch radio — use it as a radar.
 - **Drift to earn nitro**: hold SPACE + steer into a corner, feather the
   throttle, counter-steer to hold the angle. Longer, deeper slides refill
   the nitro bar faster — drifting is now a survival tool, not just style.
+  **Fighting a PIT?** Steer into the slide and stay on the throttle.
 - **Ram pursuers at high speed** to disable them (rewards nitro). Glancing
   hits only slow you down and let the swarm catch up.
 - **Near misses** (passing within meters at speed) refill nitro and trigger
@@ -213,13 +292,17 @@ src/
                         ramps/airtime, damage, fake gearbox, drift scoring
   ai/
     Director.ts         escalation, spawn scheduling (direction+distance),
-                        waves, roadblocks, ambushes, pincer rings, helis,
-                        drones, adaptive aggression, route anticipation
-    PoliceAI.ts         per-unit brains (roles: CHASE/INTERCEPT/BLOCK/PINCER/
-                        PATROL), predictive steering, stuck recovery,
-                        staggered updates by distance
+                        waves, roadblocks + spike strips, ambushes, PIT/RAM/
+                        BOX orders, box-in orchestration, dispatch radio,
+                        helis, drones, adaptive aggression, route
+                        anticipation
+    PoliceAI.ts         per-unit brains (roles: CHASE/INTERCEPT/PIT/RAM/BOX/
+                        BLOCK/PATROL): solved lead pursuit, pursuit lanes,
+                        mutual avoidance, corner-speed control, drift, spin
+                        recovery, wall whiskers, staggered updates
   physics/
     Physics.ts          spatial-hash broad phase, impulse collisions,
+                        PIT-zone contact detection, ram damage + shove,
                         player↔police damage, near-miss detection, barriers
   gfx/
     Renderer.ts         WebGL2, ACES tonemapping, UnrealBloom, NeonGrade
@@ -268,9 +351,11 @@ All persisted in `localStorage`.
 ## Debug hooks
 
 `window.NE` exposes a small automation API used by tests and handy for
-tweaking: `NE.start()`, `NE.restart()`, `NE.vitals()`, `NE.damage(n)`,
-`NE.spawnPolice(n)`. The source code is the tuning manual — every number
-that matters lives in `src/core/Config.ts`.
+tweaking: `NE.start()`, `NE.restart()`, `NE.vitals()` (role counts, spin,
+tire state, fps), `NE.damage(n)`, `NE.spawnPolice(n)`, synthetic `NE.keys`,
+`NE.skipTo(t)` (heat-jump), `NE.forcePit()`, `NE.forceBox()`,
+`NE.spawnSpikes()`, `NE.policeDump()`. The source code is the tuning manual
+— every number that matters lives in `src/core/Config.ts`.
 
 ## License
 
