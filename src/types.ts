@@ -1,14 +1,17 @@
 // NO ESCAPE: HEAT INFINITY - shared types
 
 export type PoliceType = 'SEDAN' | 'INTERCEPTOR' | 'SUV' | 'SUPER' | 'TRUCK';
+export type TakedownKind = 'SLAM' | 'COUNTER_PIT' | 'WALL_SHUNT' | 'ROADBLOCK' | 'OVERDRIVE' | 'DOMINO';
 export type PoliceRole =
   | 'CHASE'      // trail the player in a pursuit lane, hold formation gap
   | 'INTERCEPT'  // lead-pursuit cut-off + brake-check when ahead
   | 'PIT'        // pull alongside and nudge the player's rear quarter into a spin
+  | 'PINCER'     // dual-flank squeeze: two interceptors compress player's lane from both sides
   | 'RAM'        // dedicated contact unit: charge the player to damage/shove
   | 'BOX'        // coordinated surround: cut every exit quadrant, enable busted
   | 'BLOCK'      // parked roadblock / ambush unit
   | 'ROLLBLOCK'  // rolling roadblock: moving wall ahead of the player
+  | 'RHINO'      // armored head-on juggernaut charge
   | 'PATROL';    // menu ambience
 export type PoliceState = 'SPAWN' | 'DRIVE' | 'STAGGER' | 'WRECK' | 'GONE';
 export type PitPhase = 'APPROACH' | 'ALIGN' | 'EXECUTE' | 'DONE';
@@ -64,6 +67,27 @@ export interface PoliceEnt {
   wallLead: number;      // how far ahead of the player this wall unit holds (m)
   wallT: number;        // wall engagement timer (squeeze phase)
   holdOffT: number;     // >0: hold a perimeter ring instead of pressing contact
+  recoilT: number;      // >0: post-contact backoff window so units peel away cleanly
+  lastPlayerHitT: number; // attribution clock for wall-shunt / domino takedowns
+  lastHitKind: TakedownKind;
+  // ---- NFS pincer & cruiser EMP ----
+  pincerSide: number;     // +1 right flank, -1 left flank
+  empLockT: number;       // >0: cruiser actively locking EMP laser onto player
+  empLockCd: number;      // cooldown before cruiser can lock EMP again
+}
+
+export type BiomeId = 'downtown' | 'jungle' | 'suburbs' | 'waterfront' | 'industrial';
+
+export interface BridgeDef {
+  x0: number; x1: number;     // world X start/end including approach/exit ramps
+  z: number;                  // centerline Z of the elevated highway
+  halfW: number;              // half-width of bridge deck (m)
+  deckY: number;              // elevated skyway deck height (m)
+  rampLen: number;            // smooth approach/exit slope length (m)
+  jumpGapX0?: number;         // optional mid-bridge river jump gap start X
+  jumpGapX1?: number;         // optional mid-bridge river jump gap end X
+  kickerLen?: number;         // optional kicker ramp length leading into jumpGapX0
+  kickerBoostH?: number;      // extra kicker lift above deckY
 }
 
 export interface DroneState {
@@ -120,6 +144,32 @@ export interface Barrier {
   heading: number;
   idx: number;
   breaker?: boolean;    // pursuit breaker set-piece (area-of-effect takedown)
+  fallT?: number;       // 0 = upright, >0..1 = toppling, >1 = rubble linger
+  fallDirX?: number;
+  fallDirZ?: number;
+}
+
+export interface RepairBay {
+  x: number; z: number;
+  heading: number;
+  cooldown: number;
+  idx: number;
+}
+
+export interface SpeedTrap {
+  x: number; z: number;
+  heading: number;
+  cooldown: number;
+  bestKmh: number;
+  idx: number;
+}
+
+export interface StrikeZone {
+  active: boolean;
+  x: number; z: number;
+  t: number;
+  maxT: number;
+  radius: number;
 }
 
 // deployable spike strip across a road
@@ -158,7 +208,43 @@ export type GameEvent =
   | { t: 'undercover' }                                                // unmarked unit flipped lights on
   | { t: 'holdoff' }                                                   // perimeter hold (anti pile-up)
   | { t: 'breaker'; x: number; z: number }                            // pursuit breaker smashed by the player
-  | { t: 'evaded' };                                                   // cooldown bar filled: the field lost the suspect
+  | { t: 'evaded' }                                                    // cooldown bar filled: the field lost the suspect
+  | { t: 'counterpit'; x: number; z: number }                          // player counter-PITted a pursuer
+  | { t: 'takedown'; x: number; z: number; kind: TakedownKind }       // player-attributed wreck
+  | { t: 'rhino' }                                                     // head-on Rhino squadron deployed
+  | { t: 'apex' }                                                      // elite Apex hypercars entered pursuit
+  | { t: 'strike_warn'; x: number; z: number }                         // Heat-6 EMP strike telegraph
+  | { t: 'strike_boom'; x: number; z: number; hitPlayer: boolean; dodged: boolean; copsWrecked: number }
+  | { t: 'cop_emp_hit'; x: number; z: number }                         // cruiser tailgate EMP zapped player
+  | { t: 'heli_spike'; x: number; z: number };                         // heli low-pass air-dropped a spike strip
+
+export interface RunRecord {
+  date: string;
+  mode: string;
+  carId: string;
+  score: number;
+  time: number;
+  kills: number;
+  bestCombo: number;
+  reason: string;
+}
+
+export interface ActiveContract {
+  id: string;
+  kind: string;
+  label: string;
+  target: number;
+  progress: number;
+  repReward: number;
+  done: boolean;
+}
+
+export interface CheckpointState {
+  active: boolean;
+  x: number; z: number;
+  index: number; total: number;
+  radius: number;
+}
 
 export interface Records {
   bestTime: number;
@@ -166,6 +252,17 @@ export interface Records {
   bestKills: number;
   bestDistance: number;
   bestNearMiss: number;
+  bestScore: number;
+  bestCombo: number;
+  rep: number;
+  totalRep: number;
+  unlockedCars: string[];
+  selectedCar: string;
+  paintIdx: number;
+  neonIdx: number;
+  flameIdx: number;
+  heat6Unlocked: boolean;
+  history: RunRecord[];
   runs: number;
   lastTime: number;
 }

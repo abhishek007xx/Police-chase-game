@@ -4,33 +4,53 @@
 
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { POLICE_TYPES, POLICE_POOL_CAP } from '../core/Config';
+import { POLICE_TYPES, POLICE_POOL_CAP, type CarDef, type CarProfile } from '../core/Config';
 import type { PoliceType } from '../types';
-import type { PoliceEnt, DroneState, HeliState, SpikeStrip, TrafficEnt } from '../types';
+import type { PoliceEnt, DroneState, HeliState, SpikeStrip, TrafficEnt, CheckpointState } from '../types';
 
-const BODY_COLOR = new THREE.Color(0x141d33);
-const WRECK_COLOR = new THREE.Color(0x11141a);
-// HDR (>1) colors so the lightbar clears the bloom threshold
-const RED = new THREE.Color(2.6, 0.25, 0.45);
-const BLUE = new THREE.Color(0.35, 0.95, 3.2);
-const OFF = new THREE.Color(0.1, 0.12, 0.16);
+const WRECK_COLOR = new THREE.Color(0x181c24);
+// per-class police fleet liveries (realistic dark-metallic / two-tone police fleet)
+const BODY_COLORS: Record<PoliceType, THREE.Color> = {
+  SEDAN:       new THREE.Color(0x1f2d46), // modern interceptor cruiser navy
+  INTERCEPTOR: new THREE.Color(0x2c1b29), // deep metallic crimson-charcoal hunter
+  SUV:         new THREE.Color(0x2a3546), // armored tactical SWAT navy-slate
+  SUPER:       new THREE.Color(0x2f2b3a), // metallic charcoal-champagne Apex
+  TRUCK:       new THREE.Color(0x343a42), // matte gunmetal Rhino juggernaut
+};
+const BAND_COLORS: Record<PoliceType, THREE.Color> = {
+  SEDAN:       new THREE.Color(0.84, 0.88, 0.94), // crisp silver-white cruiser stripe
+  INTERCEPTOR: new THREE.Color(0.85, 0.26, 0.22),
+  SUV:         new THREE.Color(0.32, 0.58, 0.88),
+  SUPER:       new THREE.Color(0.92, 0.72, 0.28),
+  TRUCK:       new THREE.Color(0.88, 0.54, 0.22),
+};
+// eye-comfortable emergency LED colors (no blinding HDR overblow)
+const RED = new THREE.Color(1.15, 0.18, 0.22);
+const BLUE = new THREE.Color(0.20, 0.56, 1.22);
+const GOLD_BAR = new THREE.Color(1.18, 0.85, 0.28);
+const MAG_BAR = new THREE.Color(1.10, 0.25, 0.95);
+const RHINO_BAR = new THREE.Color(1.25, 0.68, 0.20);
+const OFF = new THREE.Color(0.12, 0.14, 0.18);
+const SCRATCH_BAR_L = new THREE.Color();
+const SCRATCH_BAR_R = new THREE.Color();
+const SCRATCH_SIREN_RED = new THREE.Color(0xff2845);
+const SCRATCH_SIREN_BLUE = new THREE.Color(0x2884ff);
 
-// civilian paint palette (module constants, no per-frame allocation)
+// realistic automotive civilian paint palette
 const CIV_PAINTS = [
-  new THREE.Color(0x11333c), // teal
-  new THREE.Color(0x2a2140), // purple
-  new THREE.Color(0x22252c), // graphite
-  new THREE.Color(0x453622), // amber
-  new THREE.Color(0x1a2a44), // steel blue
-  new THREE.Color(0x3a1a24), // oxide red
+  new THREE.Color(0x7a8596), // metallic silver
+  new THREE.Color(0x3a4d6b), // pearl slate blue
+  new THREE.Color(0x5e2430), // deep burgundy
+  new THREE.Color(0x6b5338), // metallic bronze
+  new THREE.Color(0x225461), // midnight teal
+  new THREE.Color(0x3c424d), // charcoal graphite
 ];
-const CIV_UC = new THREE.Color(0x9aa3ad);   // unmarked: light gray
-const CIV_WRECK = new THREE.Color(0x14161a);
-const CIV_TAIL_DIM = new THREE.Color(0.55, 0.09, 0.12);
-const CIV_TAIL_BRIGHT = new THREE.Color(2.0, 0.18, 0.22);
-const CIV_TAIL_OFF = new THREE.Color(0.06, 0.05, 0.05);
-const BAND_ON = new THREE.Color(1.15, 1.3, 1.5);
-const BAND_OFF = new THREE.Color(0.06, 0.07, 0.09);
+const CIV_UC = new THREE.Color(0x9ca5b2);   // unmarked: silver-gray
+const CIV_WRECK = new THREE.Color(0x1a1d24);
+const CIV_TAIL_DIM = new THREE.Color(0.55, 0.08, 0.10);
+const CIV_TAIL_BRIGHT = new THREE.Color(1.18, 0.16, 0.18);
+const CIV_TAIL_OFF = new THREE.Color(0.08, 0.07, 0.07);
+const BAND_OFF = new THREE.Color(0.10, 0.12, 0.15);
 
 // per-type wheel dims: [radius, halfWidth]. Axle x-offset is computed from
 // the body width (+ poke) so tires visibly protrude and read as wheels.
@@ -53,17 +73,42 @@ function cbox(w: number, h: number, d: number, x: number, y: number, z: number, 
   return geo;
 }
 
+// reusable sculpted vehicle extrude helper: (z, y) side-profile points -> beveled 3D body facing +Z
+function extrudeProfile(pts: [number, number][], width: number, bevel = true): THREE.ExtrudeGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) shape.lineTo(pts[i][0], pts[i][1]);
+  shape.closePath();
+  const depth = Math.max(0.2, width - (bevel ? 0.14 : 0));
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth,
+    bevelEnabled: bevel,
+    bevelThickness: bevel ? 0.07 : 0,
+    bevelSize: bevel ? 0.05 : 0,
+    bevelSegments: bevel ? 2 : 1,
+  });
+  geo.rotateY(-Math.PI / 2);
+  geo.translate(depth / 2, 0, 0);
+  return geo;
+}
+
 export class VehicleMeshes {
   private bodies = new Map<PoliceType, THREE.InstancedMesh>();
   private cabins = new Map<PoliceType, THREE.InstancedMesh>();
-  private bars = new Map<PoliceType, THREE.InstancedMesh>();
+  private barsL = new Map<PoliceType, THREE.InstancedMesh>();
+  private barsR = new Map<PoliceType, THREE.InstancedMesh>();
   private pushes = new Map<PoliceType, THREE.InstancedMesh>();
   private bands = new Map<PoliceType, THREE.InstancedMesh>();
   private lights = new Map<PoliceType, THREE.InstancedMesh>();
   private wheelsMesh!: THREE.InstancedMesh;
   private freeSlots = new Map<PoliceType, number[]>();
-  private lastSyncT = 0;
   private tmpE = new THREE.Euler(0, 0, 0, 'YXZ');
+
+  // dynamic red/blue police siren lights (pooled for closest units)
+  private sirenLights: THREE.PointLight[] = [];
+  private nearSirenCops: (PoliceEnt | null)[] = [null, null, null, null];
+  private nearSirenDists: number[] = [Infinity, Infinity, Infinity, Infinity];
+  sirenLightsEnabled = true;
 
   private drones!: THREE.InstancedMesh;
   private shadows!: THREE.InstancedMesh;
@@ -75,26 +120,41 @@ export class VehicleMeshes {
   private tmpQ2 = new THREE.Quaternion();
   private up = new THREE.Vector3(0, 1, 0);
   private flat = new THREE.Vector3(0, 0, 1);
+  private axisX = new THREE.Vector3(1, 0, 0);
+  private axisZ = new THREE.Vector3(0, 0, 1);
 
   // player car visuals
   playerGroup: THREE.Group;
+  private curCarProfile: CarProfile = 'wedge';
+  private customPaintHex = 0x1a2436;
+  private customNeonHex = 0x00f0ff;
+  private customFlameHex = 0x66e6ff;
   private pWheels: THREE.Mesh[] = [];
   private pHeadSpots: THREE.SpotLight[] = [];
+  private pShellMat!: THREE.MeshPhysicalMaterial;
   private pBrakeMat!: THREE.MeshStandardMaterial;
   private pHeadMat!: THREE.MeshStandardMaterial;
   private pStripMat!: THREE.MeshBasicMaterial;
   private pNitroMat!: THREE.MeshBasicMaterial;
   private pUnderMat!: THREE.MeshBasicMaterial;
+  private pDiscMat!: THREE.MeshBasicMaterial;
   private pBrakeGlow!: THREE.Sprite;
   private pFlames: THREE.Mesh[] = [];
 
-  // helicopter
-  heliGroup: THREE.Group;
-  private heliRotor!: THREE.Mesh;
-  private heliTailRotor!: THREE.Mesh;
-  private heliStrip!: THREE.Mesh;
-  private heliSpot!: THREE.SpotLight;
-  private heliCone!: THREE.Mesh;
+  // Gauntlet checkpoint beacon
+  private cpGroup!: THREE.Group;
+  private cpInner!: THREE.Mesh;
+  private cpBeam!: THREE.Mesh;
+
+  // helicopters (pool of 2 for Heat 5+ air support)
+  private heliUnits: {
+    group: THREE.Group;
+    rotor: THREE.Mesh;
+    tailRotor: THREE.Mesh;
+    strip: THREE.Mesh;
+    spot: THREE.SpotLight;
+    cone: THREE.Mesh;
+  }[] = [];
   heliLightOn = false;
 
   // spike strips (deployable tire-shredder lines)
@@ -102,10 +162,11 @@ export class VehicleMeshes {
   private freeSpikeSlots: number[] = [];
   private spikeQ = new THREE.Quaternion();
 
-  // civilian traffic (body + cabin + tail glow, instanced paint)
+  // civilian traffic (body + cabin + tail glow + headlights, instanced paint)
   private civBody!: THREE.InstancedMesh;
   private civCabin!: THREE.InstancedMesh;
   private civTail!: THREE.InstancedMesh;
+  private civHead!: THREE.InstancedMesh;
   private civWheelSpin = 0;
 
   constructor(scene: THREE.Scene) {
@@ -115,62 +176,112 @@ export class VehicleMeshes {
     this.buildSpikes(scene);
     this.buildTraffic(scene);
     this.playerGroup = this.buildPlayer(scene);
-    this.heliGroup = this.buildHeli(scene);
+    this.heliUnits.push(this.buildHeli(scene), this.buildHeli(scene));
+    this.buildCheckpoint(scene);
   }
 
   // ------------------------------------------------------------------
   private buildPolice(scene: THREE.Scene): void {
     const types: PoliceType[] = ['SEDAN', 'INTERCEPTOR', 'SUV', 'SUPER', 'TRUCK'];
-    const bodyMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff, metalness: 0.7, roughness: 0.32, envMapIntensity: 0.7,
+    const bodyMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff, metalness: 0.62, roughness: 0.28, clearcoat: 0.72, clearcoatRoughness: 0.18, envMapIntensity: 1.05,
     });
     const cabinMat = new THREE.MeshStandardMaterial({
-      color: 0x3a4356, metalness: 0.35, roughness: 0.5, emissive: 0x1a2233, emissiveIntensity: 0.5,
+      color: 0x0c131d, metalness: 0.9, roughness: 0.12, envMapIntensity: 1.35,
     });
-    const barMat = new THREE.MeshBasicMaterial({ color: 0xffffff }); // per-instance color
+    const barMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     const lightMat = new THREE.MeshBasicMaterial({ color: 0xffffff, vertexColors: true });
     const pushMat = new THREE.MeshStandardMaterial({
-      color: 0x0a0d14, metalness: 0.8, roughness: 0.45,
+      color: 0x161c26, metalness: 0.75, roughness: 0.42,
     });
-    const bandMat = new THREE.MeshBasicMaterial({ color: 0xffffff }); // per-instance color
+    const bandMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff, metalness: 0.35, roughness: 0.4,
+    });
+
+    // sculpted side silhouettes per police class: [bodyPts, cabinPts, roofY, barZ, pushY, hlY]
+    const specs: Record<PoliceType, {
+      body: [number, number][];
+      cab: [number, number][];
+      roofY: number; barZ: number; pushY: number; hlY: number;
+    }> = {
+      SEDAN: {
+        body: [[-2.45, 0.34], [2.42, 0.34], [2.48, 0.66], [1.28, 0.92], [0.68, 1.52], [-0.88, 1.52], [-1.72, 1.02], [-2.45, 0.92]],
+        cab:  [[-1.62, 1.02], [1.15, 0.94], [0.62, 1.48], [-0.82, 1.48]],
+        roofY: 1.52, barZ: -0.10, pushY: 0.62, hlY: 0.74,
+      },
+      INTERCEPTOR: {
+        body: [[-2.52, 0.30], [2.52, 0.30], [2.58, 0.56], [1.22, 0.84], [0.55, 1.38], [-0.95, 1.38], [-2.12, 0.98], [-2.54, 0.90]],
+        cab:  [[-1.78, 0.98], [1.08, 0.86], [0.50, 1.34], [-0.88, 1.34]],
+        roofY: 1.38, barZ: -0.18, pushY: 0.55, hlY: 0.66,
+      },
+      SUV: {
+        body: [[-2.75, 0.46], [2.72, 0.46], [2.76, 0.96], [1.55, 1.18], [0.95, 2.02], [-2.35, 2.02], [-2.75, 1.52]],
+        cab:  [[-2.25, 1.24], [1.38, 1.20], [0.88, 1.96], [-2.22, 1.96]],
+        roofY: 2.02, barZ: -0.05, pushY: 0.86, hlY: 1.02,
+      },
+      SUPER: {
+        body: [[-2.45, 0.24], [2.45, 0.24], [2.52, 0.42], [1.25, 0.68], [0.45, 1.18], [-0.72, 1.20], [-2.05, 0.88], [-2.45, 0.82]],
+        cab:  [[-1.65, 0.86], [1.08, 0.70], [0.40, 1.14], [-0.68, 1.16]],
+        roofY: 1.20, barZ: -0.15, pushY: 0.45, hlY: 0.56,
+      },
+      TRUCK: {
+        body: [[-3.95, 0.54], [3.85, 0.54], [3.95, 1.48], [2.45, 1.72], [1.75, 2.75], [-3.90, 2.75]],
+        cab:  [[0.40, 1.76], [2.25, 1.76], [1.68, 2.66], [0.40, 2.66]],
+        roofY: 2.75, barZ: 1.10, pushY: 1.08, hlY: 1.32,
+      },
+    };
 
     for (const t of types) {
       const def = POLICE_TYPES[t];
       const cap = POLICE_POOL_CAP[t];
-      // NOTE: geometries are translated so the car sits ON the ground (y=0).
-      // LIFT keeps the underside above the wheel line so tires are visible.
-      const LIFT = 0.42;
-      // body: lower volume from LIFT .. LIFT + h*0.72
-      const bodyGeo = new THREE.BoxGeometry(def.w, def.h * 0.72, def.l);
-      bodyGeo.translate(0, def.h * 0.36 + LIFT, 0);
+      const sp = specs[t];
+
+      const bodyGeo = extrudeProfile(sp.body, def.w, true);
       const body = new THREE.InstancedMesh(bodyGeo, bodyMat.clone(), cap);
-      // cabin: from body top upward
-      const cabinGeo = new THREE.BoxGeometry(def.w * 0.82, def.h * 0.45, def.l * 0.4);
-      cabinGeo.translate(0, def.h * 0.72 + def.h * 0.225 + LIFT, 0);
+      const cabinGeo = extrudeProfile(sp.cab, def.w * 0.82, true);
       const cabin = new THREE.InstancedMesh(cabinGeo, cabinMat, cap);
-      // lightbar on the cabin roof
-      const barGeo = new THREE.BoxGeometry(def.w * 0.9, 0.16, 0.42);
-      barGeo.translate(0, def.h * 1.17 + 0.08 + LIFT, def.l * 0.12);
-      const bar = new THREE.InstancedMesh(barGeo, barMat, cap);
-      // front push bar (ram guard)
-      const pushGeo = new THREE.BoxGeometry(def.w * 0.68, 0.34, 0.24);
-      pushGeo.translate(0, def.h * 0.34 + LIFT, def.l / 2 + 0.1);
+
+      const podW = def.w * 0.36;
+      const podOff = def.w * 0.19;
+      const barLGeo = new THREE.BoxGeometry(podW, 0.14, 0.34);
+      barLGeo.translate(-podOff, sp.roofY + 0.10, sp.barZ);
+      const barL = new THREE.InstancedMesh(barLGeo, barMat, cap);
+
+      const barRGeo = new THREE.BoxGeometry(podW, 0.14, 0.34);
+      barRGeo.translate(podOff, sp.roofY + 0.10, sp.barZ);
+      const barR = new THREE.InstancedMesh(barRGeo, barMat, cap);
+
+      const pushW = t === 'TRUCK' ? def.w * 0.92 : def.w * 0.64;
+      const pushH = t === 'TRUCK' ? 0.68 : 0.32;
+      const pushGeo = mergeGeometries([
+        new THREE.BoxGeometry(pushW, pushH, t === 'TRUCK' ? 0.40 : 0.20).translate(0, sp.pushY, def.l / 2 + 0.10),
+        new THREE.BoxGeometry(def.w * 0.08, 0.13, 0.36).translate(0, sp.roofY + 0.095, sp.barZ),
+      ])!;
       const push = new THREE.InstancedMesh(pushGeo, pushMat, cap);
-      // side glow band (pokes out both sides of the body)
-      const bandGeo = new THREE.BoxGeometry(def.w + 0.07, 0.1, def.l * 0.52);
-      bandGeo.translate(0, def.h * 0.42 + LIFT, -def.l * 0.06);
+
+      const bandParts: THREE.BufferGeometry[] = [
+        new THREE.BoxGeometry(def.w + 0.04, 0.12, def.l * 0.50).translate(0, sp.pushY + 0.14, -def.l * 0.06),
+      ];
+      if (t === 'SUPER') {
+        bandParts.push(new THREE.BoxGeometry(def.w * 0.94, 0.06, 0.34).translate(0, sp.roofY + 0.02, -def.l * 0.43));
+      }
+      const bandGeo = bandParts.length === 1 ? bandParts[0] : mergeGeometries(bandParts)!;
       const band = new THREE.InstancedMesh(bandGeo, bandMat, cap);
 
       body.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
+      barL.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
+      barR.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
       band.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
 
-      // head + tail light geometry (white front pair, red rear pair) - one mesh,
-      // vertex colors only (no instanceColor) so all units light up identically
+      // crisp, non-blinding headlights and taillights
+      const hlR = t === 'TRUCK' ? 1.22 : 1.05;
+      const hlG = t === 'TRUCK' ? 0.88 : 0.98;
+      const hlB = t === 'TRUCK' ? 0.38 : 0.86;
       const lightGeo = mergeGeometries([
-        cbox(0.44, 0.13, 0.08, -def.w * 0.34, def.h * 0.46 + 0.42, def.l / 2 + 0.02, 1.7, 1.62, 1.35),
-        cbox(0.44, 0.13, 0.08, def.w * 0.34, def.h * 0.46 + 0.42, def.l / 2 + 0.02, 1.7, 1.62, 1.35),
-        cbox(0.3, 0.1, 0.06, -def.w * 0.34, def.h * 0.46 + 0.42, -def.l / 2 - 0.02, 1.9, 0.18, 0.25),
-        cbox(0.3, 0.1, 0.06, def.w * 0.34, def.h * 0.46 + 0.42, -def.l / 2 - 0.02, 1.9, 0.18, 0.25),
+        cbox(0.40, 0.12, 0.08, -def.w * 0.32, sp.hlY, def.l / 2 + 0.03, hlR, hlG, hlB),
+        cbox(0.40, 0.12, 0.08, def.w * 0.32, sp.hlY, def.l / 2 + 0.03, hlR, hlG, hlB),
+        cbox(0.32, 0.10, 0.06, -def.w * 0.32, sp.hlY + 0.04, -def.l / 2 - 0.02, 1.12, 0.14, 0.16),
+        cbox(0.32, 0.10, 0.06, def.w * 0.32, sp.hlY + 0.04, -def.l / 2 - 0.02, 1.12, 0.14, 0.16),
       ])!;
       const lights = new THREE.InstancedMesh(lightGeo, lightMat, cap);
       lights.frustumCulled = false;
@@ -178,14 +289,15 @@ export class VehicleMeshes {
       scene.add(lights);
       this.lights.set(t, lights);
 
-      for (const m of [body, cabin, bar, push, band]) {
+      for (const m of [body, cabin, barL, barR, push, band]) {
         m.frustumCulled = false;
         m.matrixAutoUpdate = false;
         scene.add(m);
       }
       this.bodies.set(t, body);
       this.cabins.set(t, cabin);
-      this.bars.set(t, bar);
+      this.barsL.set(t, barL);
+      this.barsR.set(t, barR);
       this.pushes.set(t, push);
       this.bands.set(t, band);
       const slots: number[] = [];
@@ -193,19 +305,25 @@ export class VehicleMeshes {
       this.freeSlots.set(t, slots);
     }
 
-    // ---- shared wheel fleet: one InstancedMesh for every police wheel ----
-    const wGeo = new THREE.CylinderGeometry(1, 1, 1, 9);
-    wGeo.rotateZ(Math.PI / 2); // axle along local X
-    // bright enough to read on dark asphalt (catches neon env reflections)
+    // ---- shared wheel fleet: one InstancedMesh for every police & traffic wheel ----
+    const wGeo = new THREE.CylinderGeometry(1, 1, 1, 10);
+    wGeo.rotateZ(Math.PI / 2);
     const wMat = new THREE.MeshStandardMaterial({
-      color: 0x606a7c, metalness: 0.75, roughness: 0.42, envMapIntensity: 1.25,
-      emissive: 0x1a2030, emissiveIntensity: 0.55,
+      color: 0x383f4d, metalness: 0.55, roughness: 0.48, envMapIntensity: 0.9,
     });
     this.wheelsMesh = new THREE.InstancedMesh(wGeo, wMat, 1100);
     this.wheelsMesh.frustumCulled = false;
     this.wheelsMesh.count = 0;
     this.wheelsMesh.matrixAutoUpdate = false;
     scene.add(this.wheelsMesh);
+
+    // pooled dynamic siren point lights (soft red/blue ambience, non-blinding)
+    for (let i = 0; i < 4; i++) {
+      const l = new THREE.PointLight(0xff2845, 0, 26, 2);
+      l.position.set(0, -20, 0);
+      scene.add(l);
+      this.sirenLights.push(l);
+    }
   }
 
   allocSlot(type: PoliceType): number {
@@ -221,16 +339,16 @@ export class VehicleMeshes {
   // spike strips: flat amber strip with a row of bright steel teeth
   // ------------------------------------------------------------------
   private buildSpikes(scene: THREE.Scene): void {
-    // unit geometry: 1m wide (across travel) x 18m long (spanning the road)
-    const LEN = 18;
+    // unit geometry: 1m wide (across travel) x 24m long (spanning the 25m wide roads)
+    const LEN = 24;
     const parts: THREE.BufferGeometry[] = [];
     parts.push(cbox(1, 0.035, LEN, 0, 0.02, 0, 0.16, 0.14, 0.2)); // dark base plate
-    for (let i = 0; i < 15; i++) {
-      const off = -LEN / 2 + 0.6 + i * ((LEN - 1.2) / 14);
+    for (let i = 0; i < 20; i++) {
+      const off = -LEN / 2 + 0.6 + i * ((LEN - 1.2) / 19);
       const row = (i % 2 === 0) ? -0.3 : 0.3;
-      // bright amber steel teeth (HDR so bloom catches them)
-      parts.push(cbox(0.1, 0.17, 0.1, row, 0.1, off, 2.4, 1.5, 0.25));
-      parts.push(cbox(0.07, 0.1, 0.07, -row, 0.06, off + 0.45, 1.6, 1.1, 0.2));
+      // bright amber steel teeth
+      parts.push(cbox(0.1, 0.17, 0.1, row, 0.1, off, 1.5, 1.0, 0.22));
+      parts.push(cbox(0.07, 0.1, 0.07, -row, 0.06, off + 0.45, 1.15, 0.8, 0.18));
     }
     const geo = mergeGeometries(parts)!;
     const mat = new THREE.MeshBasicMaterial({ vertexColors: true });
@@ -266,18 +384,22 @@ export class VehicleMeshes {
   }
 
   // ------------------------------------------------------------------
-  syncPolice(list: PoliceEnt[], time: number, reducedFlash: boolean, px = 0, pz = 0): void {
+  syncPolice(list: PoliceEnt[], time: number, dt: number, reducedFlash: boolean, px = 0, pz = 0): void {
     const counts = new Map<PoliceType, number>();
     for (const t of this.bodies.keys()) counts.set(t, 0);
-    const dt = Math.min(0.1, Math.max(0, time - this.lastSyncT));
-    this.lastSyncT = time;
     let wheelCount = 0;
+    const sMax = this.sirenLights.length;
+    for (let s = 0; s < sMax; s++) {
+      this.nearSirenCops[s] = null;
+      this.nearSirenDists[s] = 65; // max range (m)
+    }
 
     for (const p of list) {
       if (!p.active || p.state === 'GONE') continue;
       const body = this.bodies.get(p.type)!;
       const cabin = this.cabins.get(p.type)!;
-      const bar = this.bars.get(p.type)!;
+      const barL = this.barsL.get(p.type)!;
+      const barR = this.barsR.get(p.type)!;
       const push = this.pushes.get(p.type)!;
       const band = this.bands.get(p.type)!;
       const lights = this.lights.get(p.type)!;
@@ -287,7 +409,7 @@ export class VehicleMeshes {
 
       if (p.hidden) {
         const zero = this.tmpM4.makeScale(0.0001, 0.0001, 0.0001);
-        body.setMatrixAt(i, zero); cabin.setMatrixAt(i, zero); bar.setMatrixAt(i, zero);
+        body.setMatrixAt(i, zero); cabin.setMatrixAt(i, zero); barL.setMatrixAt(i, zero); barR.setMatrixAt(i, zero);
         push.setMatrixAt(i, zero); band.setMatrixAt(i, zero); lights.setMatrixAt(i, zero);
         continue;
       }
@@ -302,7 +424,8 @@ export class VehicleMeshes {
       this.tmpM4.compose(this.tmpP, this.tmpQ, this.tmpS);
       body.setMatrixAt(i, this.tmpM4);
       cabin.setMatrixAt(i, this.tmpM4);
-      bar.setMatrixAt(i, this.tmpM4);
+      barL.setMatrixAt(i, this.tmpM4);
+      barR.setMatrixAt(i, this.tmpM4);
       push.setMatrixAt(i, this.tmpM4);
       band.setMatrixAt(i, this.tmpM4);
       lights.setMatrixAt(i, wrecked ? this.tmpM4.makeScale(0.0001, 0.0001, 0.0001) : this.tmpM4);
@@ -312,6 +435,7 @@ export class VehicleMeshes {
       if (!wrecked && dPlayer < 175 && wheelCount < 1096) {
         const [rad, halfW] = WHEEL_DIM[p.type];
         const axleX = POLICE_TYPES[p.type].w / 2 + 0.02; // poke outside the silhouette
+        const zOff = POLICE_TYPES[p.type].l * 0.33;
         p.wheelSpin += (p.speed / rad) * dt;
         const sinH = Math.sin(p.heading), cosH = Math.cos(p.heading);
         // front wheels visibly steer toward the AI's target heading when close
@@ -325,7 +449,7 @@ export class VehicleMeshes {
         for (let wI = 0; wI < 4; wI++) {
           const front = wI < 2;
           const lx = (wI % 2 === 0 ? -axleX : axleX);
-          const lz = front ? 1.66 : -1.66;
+          const lz = front ? zOff : -zOff;
           // local -> world
           const wx = p.x + sinH * lz + cosH * lx;
           const wz = p.z + cosH * lz - sinH * lx;
@@ -341,16 +465,56 @@ export class VehicleMeshes {
       // instance colors
       if (wrecked) {
         body.setColorAt(i, WRECK_COLOR);
-        bar.setColorAt(i, OFF);
+        barL.setColorAt(i, OFF);
+        barR.setColorAt(i, OFF);
         band.setColorAt(i, BAND_OFF);
       } else {
-        body.setColorAt(i, BODY_COLOR);
-        // flashing lightbar: alternate red / blue
-        const rate = reducedFlash ? 2.2 : 7;
-        const on = Math.sin(time * rate + p.flashPhase) > 0;
-        bar.setColorAt(i, on ? RED : BLUE);
-        band.setColorAt(i, BAND_ON);
+        body.setColorAt(i, BODY_COLORS[p.type]);
+        // iconic split dual-color police lightbar with smooth alternating LED crossfade
+        const rate = reducedFlash ? 1.8 : 4.2;
+        const mix = 0.5 + 0.5 * Math.sin(time * rate + p.flashPhase);
+        if (p.role === 'RHINO') {
+          SCRATCH_BAR_L.lerpColors(OFF, RHINO_BAR, mix);
+          SCRATCH_BAR_R.lerpColors(OFF, RED, 1 - mix);
+        } else if (p.type === 'SUPER') {
+          SCRATCH_BAR_L.lerpColors(OFF, GOLD_BAR, mix);
+          SCRATCH_BAR_R.lerpColors(OFF, MAG_BAR, 1 - mix);
+        } else {
+          SCRATCH_BAR_L.lerpColors(OFF, RED, mix);
+          SCRATCH_BAR_R.lerpColors(OFF, BLUE, 1 - mix);
+        }
+        barL.setColorAt(i, SCRATCH_BAR_L);
+        barR.setColorAt(i, SCRATCH_BAR_R);
+        band.setColorAt(i, BAND_COLORS[p.type]);
+
+        // track closest units for live siren point lights
+        if (this.sirenLightsEnabled && dPlayer < this.nearSirenDists[sMax - 1]) {
+          let pos = sMax - 1;
+          while (pos > 0 && dPlayer < this.nearSirenDists[pos - 1]) {
+            this.nearSirenDists[pos] = this.nearSirenDists[pos - 1];
+            this.nearSirenCops[pos] = this.nearSirenCops[pos - 1];
+            pos--;
+          }
+          this.nearSirenDists[pos] = dPlayer;
+          this.nearSirenCops[pos] = p;
+        }
       }
+    }
+
+    // update dynamic siren PointLights (soft crossfade, capped intensity)
+    for (let s = 0; s < sMax; s++) {
+      const l = this.sirenLights[s];
+      const cp = this.nearSirenCops[s];
+      if (!this.sirenLightsEnabled || !cp) {
+        l.intensity = 0;
+        continue;
+      }
+      const rate = reducedFlash ? 1.8 : 3.6;
+      const mix = 0.5 + 0.5 * Math.sin(time * rate + cp.flashPhase);
+      l.position.set(cp.x, cp.y + 2.4, cp.z);
+      l.color.lerpColors(SCRATCH_SIREN_BLUE, SCRATCH_SIREN_RED, mix);
+      const fade = 1 - this.nearSirenDists[s] / 65;
+      l.intensity = fade * (reducedFlash ? 9 : 16);
     }
 
     this.wheelsMesh.count = wheelCount;
@@ -358,50 +522,63 @@ export class VehicleMeshes {
 
     for (const [t, body] of this.bodies) {
       const cabin = this.cabins.get(t)!;
-      const bar = this.bars.get(t)!;
+      const barL = this.barsL.get(t)!;
+      const barR = this.barsR.get(t)!;
       const push = this.pushes.get(t)!;
       const band = this.bands.get(t)!;
       const lights = this.lights.get(t)!;
       const n = counts.get(t)!;
-      body.count = n; cabin.count = n; bar.count = n; push.count = n; band.count = n; lights.count = n;
+      body.count = n; cabin.count = n; barL.count = n; barR.count = n; push.count = n; band.count = n; lights.count = n;
       body.instanceMatrix.needsUpdate = true;
       cabin.instanceMatrix.needsUpdate = true;
-      bar.instanceMatrix.needsUpdate = true;
+      barL.instanceMatrix.needsUpdate = true;
+      barR.instanceMatrix.needsUpdate = true;
       push.instanceMatrix.needsUpdate = true;
       band.instanceMatrix.needsUpdate = true;
       lights.instanceMatrix.needsUpdate = true;
       if (body.instanceColor) body.instanceColor.needsUpdate = true;
-      if (bar.instanceColor) bar.instanceColor.needsUpdate = true;
+      if (barL.instanceColor) barL.instanceColor.needsUpdate = true;
+      if (barR.instanceColor) barR.instanceColor.needsUpdate = true;
       if (band.instanceColor) band.instanceColor.needsUpdate = true;
     }
   }
 
   // ------------------------------------------------------------------
-  // civilian traffic: instanced budget cars with per-instance paint
+  // civilian traffic: sculpted modern sedans with realistic automotive paints
   // ------------------------------------------------------------------
   private buildTraffic(scene: THREE.Scene): void {
     const CAP = 64;
-    const bodyMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff, metalness: 0.55, roughness: 0.42, envMapIntensity: 0.55,
+    const bodyMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff, metalness: 0.6, roughness: 0.30, clearcoat: 0.65, clearcoatRoughness: 0.16, envMapIntensity: 0.95,
     });
     const cabinMat = new THREE.MeshStandardMaterial({
-      color: 0x0c1018, metalness: 0.4, roughness: 0.5, emissive: 0x0a0e16, emissiveIntensity: 0.6,
+      color: 0x0b121c, metalness: 0.9, roughness: 0.12, envMapIntensity: 1.35,
     });
-    // body: low sedan silhouette, sits on the ground
-    const bodyGeo = new THREE.BoxGeometry(2.0, 0.95, 4.4);
-    bodyGeo.translate(0, 0.62, 0);
+    const bodyGeo = extrudeProfile(
+      [[-2.20, 0.28], [2.20, 0.28], [2.26, 0.58], [1.20, 0.78], [0.60, 1.32], [-0.82, 1.34], [-1.64, 0.92], [-2.22, 0.82]],
+      1.96, true
+    );
     this.civBody = new THREE.InstancedMesh(bodyGeo, bodyMat, CAP);
-    const cabinGeo = new THREE.BoxGeometry(1.72, 0.6, 2.1);
-    cabinGeo.translate(0, 1.38, -0.15);
+    const cabinGeo = extrudeProfile(
+      [[-1.48, 0.92], [1.08, 0.82], [0.54, 1.28], [-0.78, 1.30]],
+      1.66, true
+    );
     this.civCabin = new THREE.InstancedMesh(cabinGeo, cabinMat, CAP);
-    // tail glow strip (brake lights): per-instance color
-    const tailGeo = new THREE.BoxGeometry(1.5, 0.09, 0.05);
-    tailGeo.translate(0, 0.72, -2.21);
+    // sleek taillight bar (per-instance color)
+    const tailGeo = mergeGeometries([
+      new THREE.BoxGeometry(0.46, 0.10, 0.06).translate(-0.62, 0.70, -2.24),
+      new THREE.BoxGeometry(0.46, 0.10, 0.06).translate(0.62, 0.70, -2.24),
+    ])!;
     this.civTail = new THREE.InstancedMesh(tailGeo, new THREE.MeshBasicMaterial({ color: 0xffffff }), CAP);
+    const headGeo = mergeGeometries([
+      cbox(0.36, 0.10, 0.06, -0.64, 0.62, 2.24, 1.04, 0.96, 0.82),
+      cbox(0.36, 0.10, 0.06, 0.64, 0.62, 2.24, 1.04, 0.96, 0.82),
+    ])!;
+    this.civHead = new THREE.InstancedMesh(headGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, vertexColors: true }), CAP);
 
     this.civBody.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(CAP * 3), 3);
     this.civTail.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(CAP * 3), 3);
-    for (const m of [this.civBody, this.civCabin, this.civTail]) {
+    for (const m of [this.civBody, this.civCabin, this.civTail, this.civHead]) {
       m.frustumCulled = false;
       m.matrixAutoUpdate = false;
       m.count = 0;
@@ -411,6 +588,7 @@ export class VehicleMeshes {
 
   syncTraffic(list: TrafficEnt[], px = 0, pz = 0, dt = 0.05): void {
     const paints = CIV_PAINTS;
+    this.civWheelSpin += (18 / 0.36) * dt;
     let i = 0;
     let wheelCount = this.wheelsMesh.count; // append to the shared wheel fleet
     for (const e of list) {
@@ -421,8 +599,14 @@ export class VehicleMeshes {
       this.tmpM4.compose(this.tmpP, this.tmpQ, this.tmpS);
       this.civBody.setMatrixAt(i, this.tmpM4);
       this.civCabin.setMatrixAt(i, this.tmpM4);
-      if (e.wrecked) this.civTail.setMatrixAt(i, this.tmpM4.makeScale(0.0001, 0.0001, 0.0001));
-      else this.civTail.setMatrixAt(i, this.tmpM4);
+      if (e.wrecked) {
+        const zero = this.tmpM4.makeScale(0.0001, 0.0001, 0.0001);
+        this.civTail.setMatrixAt(i, zero);
+        this.civHead.setMatrixAt(i, zero);
+      } else {
+        this.civTail.setMatrixAt(i, this.tmpM4);
+        this.civHead.setMatrixAt(i, this.tmpM4);
+      }
 
       this.civBody.setColorAt(i, e.wrecked ? CIV_WRECK : (e.undercover ? CIV_UC : paints[e.colorIdx]));
       this.civTail.setColorAt(i, e.wrecked ? CIV_TAIL_OFF : (e.brake || e.panic > 0.5 ? CIV_TAIL_BRIGHT : CIV_TAIL_DIM));
@@ -430,7 +614,6 @@ export class VehicleMeshes {
       // wheels for near cars only
       const dPlayer = Math.hypot(e.x - px, e.z - pz);
       if (!e.wrecked && dPlayer < 140 && wheelCount < 1090) {
-        this.civWheelSpin += (e.speed / 0.36) * dt;
         const sinH = Math.sin(e.heading), cosH = Math.cos(e.heading);
         const axleX = 1.02;
         for (let wI = 0; wI < 4; wI++) {
@@ -452,9 +635,11 @@ export class VehicleMeshes {
     this.civBody.count = i;
     this.civCabin.count = i;
     this.civTail.count = i;
+    this.civHead.count = i;
     this.civBody.instanceMatrix.needsUpdate = true;
     this.civCabin.instanceMatrix.needsUpdate = true;
     this.civTail.instanceMatrix.needsUpdate = true;
+    this.civHead.instanceMatrix.needsUpdate = true;
     if (this.civBody.instanceColor) this.civBody.instanceColor.needsUpdate = true;
     if (this.civTail.instanceColor) this.civTail.instanceColor.needsUpdate = true;
     this.wheelsMesh.count = wheelCount;
@@ -479,7 +664,7 @@ export class VehicleMeshes {
     for (const d of list) {
       if (!d.active) continue;
       this.tmpQ.setFromAxisAngle(this.up, Math.atan2(d.vx, d.vz));
-      this.tmpQ2.setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.6);
+      this.tmpQ2.setFromAxisAngle(this.axisX, 0.6);
       this.tmpQ.multiply(this.tmpQ2);
       this.tmpP.set(d.x, d.y, d.z);
       this.tmpS.set(1, 1, 1);
@@ -503,12 +688,12 @@ export class VehicleMeshes {
     scene.add(this.shadows);
   }
 
-  // shadowList: [x, z, scale][]
-  syncShadows(list: { x: number; z: number; s: number }[]): void {
+  // shadowList: { x, z, s, y? }[]
+  syncShadows(list: { x: number; z: number; s: number; y?: number }[]): void {
     let n = 0;
     for (const it of list) {
       this.tmpM4.makeScale(it.s, 1, it.s);
-      this.tmpM4.setPosition(it.x, 0.06, it.z);
+      this.tmpM4.setPosition(it.x, (it.y ?? 0) + 0.06, it.z);
       this.shadows.setMatrixAt(n, this.tmpM4);
       n++;
       if (n >= 300) break;
@@ -518,129 +703,192 @@ export class VehicleMeshes {
   }
 
   // ------------------------------------------------------------------
-  // PLAYER SUPERCAR: extruded fastback wedge + aero kit + neon lighting
+  // PLAYER CARS: 5 distinct procedural silhouettes + live customization
   // ------------------------------------------------------------------
   private buildPlayer(scene: THREE.Scene): THREE.Group {
     const g = new THREE.Group();
+    this.populatePlayerGroup(g, this.curCarProfile);
+    scene.add(g);
+    return g;
+  }
 
-    // shared neon strip material (flanks + skirt LEDs + front bar)
-    this.pStripMat = new THREE.MeshBasicMaterial({ color: 0x00f0ff });
+  applyPlayerStyle(car: CarDef, paintHex: number, neonHex: number, flameHex: number): void {
+    this.customPaintHex = paintHex;
+    this.customNeonHex = neonHex;
+    this.customFlameHex = flameHex;
+    if (car.profile !== this.curCarProfile) {
+      this.curCarProfile = car.profile;
+      this.populatePlayerGroup(this.playerGroup, car.profile);
+    }
+    this.pShellMat.color.setHex(paintHex);
+    this.pStripMat.color.setHex(neonHex);
+    this.pUnderMat.color.setHex(neonHex);
+    this.pNitroMat.color.setHex(flameHex);
+  }
 
-    const shellMat = new THREE.MeshStandardMaterial({
-      color: 0x1a2436, metalness: 0.85, roughness: 0.26, envMapIntensity: 1.6,
+  private populatePlayerGroup(g: THREE.Group, profile: CarProfile): void {
+    g.clear();
+    this.pWheels.length = 0;
+    this.pHeadSpots.length = 0;
+    this.pFlames.length = 0;
+
+    this.pStripMat = new THREE.MeshBasicMaterial({ color: this.customNeonHex });
+    this.pShellMat = new THREE.MeshPhysicalMaterial({
+      color: this.customPaintHex, metalness: 0.68, roughness: 0.20,
+      clearcoat: 0.95, clearcoatRoughness: 0.08, envMapIntensity: 1.55,
     });
+    const shellMat = this.pShellMat;
     const carbonMat = new THREE.MeshStandardMaterial({
-      color: 0x07090e, metalness: 0.6, roughness: 0.55,
+      color: 0x10141c, metalness: 0.55, roughness: 0.48,
+    });
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: 0x09111b, metalness: 0.9, roughness: 0.08, clearcoat: 1.0, clearcoatRoughness: 0.06, envMapIntensity: 1.6,
     });
 
-    // ---- extruded side-profile wedge body ----
-    // shape XY: x = length (-2.5 tail .. +2.5 nose), y = height
-    const shape = new THREE.Shape();
-    shape.moveTo(-2.5, 0.16);   // tail bottom
-    shape.lineTo(2.3, 0.16);    // floor
-    shape.lineTo(2.5, 0.26);    // nose tip
-    shape.lineTo(1.2, 0.55);    // hood
-    shape.lineTo(0.5, 0.98);    // windshield base
-    shape.lineTo(-0.6, 1.06);   // roof rear
-    shape.lineTo(-1.8, 0.9);    // fastback
-    shape.lineTo(-2.5, 0.84);   // tail top
-    shape.closePath();
-    const bodyGeo = new THREE.ExtrudeGeometry(shape, { depth: 2.2, bevelEnabled: false });
-    // shape x=length (world z), extrude z=width (world x)
-    bodyGeo.rotateY(-Math.PI / 2);        // x' = -z, z' = +x
-    bodyGeo.translate(1.1, 0, 0);        // recenter width to [-1.1, 1.1]
-    const shell = new THREE.Mesh(bodyGeo, shellMat);
-    g.add(shell);
+    const isWide = profile === 'widebody';
+    const isMuscle = profile === 'muscle';
+    const isHyper = profile === 'hyper';
+    const isStealth = profile === 'stealth';
+    const halfW = isWide ? 1.24 : isMuscle ? 1.18 : 1.1;
+    const noseZ = isHyper ? 2.75 : isStealth ? 2.68 : 2.5;
 
-    // ---- greenhouse glass ----
-    const glassMat = new THREE.MeshStandardMaterial({
-      color: 0x050a12, metalness: 1.0, roughness: 0.08, envMapIntensity: 1.8,
-    });
-    const glass = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.34, 1.35), glassMat);
-    glass.position.set(0, 0.94, -0.32);
-    g.add(glass);
+    // ---- extruded beveled side-profile body ----
+    let pts: [number, number][];
+    let cabPts: [number, number][];
+    if (isMuscle) {
+      pts = [[-2.55, 0.22], [2.45, 0.22], [2.55, 0.68], [1.0, 0.78], [0.45, 1.18], [-0.95, 1.18], [-1.85, 0.92], [-2.55, 0.90]];
+      cabPts = [[-1.65, 0.94], [0.95, 0.82], [0.42, 1.17], [-0.90, 1.17]];
+    } else if (isHyper) {
+      pts = [[-2.55, 0.14], [2.45, 0.14], [2.75, 0.22], [1.3, 0.46], [0.45, 0.90], [-0.7, 0.95], [-2.0, 0.78], [-2.55, 0.76]];
+      cabPts = [[-1.55, 0.82], [1.18, 0.50], [0.42, 0.89], [-0.66, 0.94]];
+    } else if (isStealth) {
+      pts = [[-2.55, 0.16], [2.4, 0.16], [2.68, 0.28], [1.2, 0.52], [0.45, 0.96], [-0.65, 1.02], [-2.15, 0.84], [-2.55, 0.74]];
+      cabPts = [[-1.60, 0.88], [1.10, 0.56], [0.42, 0.95], [-0.60, 1.01]];
+    } else {
+      pts = [[-2.5, 0.16], [2.3, 0.16], [2.5, 0.26], [1.2, 0.55], [0.5, 0.98], [-0.6, 1.06], [-1.8, 0.9], [-2.5, 0.84]];
+      cabPts = [[-1.55, 0.92], [1.12, 0.58], [0.46, 0.97], [-0.56, 1.05]];
+    }
+    const bodyGeo = extrudeProfile(pts, halfW * 2, true);
+    g.add(new THREE.Mesh(bodyGeo, shellMat));
 
-    // ---- aero kit ----
-    // front splitter
-    const splitter = new THREE.Mesh(new THREE.BoxGeometry(2.16, 0.07, 0.5), carbonMat);
-    splitter.position.set(0, 0.16, 2.32);
+    const glassGeo = extrudeProfile(cabPts, halfW * 1.62, true);
+    g.add(new THREE.Mesh(glassGeo, glassMat));
+
+    // ---- aero & profile-specific hardware ----
+    const splitter = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2.02, 0.08, 0.56), carbonMat);
+    splitter.position.set(0, 0.16, noseZ - 0.15);
     g.add(splitter);
-    // rear diffuser + fins
-    const diffuser = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.2, 0.5), carbonMat);
-    diffuser.position.set(0, 0.22, -2.3);
+    const diffuser = new THREE.Mesh(new THREE.BoxGeometry(halfW * 1.84, 0.22, 0.5), carbonMat);
+    diffuser.position.set(0, 0.22, -2.32);
     g.add(diffuser);
     for (const s of [-1, 0, 1]) {
-      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.16, 0.46), carbonMat);
-      fin.position.set(s * 0.55, 0.22, -2.3);
+      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.18, 0.48), carbonMat);
+      fin.position.set(s * 0.55, 0.22, -2.32);
       g.add(fin);
     }
-    // side skirts + LED
+
     for (const s of [-1, 1]) {
-      const skirt = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.11, 3.1), carbonMat);
-      skirt.position.set(s * 1.13, 0.17, -0.05);
+      const skirt = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 3.15), carbonMat);
+      skirt.position.set(s * (halfW + 0.04), 0.17, -0.05);
       g.add(skirt);
-      const led = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 2.9), this.pStripMat);
-      led.position.set(s * 1.16, 0.20, -0.05);
+      const led = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 2.95), this.pStripMat);
+      led.position.set(s * (halfW + 0.08), 0.20, -0.05);
       g.add(led);
-      // fender haunches
-      const haunch = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 1.15), shellMat);
-      haunch.position.set(s * 1.08, 0.62, -1.6);
+      const haunch = new THREE.Mesh(new THREE.BoxGeometry(isWide ? 0.34 : 0.24, 0.18, 1.25), shellMat);
+      haunch.position.set(s * (halfW + (isWide ? 0.05 : -0.02)), 0.62, -1.6);
       g.add(haunch);
-      // mirrors
       const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.08, 0.12), carbonMat);
-      mirror.position.set(s * 1.22, 0.86, 0.55);
+      mirror.position.set(s * (halfW + 0.12), isMuscle ? 0.96 : 0.86, 0.55);
       g.add(mirror);
     }
-    // hood scoop
-    const scoop = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.08, 0.85), carbonMat);
-    scoop.position.set(0, 0.52, 1.35);
-    g.add(scoop);
-    // GT wing
-    for (const s of [-1, 1]) {
-      const strut = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.3, 0.16), carbonMat);
-      strut.position.set(s * 0.72, 0.86, -2.12);
-      g.add(strut);
-      const plate = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.17, 0.5), carbonMat);
-      plate.position.set(s * 1.03, 1.05, -2.12);
-      g.add(plate);
-    }
-    const wing = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.06, 0.44), carbonMat);
-    wing.position.set(0, 1.04, -2.12);
-    wing.rotation.x = -0.13;
-    g.add(wing);
 
-    // ---- lighting ----
-    // neon strips (cyan) along the flanks
+    if (isMuscle) {
+      // supercharger blower + heavy armored front bullbar
+      const blower = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.24, 0.92), carbonMat);
+      blower.position.set(0, 0.88, 1.28);
+      g.add(blower);
+      const bullbar = new THREE.Mesh(new THREE.BoxGeometry(halfW * 1.9, 0.44, 0.28), carbonMat);
+      bullbar.position.set(0, 0.46, 2.64);
+      g.add(bullbar);
+      const ducktail = new THREE.Mesh(new THREE.BoxGeometry(halfW * 1.92, 0.16, 0.34), shellMat);
+      ducktail.position.set(0, 0.98, -2.42);
+      ducktail.rotation.x = 0.25;
+      g.add(ducktail);
+    } else if (isStealth) {
+      // twin angled stealth vertical tail fins + plasma spine
+      for (const s of [-1, 1]) {
+        const tailFin = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.54, 0.85), carbonMat);
+        tailFin.position.set(s * 0.78, 1.02, -2.1);
+        tailFin.rotation.z = s * -0.28;
+        g.add(tailFin);
+        const edge = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.48, 0.06), this.pStripMat);
+        edge.position.set(s * 0.78, 1.02, -2.52);
+        edge.rotation.z = s * -0.28;
+        g.add(edge);
+      }
+    } else {
+      // hood scoop + GT / swan-neck wing
+      const scoop = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.08, 0.88), carbonMat);
+      scoop.position.set(0, isHyper ? 0.46 : 0.52, 1.35);
+      g.add(scoop);
+      if (isHyper) {
+        const dorsal = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.22, 1.45), carbonMat);
+        dorsal.position.set(0, 0.96, -1.5);
+        g.add(dorsal);
+      }
+      const wingY = isWide ? 1.24 : 1.04;
+      const strutH = isWide ? 0.52 : 0.3;
+      for (const s of [-1, 1]) {
+        const strut = new THREE.Mesh(new THREE.BoxGeometry(0.08, strutH, 0.16), carbonMat);
+        strut.position.set(s * 0.72, wingY - strutH * 0.5, -2.12);
+        g.add(strut);
+        const plate = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.20, 0.54), carbonMat);
+        plate.position.set(s * (halfW * 0.96), wingY, -2.12);
+        g.add(plate);
+      }
+      const wing = new THREE.Mesh(new THREE.BoxGeometry(halfW * 1.98, 0.06, 0.46), carbonMat);
+      wing.position.set(0, wingY, -2.12);
+      wing.rotation.x = -0.14;
+      g.add(wing);
+    }
+
+    // ---- neon strips + headlights + taillights ----
     for (const s of [-1, 1]) {
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.09, 4.4), this.pStripMat);
-      strip.position.set(s * 1.11, 0.44, 0);
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.09, 4.45), this.pStripMat);
+      strip.position.set(s * (halfW + 0.02), 0.44, 0);
       g.add(strip);
     }
-    const frontStrip = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.07, 0.06), this.pStripMat);
-    frontStrip.position.set(0, 0.4, 2.5);
+    const frontStrip = new THREE.Mesh(new THREE.BoxGeometry(halfW * 1.82, 0.07, 0.06), this.pStripMat);
+    frontStrip.position.set(0, 0.4, noseZ);
     g.add(frontStrip);
-    // headlights (LED strips)
+
     this.pHeadMat = new THREE.MeshStandardMaterial({
-      color: 0x101820, emissive: 0xcfeaff, emissiveIntensity: 1.8,
+      color: 0x22262e, emissive: 0xfff3de, emissiveIntensity: 1.15,
     });
+    const grille = new THREE.Mesh(new THREE.BoxGeometry(halfW * 1.12, 0.16, 0.08), carbonMat);
+    grille.position.set(0, 0.30, noseZ - 0.02);
+    g.add(grille);
     for (const s of [-1, 1]) {
       const hl = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.09, 0.06), this.pHeadMat);
-      hl.position.set(s * 0.74, 0.5, 2.49);
+      hl.position.set(s * (halfW * 0.67), 0.5, noseZ - 0.01);
       g.add(hl);
+      const drl = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.035, 0.07), this.pStripMat);
+      drl.position.set(s * (halfW * 0.67), 0.43, noseZ);
+      g.add(drl);
     }
-    // full-width tail light bar
+
     this.pBrakeMat = new THREE.MeshStandardMaterial({
-      color: 0x22060a, emissive: 0xff2b4a, emissiveIntensity: 0.7,
+      color: 0x28080c, emissive: 0xff2b3a, emissiveIntensity: 0.55,
     });
-    const tailBar = new THREE.Mesh(new THREE.BoxGeometry(2.06, 0.11, 0.07), this.pBrakeMat);
-    tailBar.position.set(0, 0.62, -2.53);
+    const tailBar = new THREE.Mesh(new THREE.BoxGeometry(halfW * 1.88, 0.11, 0.07), this.pBrakeMat);
+    tailBar.position.set(0, 0.62, -2.55);
     g.add(tailBar);
     for (const s of [-1, 1]) {
       const tailSide = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.09, 0.9), this.pBrakeMat);
-      tailSide.position.set(s * 1.11, 0.56, -2.0);
+      tailSide.position.set(s * (halfW + 0.02), 0.56, -2.0);
       g.add(tailSide);
     }
-    // brake glow sprite behind the car
+
     {
       const c = document.createElement('canvas');
       c.width = c.height = 64;
@@ -658,100 +906,105 @@ export class VehicleMeshes {
       this.pBrakeGlow.scale.set(3.2, 1.4, 1);
       g.add(this.pBrakeGlow);
     }
-    // underglow (pulses, drift reactive)
+
     this.pUnderMat = new THREE.MeshBasicMaterial({
-      color: 0x00f0ff, transparent: true, opacity: 0.22, depthWrite: false, blending: THREE.AdditiveBlending,
+      color: this.customNeonHex, transparent: true, opacity: 0.22, depthWrite: false, blending: THREE.AdditiveBlending,
     });
-    const under = new THREE.Mesh(new THREE.PlaneGeometry(2.9, 5.7), this.pUnderMat);
+    const under = new THREE.Mesh(new THREE.PlaneGeometry(halfW * 2.65, 5.7), this.pUnderMat);
     under.rotation.x = -Math.PI / 2;
     under.position.y = 0.07;
     g.add(under);
 
     // ---- wheels ----
-    const wheelGeo = new THREE.CylinderGeometry(0.46, 0.46, 0.34, 14);
+    const wRad = isMuscle ? 0.50 : 0.46;
+    const wWidth = isWide || isMuscle ? 0.40 : 0.34;
+    const wheelGeo = new THREE.CylinderGeometry(wRad, wRad, wWidth, 14);
     wheelGeo.rotateZ(Math.PI / 2);
     const wheelMat = new THREE.MeshStandardMaterial({ color: 0x2b303c, metalness: 0.4, roughness: 0.7, envMapIntensity: 1.1 });
     const rimMat = new THREE.MeshStandardMaterial({
       color: 0x6d7a92, metalness: 0.95, roughness: 0.25, envMapIntensity: 1.5,
     });
-    const hubMat = new THREE.MeshBasicMaterial({ color: 0x00c8ff });
-    const wp: [number, number][] = [[-1.06, 1.72], [1.06, 1.72], [-1.06, -1.66], [1.06, -1.66]];
+    this.pDiscMat = new THREE.MeshBasicMaterial({ color: 0x26120c });
+    const hubMat = new THREE.MeshBasicMaterial({ color: this.customNeonHex });
+    const wxOff = halfW - 0.02;
+    const wp: [number, number][] = [[-wxOff, 1.72], [wxOff, 1.72], [-wxOff, -1.66], [wxOff, -1.66]];
     for (const [wx, wz] of wp) {
       const w = new THREE.Mesh(wheelGeo, wheelMat);
-      w.position.set(wx, 0.46, wz);
-      const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.44, 10), rimMat);
+      w.position.set(wx, wRad, wz);
+      const rim = new THREE.Mesh(new THREE.CylinderGeometry(wRad * 0.65, wRad * 0.65, wWidth + 0.1, 10), rimMat);
       rim.rotation.z = Math.PI / 2;
       w.add(rim);
-      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.56, 8), hubMat);
+      const disc = new THREE.Mesh(new THREE.CylinderGeometry(wRad * 0.46, wRad * 0.46, wWidth + 0.14, 10), this.pDiscMat);
+      disc.rotation.z = Math.PI / 2;
+      w.add(disc);
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, wWidth + 0.22, 8), hubMat);
       hub.rotation.z = Math.PI / 2;
       w.add(hub);
       g.add(w);
       this.pWheels.push(w);
     }
 
-    // ---- exhaust + nitro flames ----
+    // ---- chrome exhaust tips + nitro flames ----
     const exMat = new THREE.MeshStandardMaterial({
-      color: 0x0a0a10, emissive: 0xff8c2b, emissiveIntensity: 0.5, metalness: 0.9, roughness: 0.3,
+      color: 0x9aa4b4, emissive: 0xff7020, emissiveIntensity: 0.35, metalness: 0.95, roughness: 0.18,
     });
+    const exX = isHyper ? 0.24 : 0.58;
     for (const s of [-1, 1]) {
       const ex = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 0.3, 10), exMat);
       ex.rotation.x = Math.PI / 2;
-      ex.position.set(s * 0.58, 0.28, -2.5);
+      ex.position.set(s * exX, isHyper ? 0.42 : 0.28, -2.52);
       g.add(ex);
     }
 
-    // ---- real headlight spotlights (illuminate the road ahead) ----
-    this.pHeadSpots = [];
+    // ---- real headlight spotlights (comfortable warm-white beams illuminating the road ahead) ----
     for (const s of [-1, 1]) {
-      const spot = new THREE.SpotLight(0xbfe4ff, 75, 85, 0.46, 0.62, 1.25);
-      spot.position.set(s * 0.55, 0.52, 2.3);
+      const spot = new THREE.SpotLight(0xfff4e0, 36, 78, 0.48, 0.8, 1.4);
+      spot.position.set(s * 0.55, 0.52, noseZ - 0.15);
       const tgt = new THREE.Object3D();
       tgt.position.set(s * 0.9, 0.05, 26);
       g.add(tgt);
       spot.target = tgt;
       g.add(spot);
       this.pHeadSpots.push(spot);
-      // fake volumetric beam
       const beamGeo = new THREE.CylinderGeometry(0.22, 2.5, 16, 10, 1, true);
-      beamGeo.rotateX(-Math.PI / 2); // axis along +Z, small end at car
+      beamGeo.rotateX(-Math.PI / 2);
       beamGeo.translate(0, 0, 8);
       const beam = new THREE.Mesh(beamGeo, new THREE.MeshBasicMaterial({
-        color: 0x7fc4ff, transparent: true, opacity: 0.038, blending: THREE.AdditiveBlending,
+        color: 0xffeed2, transparent: true, opacity: 0.022, blending: THREE.AdditiveBlending,
         depthWrite: false, side: THREE.DoubleSide,
       }));
-      beam.position.set(s * 0.55, 0.52, 2.2);
+      beam.position.set(s * 0.55, 0.52, noseZ - 0.25);
       g.add(beam);
     }
+
     this.pNitroMat = new THREE.MeshBasicMaterial({
-      color: 0x66e6ff, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false,
+      color: this.customFlameHex, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false,
     });
     const flameGeo = new THREE.ConeGeometry(0.2, 1.7, 8);
     flameGeo.rotateX(Math.PI / 2);
     flameGeo.translate(0, 0, 0.95);
     for (const s of [-1, 1]) {
       const flame = new THREE.Mesh(flameGeo, this.pNitroMat);
-      flame.position.set(s * 0.58, 0.28, -2.55);
+      flame.position.set(s * exX, isHyper ? 0.42 : 0.28, -2.57);
       flame.rotation.y = Math.PI;
       flame.visible = false;
       g.add(flame);
       this.pFlames.push(flame);
     }
-
-    scene.add(g);
-    return g;
   }
 
   syncPlayer(
     x: number, y: number, z: number, heading: number,
     roll: number, pitch: number,
     wheelSpin: number, steerAngle: number,
-    braking: boolean, nitro: boolean, time: number, drift: number
+    braking: boolean, nitro: boolean, time: number, drift: number,
+    overdrive = false, backfire = 0, driftBoost = false
   ): void {
     this.playerGroup.position.set(x, y, z);
     this.tmpQ.setFromAxisAngle(this.up, heading);
-    this.tmpQ2.setFromAxisAngle(new THREE.Vector3(0, 0, 1), roll);
+    this.tmpQ2.setFromAxisAngle(this.axisZ, roll);
     this.tmpQ.multiply(this.tmpQ2);
-    this.tmpQ2.setFromAxisAngle(new THREE.Vector3(1, 0, 0), pitch);
+    this.tmpQ2.setFromAxisAngle(this.axisX, pitch);
     this.tmpQ.multiply(this.tmpQ2);
     this.playerGroup.quaternion.copy(this.tmpQ);
 
@@ -762,34 +1015,47 @@ export class VehicleMeshes {
       w.rotation.y = i < 2 ? steerAngle : 0;
       w.rotation.x = wheelSpin;
     }
-    // brake lights + glow
-    this.pBrakeMat.emissiveIntensity = braking ? 3.6 : 0.7;
+    // hot brake rotor disc glow + brake lights
+    this.pDiscMat.color.setRGB(braking ? 1.15 : 0.14, braking ? 0.38 : 0.07, braking ? 0.12 : 0.05);
+    this.pBrakeMat.emissiveIntensity = braking ? 1.5 : 0.55;
     const glowMat = this.pBrakeGlow.material as THREE.SpriteMaterial;
-    const glowT = braking ? 0.5 : 0;
+    const glowT = braking ? 0.20 : 0;
     glowMat.opacity += (glowT - glowMat.opacity) * 0.35;
     this.pBrakeGlow.visible = glowMat.opacity > 0.02;
-    // headlights subtle flicker
-    this.pHeadMat.emissiveIntensity = 1.6 + 0.25 * Math.sin(time * 30);
-    // underglow: pulse + speed + drift tint toward magenta
-    const pulse = 0.14 + 0.05 * Math.sin(time * 8) + drift * 0.08;
-    this.pUnderMat.opacity = Math.min(0.34, pulse);
-    this.pUnderMat.color.setRGB(
-      0x00 / 255 + drift * 0.9,
-      0xf0 / 255 * (1 - drift * 0.55),
-      0xff / 255 * (1 - drift * 0.45)
-    );
-    // nitro flames
+    this.pHeadMat.emissiveIntensity = 1.15;
+    // underglow + body strips: subtle ambient ground tint
+    if (overdrive) {
+      const flash = 0.5 + 0.5 * Math.sin(time * 12);
+      this.pStripMat.color.setRGB(0.95, 0.78 * flash + 0.35 * (1 - flash), 0.20 * flash + 0.90 * (1 - flash));
+      this.pUnderMat.opacity = 0.26;
+      this.pUnderMat.color.setRGB(0.95, 0.62, 0.20 + 0.6 * (1 - flash));
+    } else if (driftBoost) {
+      this.pStripMat.color.setRGB(1.0, 0.75, 0.28);
+      this.pUnderMat.opacity = 0.22;
+      this.pUnderMat.color.setRGB(1.0, 0.72, 0.25);
+    } else {
+      this.pStripMat.color.setHex(this.customNeonHex);
+      const pulse = 0.10 + 0.02 * Math.sin(time * 4) + drift * 0.04;
+      this.pUnderMat.opacity = Math.min(0.16, pulse);
+      this.pUnderMat.color.setHex(this.customNeonHex).lerp(RED, drift * 0.35);
+    }
+    // nitro / overdrive / drift-slingshot / gear-shift backfire flames
+    const flameOn = nitro || overdrive || driftBoost || backfire > 0;
+    if (overdrive || driftBoost) this.pNitroMat.color.setHex(0xffd266);
+    else if (backfire > 0 && !nitro) this.pNitroMat.color.setHex(0xff9a3c);
+    else this.pNitroMat.color.setHex(this.customFlameHex);
     for (const f of this.pFlames) {
-      f.visible = nitro;
-      if (nitro) {
-        const s = 0.8 + Math.random() * 0.5;
+      f.visible = flameOn;
+      if (flameOn) {
+        const base = overdrive ? 1.65 : driftBoost ? 1.35 : backfire > 0 && !nitro ? 1.25 : 0.9;
+        const s = base + Math.random() * 0.5;
         f.scale.set(s, s, s * (1.1 + 0.4 * Math.sin(time * 40)));
       }
     }
   }
 
   // ------------------------------------------------------------------
-  private buildHeli(scene: THREE.Scene): THREE.Group {
+  private buildHeli(scene: THREE.Scene) {
     const g = new THREE.Group();
     const bodyMat = new THREE.MeshStandardMaterial({ color: 0x0a0f1c, metalness: 0.7, roughness: 0.35, emissive: 0x101828, emissiveIntensity: 0.5 });
     const body = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.8, 5.4), bodyMat);
@@ -800,63 +1066,114 @@ export class VehicleMeshes {
     const tail = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 4.4), bodyMat);
     tail.position.set(0, 0.2, -4.4);
     g.add(tail);
-    // lightbar strip (flashing)
-    this.heliStrip = new THREE.Mesh(
+    // lightbar strip (soft smooth emergency beacon)
+    const strip = new THREE.Mesh(
       new THREE.BoxGeometry(2.7, 0.18, 0.5),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 0.25, 0.4) })
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(1.2, 0.2, 0.28) })
     );
-    this.heliStrip.position.set(0, 1.0, 0);
-    g.add(this.heliStrip);
+    strip.position.set(0, 1.0, 0);
+    g.add(strip);
     // rotors
-    this.heliRotor = new THREE.Mesh(
+    const rotor = new THREE.Mesh(
       new THREE.BoxGeometry(11, 0.06, 1.1),
       new THREE.MeshBasicMaterial({ color: 0x2a3550 })
     );
-    this.heliRotor.position.y = 1.15;
-    g.add(this.heliRotor);
-    this.heliTailRotor = new THREE.Mesh(
+    rotor.position.y = 1.15;
+    g.add(rotor);
+    const tailRotor = new THREE.Mesh(
       new THREE.BoxGeometry(0.06, 2.2, 0.3),
       new THREE.MeshBasicMaterial({ color: 0x2a3550 })
     );
-    this.heliTailRotor.position.set(0.35, 0.2, -6.5);
-    g.add(this.heliTailRotor);
+    tailRotor.position.set(0.35, 0.2, -6.5);
+    g.add(tailRotor);
 
     // spotlight down
-    this.heliSpot = new THREE.SpotLight(0xbfd8ff, 260, 60, 0.42, 0.55, 1.5);
-    this.heliSpot.position.set(0, -0.5, 0);
+    const spot = new THREE.SpotLight(0xd8e8ff, 110, 60, 0.42, 0.65, 1.5);
+    spot.position.set(0, -0.5, 0);
     const target = new THREE.Object3D();
     target.position.set(0, -20, 0);
     g.add(target);
-    this.heliSpot.target = target;
-    g.add(this.heliSpot);
+    spot.target = target;
+    g.add(spot);
     // fake volumetric cone
     const coneGeo = new THREE.ConeGeometry(6.5, 20, 16, 1, true);
     coneGeo.translate(0, -10, 0);
-    this.heliCone = new THREE.Mesh(coneGeo, new THREE.MeshBasicMaterial({
+    const cone = new THREE.Mesh(coneGeo, new THREE.MeshBasicMaterial({
       color: 0x9fc0ff, transparent: true, opacity: 0.06, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
     }));
-    this.heliCone.position.y = -0.6;
-    g.add(this.heliCone);
-    this.heliGroup = g;
-    this.heliGroup.visible = false;
+    cone.position.y = -0.6;
+    g.add(cone);
+    g.visible = false;
     scene.add(g);
-    return g;
+    return { group: g, rotor, tailRotor, strip, spot, cone };
   }
 
-  syncHeli(h: HeliState | null, time: number, reducedFlash: boolean): void {
-    if (!h || !h.active) {
-      this.heliGroup.visible = false;
+  syncHelis(helis: HeliState[], time: number, reducedFlash: boolean): void {
+    let idx = 0;
+    let anyActive = false;
+    for (const h of helis) {
+      if (!h.active || idx >= this.heliUnits.length) continue;
+      const u = this.heliUnits[idx++];
+      anyActive = true;
+      u.group.visible = true;
+      u.group.position.set(h.x, h.y, h.z);
+      u.group.rotation.y = Math.atan2(u.group.position.x - h.tx, u.group.position.z - h.tz);
+      u.group.rotation.z = Math.sin(time * 0.9 + idx) * 0.06;
+      u.rotor.rotation.y = time * 26 + idx;
+      u.tailRotor.rotation.x = time * 30;
+      const flash = reducedFlash ? 0.6 + 0.4 * Math.sin(time * 2) : (0.5 + 0.5 * Math.sin(time * 3.6 + idx * 1.7));
+      u.strip.visible = flash > 0.3;
+      (u.cone.material as THREE.MeshBasicMaterial).opacity = 0.05 + 0.02 * Math.sin(time * 1.4);
+    }
+    for (let i = idx; i < this.heliUnits.length; i++) {
+      this.heliUnits[i].group.visible = false;
+    }
+    this.heliLightOn = anyActive;
+  }
+
+  // ------------------------------------------------------------------
+  // Gauntlet checkpoint beacon (ground ring + rotating halo + sky beam)
+  // ------------------------------------------------------------------
+  private buildCheckpoint(scene: THREE.Scene): void {
+    const g = new THREE.Group();
+    const outerGeo = new THREE.RingGeometry(0.92, 1.0, 48);
+    outerGeo.rotateX(-Math.PI / 2);
+    const outer = new THREE.Mesh(outerGeo, new THREE.MeshBasicMaterial({
+      color: 0x00f0ff, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+    }));
+    outer.position.y = 0.14;
+    g.add(outer);
+
+    this.cpInner = new THREE.Mesh(
+      new THREE.TorusGeometry(0.55, 0.035, 8, 32),
+      new THREE.MeshBasicMaterial({ color: 0xffd22b, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending })
+    );
+    this.cpInner.position.y = 2.6;
+    g.add(this.cpInner);
+
+    const beamGeo = new THREE.CylinderGeometry(0.14, 0.32, 120, 12, 1, true);
+    beamGeo.translate(0, 60, 0);
+    this.cpBeam = new THREE.Mesh(beamGeo, new THREE.MeshBasicMaterial({
+      color: 0x00f0ff, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+    }));
+    g.add(this.cpBeam);
+
+    g.visible = false;
+    scene.add(g);
+    this.cpGroup = g;
+  }
+
+  syncCheckpoint(cp: CheckpointState | null, time: number): void {
+    if (!cp || !cp.active) {
+      this.cpGroup.visible = false;
       return;
     }
-    this.heliGroup.visible = true;
-    this.heliGroup.position.set(h.x, h.y, h.z);
-    this.heliGroup.rotation.y = Math.atan2(this.heliGroup.position.x - h.tx, this.heliGroup.position.z - h.tz);
-    this.heliGroup.rotation.z = Math.sin(time * 0.9) * 0.06;
-    this.heliRotor.rotation.y = time * 26;
-    this.heliTailRotor.rotation.x = time * 30;
-    const flash = reducedFlash ? 0.6 + 0.4 * Math.sin(time * 3) : (Math.sin(time * 9) > 0 ? 1 : 0.15);
-    this.heliStrip.visible = flash > 0.3;
-    (this.heliCone.material as THREE.MeshBasicMaterial).opacity = 0.05 + 0.02 * Math.sin(time * 1.4);
-    this.heliLightOn = true;
+    this.cpGroup.visible = true;
+    this.cpGroup.position.set(cp.x, 0, cp.z);
+    const pulse = 1 + 0.06 * Math.sin(time * 5);
+    this.cpGroup.scale.set(cp.radius * pulse, 1, cp.radius * pulse);
+    this.cpInner.rotation.y = time * 2.2;
+    this.cpInner.rotation.x = Math.sin(time * 1.4) * 0.3;
+    this.cpBeam.scale.set(1 / Math.max(1, cp.radius), 1, 1 / Math.max(1, cp.radius));
   }
 }

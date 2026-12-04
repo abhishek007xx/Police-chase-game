@@ -19,7 +19,6 @@
     <div id="fx-damage"></div>
     <div id="fx-flash"></div>
     <div id="fx-slowmo"></div>
-    <div id="fx-scanlines"></div>
 
     <!-- tactical threat arrows (screen-edge, role-colored) -->
     <div id="threats"></div>
@@ -45,31 +44,64 @@
           <div class="menu-tagline">YOU CAN RUN. <span class="tag-red">YOU CANNOT ESCAPE.</span></div>
         </div>
 
+        <div class="mode-block">
+          <div class="mode-selector" id="mode-selector">
+            <button class="on" data-mode="endless">HEAT &infin;</button>
+            <button data-mode="rampage">RAMPAGE</button>
+            <button data-mode="gauntlet">GAUNTLET</button>
+            <button data-mode="daily">DAILY RUN</button>
+          </div>
+          <div class="mode-desc" id="mode-desc">Endless survival. No finish line. Survive as long as possible.</div>
+        </div>
+
         <nav class="menu-nav" id="menu-nav">
           <button class="menu-item" data-action="start">
             <span class="mi-index">01</span><span class="mi-label">BEGIN PURSUIT</span><span class="mi-arrow">&gt;&gt;</span>
           </button>
+          <button class="menu-item" data-action="garage">
+            <span class="mi-index">02</span><span class="mi-label">GARAGE &amp; TUNING</span><span class="mi-arrow">&gt;&gt;</span>
+          </button>
           <button class="menu-item" data-action="records">
-            <span class="mi-index">02</span><span class="mi-label">PERSONAL RECORDS</span><span class="mi-arrow">&gt;&gt;</span>
+            <span class="mi-index">03</span><span class="mi-label">PERSONAL RECORDS</span><span class="mi-arrow">&gt;&gt;</span>
           </button>
           <button class="menu-item" data-action="controls">
-            <span class="mi-index">03</span><span class="mi-label">CONTROLS</span><span class="mi-arrow">&gt;&gt;</span>
+            <span class="mi-index">04</span><span class="mi-label">CONTROLS</span><span class="mi-arrow">&gt;&gt;</span>
           </button>
           <button class="menu-item" data-action="settings">
-            <span class="mi-index">04</span><span class="mi-label">SETTINGS</span><span class="mi-arrow">&gt;&gt;</span>
+            <span class="mi-index">05</span><span class="mi-label">SETTINGS</span><span class="mi-arrow">&gt;&gt;</span>
           </button>
         </nav>
 
         <div class="menu-footer">
+          <span class="mf-rep" id="menu-rep">VEX-01 &middot; 0 REP</span>
           <span class="mf-best" id="menu-best">BEST SURVIVAL: 0.0s</span>
           <span class="mf-hint">ENTER / CLICK TO ENGAGE &mdash; GAMEPAD SUPPORTED</span>
         </div>
       </div>
 
       <!-- side panels -->
+      <div class="side-panel hidden" id="panel-garage">
+        <div class="sp-head"><span>GARAGE</span><span class="garage-rep" id="garage-rep">0 REP</span><button class="sp-close" data-close>&times;</button></div>
+        <div class="sp-body">
+          <div class="gar-sec-lbl">FLEET ROSTER</div>
+          <div class="gar-cars" id="garage-cars"></div>
+          <div class="gar-sec-lbl">BODY PAINT</div>
+          <div class="gar-swatches" id="garage-paints"></div>
+          <div class="gar-sec-lbl">NEON TRIM &amp; UNDERGLOW</div>
+          <div class="gar-swatches" id="garage-neons"></div>
+          <div class="gar-sec-lbl">NITRO FLAME</div>
+          <div class="gar-swatches" id="garage-flames"></div>
+        </div>
+        <div class="sp-note">Earn REP from survival, combos, takedowns, breakers, and live run contracts.</div>
+      </div>
+
       <div class="side-panel hidden" id="panel-records">
         <div class="sp-head"><span>PERSONAL RECORDS</span><button class="sp-close" data-close>&times;</button></div>
-        <div class="sp-body" id="records-body"></div>
+        <div class="sp-body">
+          <div id="records-body"></div>
+          <div class="gar-sec-lbl" style="margin-top:20px;">TOP 10 RUN HISTORY</div>
+          <div id="records-history"></div>
+        </div>
         <div class="sp-note">Records are stored locally in your browser.</div>
       </div>
 
@@ -82,14 +114,20 @@
             <tr><td class="ck">A / D</td><td>Steer</td></tr>
             <tr><td class="ck">SPACE</td><td>Handbrake / Drift</td></tr>
             <tr><td class="ck">SHIFT</td><td>Nitro boost</td></tr>
+            <tr><td class="ck">E / 2x SHIFT</td><td>Overdrive hyper-boost (at 100%)</td></tr>
+            <tr><td class="ck">Q</td><td>EMP shockwave pulse</td></tr>
+            <tr><td class="ck">V</td><td>Look back</td></tr>
             <tr><td class="ck">C</td><td>Change camera</td></tr>
             <tr><td class="ck">R</td><td>Reset vehicle (+3.0s penalty)</td></tr>
+            <tr><td class="ck">TAB</td><td>Quick restart run</td></tr>
             <tr><td class="ck">ESC</td><td>Pause</td></tr>
             <tr><td class="ck sep" colspan="2">GAMEPAD</td></tr>
             <tr><td class="ck">RT / LT</td><td>Accelerate / Brake</td></tr>
             <tr><td class="ck">LEFT STICK</td><td>Steer</td></tr>
             <tr><td class="ck">A</td><td>Handbrake</td></tr>
             <tr><td class="ck">X</td><td>Nitro</td></tr>
+            <tr><td class="ck">RB / LB</td><td>Overdrive / EMP Pulse</td></tr>
+            <tr><td class="ck">RS (CLICK)</td><td>Look back</td></tr>
             <tr><td class="ck">Y</td><td>Camera</td></tr>
             <tr><td class="ck">B</td><td>Reset vehicle</td></tr>
             <tr><td class="ck">START</td><td>Pause</td></tr>
@@ -123,6 +161,7 @@
           <div class="set-row slider"><label>SFX volume <span id="val-sfx">90%</span></label><input type="range" id="set-sfx" min="0" max="100" value="90" /></div>
           <div class="set-row slider"><label>Engine volume <span id="val-engine">75%</span></label><input type="range" id="set-engine" min="0" max="100" value="75" /></div>
           <div class="set-row"><label>Minimap</label><div class="seg" id="set-minimap"><button data-v="1">ON</button><button data-v="0">OFF</button></div></div>
+          <div class="set-row"><label>Minimap orientation</label><div class="seg" id="set-maprot"><button data-v="1">HEADING-UP</button><button data-v="0">NORTH-UP</button></div></div>
           <div class="set-row"><label>Show FPS</label><div class="seg" id="set-fps"><button data-v="1">ON</button><button data-v="0">OFF</button></div></div>
         </div>
         <div class="sp-note">FULL pursuit density simulates up to 200 active pursuers. Lower it on slower machines.</div>
@@ -134,8 +173,12 @@
       <div class="hud-tl">
         <div class="hud-time" id="hud-time">0.00</div>
         <div class="hud-sub"><span class="lbl">BEST</span><span id="hud-best">0.00</span></div>
+        <div class="hud-sub"><span class="lbl">SCORE</span><span id="hud-score">0</span><span class="combo-mini hidden" id="hud-combo-mini">x1</span></div>
         <div class="hud-sub"><span class="lbl">DIST</span><span id="hud-dist">0 m</span></div>
+        <div class="hud-contracts" id="hud-contracts"></div>
       </div>
+
+      <div id="hud-mode-badge" class="hidden"></div>
 
       <div class="hud-tr">
         <div class="heat-block">
@@ -156,30 +199,54 @@
       </div>
 
       <div class="hud-br">
-        <div class="speedo">
-          <div class="speed-val"><span id="hud-speed">0</span><span class="speed-unit">KM/H</span></div>
-          <div class="gear" id="hud-gear">D1</div>
+        <div class="speedo" id="speedo">
+          <svg class="rpm-svg" viewBox="0 0 210 118" aria-hidden="true">
+            <path class="rpm-bg" d="M 22 104 A 86 86 0 0 1 188 104" />
+            <path class="rpm-redline" d="M 164 40 A 86 86 0 0 1 188 104" />
+            <path class="rpm-fill" id="rpm-fill" d="M 22 104 A 86 86 0 0 1 188 104" />
+          </svg>
+          <div class="speedo-inner">
+            <div class="speed-val"><span id="hud-speed">0</span><span class="speed-unit">KM/H</span></div>
+            <div class="gear" id="hud-gear">D1</div>
+          </div>
         </div>
         <div class="bars">
           <div class="bar-row"><span class="bar-lbl">HULL</span><div class="bar hull"><div class="bar-fill" id="bar-health"></div></div></div>
           <div class="bar-row"><span class="bar-lbl">NITRO</span><div class="bar nitro"><div class="bar-fill" id="bar-nitro"></div></div></div>
+          <div class="bar-row"><span class="bar-lbl">OVRDRV</span><div class="bar overdrive"><div class="bar-fill" id="bar-overdrive"></div><span class="bar-tag hidden" id="overdrive-tag">[E] READY</span></div></div>
+          <div class="bar-row"><span class="bar-lbl">REVIVE</span><div class="revival-pips" id="hud-revivals"><span class="rp on"></span><span class="rp on"></span><span class="rp on"></span></div></div>
+        </div>
+        <div class="tech-row">
+          <span class="tech-pill slipstream hidden" id="hud-slipstream">SLIPSTREAM &raquo;</span>
+          <span class="tech-pill ready" id="hud-emp">EMP [Q] READY</span>
+          <span class="tech-pill shred hidden" id="hud-shred">TIRES SHREDDED</span>
         </div>
       </div>
+
+      <div id="hud-combo" class="hidden">
+        <div class="combo-top">
+          <span class="combo-mult" id="combo-mult">x1</span>
+          <span class="combo-pts" id="combo-pts">+0</span>
+        </div>
+        <div class="combo-action" id="combo-action">RAZOR MISS</div>
+        <div class="combo-bar"><div class="combo-fill" id="combo-fill"></div></div>
+      </div>
+
+      <div id="hud-district"><span class="dist-kicker">SECTOR //</span><span id="district-name">NEON CORE</span></div>
 
       <div id="fps" class="hidden">60 FPS</div>
 
       <div id="hud-drift" class="hidden">
-        <span class="drift-lbl">DRIFT</span>
+        <span class="drift-lbl" id="drift-boost-lbl">DRIFT</span>
         <span class="drift-val" id="hud-drift-val">0&deg;</span>
         <div class="drift-bar"><div class="drift-fill" id="hud-drift-fill"></div></div>
+        <div class="drift-boost-bar"><div class="drift-boost-fill" id="drift-boost-fill"></div></div>
       </div>
 
       <div id="busted" class="hidden">
-        <div class="busted-label">CAPTURE IN PROGRESS</div>
         <div class="busted-ring"><svg viewBox="0 0 120 120"><circle class="br-bg" cx="60" cy="60" r="52"/><circle class="br-fill" id="busted-arc" cx="60" cy="60" r="52"/></svg></div>
-        <div class="busted-sub">MOVE. NOW.</div>
       </div>
-      <div id="hud-hint">C CAMERA &middot; SPACE DRIFT &middot; SHIFT NITRO &middot; R RESET &middot; ESC PAUSE</div>
+      <div id="hud-hint" class="hidden"></div>
     </div>
 
     <!-- warnings + toasts + dispatch radio -->
@@ -208,6 +275,7 @@
         <div class="go-reason" id="go-reason">WRECKED</div>
         <div class="go-sub" id="go-sub">THE CITY CLAIMED ANOTHER CAR.</div>
         <div class="go-newbest hidden" id="go-newbest">NEW PERSONAL RECORD</div>
+        <div class="go-rep" id="go-rep">+0 REP EARNED</div>
         <div class="go-time" id="go-time">0.00s</div>
         <div class="go-grid" id="go-grid"></div>
         <div class="go-actions">

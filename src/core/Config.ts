@@ -3,11 +3,11 @@
 import type { PoliceType } from '../types';
 
 // ---------- world ----------
-export const PITCH = 84;            // road grid spacing (meters)
-export const LINES_HALF = 12;       // road lines per axis: k in [-LINES_HALF, LINES_HALF]
-export const EXTENT = PITCH * LINES_HALF;      // 1008
-export const WALL = EXTENT + 6;                // perimeter wall
-export const ROAD_HALF = 9;         // asphalt half-width
+export const PITCH = 96;            // wide open-world road grid spacing (meters)
+export const LINES_HALF = 16;       // road lines per axis: k in [-LINES_HALF, LINES_HALF]
+export const EXTENT = PITCH * LINES_HALF;      // 1536 (3.07 km span)
+export const WALL = EXTENT + 8;                // perimeter wall (3.09 km total)
+export const ROAD_HALF = 12.5;      // 25m wide asphalt avenues everywhere
 export const WORLD_SIZE = WALL * 2;
 
 // ---------- heat escalation ----------
@@ -28,11 +28,11 @@ export interface PoliceTypeDef {
   w: number; h: number; l: number;
 }
 export const POLICE_TYPES: Record<PoliceType, PoliceTypeDef> = {
-  SEDAN:       { r: 2.1, mass: 1.0, health: 55,  accel: 11.5, top: 41, turn: 2.05, w: 2.3, h: 1.35, l: 5.0 },
-  INTERCEPTOR: { r: 2.0, mass: 1.0, health: 50,  accel: 14.0, top: 48, turn: 2.15, w: 2.3, h: 1.15, l: 5.2 },
-  SUV:         { r: 2.4, mass: 1.8, health: 115, accel: 9.0,  top: 36, turn: 1.75, w: 2.7, h: 1.9,  l: 5.6 },
-  SUPER:       { r: 2.0, mass: 1.0, health: 45,  accel: 16.0, top: 56, turn: 2.3,  w: 2.4, h: 1.0,  l: 5.0 },
-  TRUCK:       { r: 3.0, mass: 3.2, health: 210, accel: 7.5,  top: 32, turn: 1.45, w: 3.2, h: 2.6,  l: 8.0 },
+  SEDAN:       { r: 2.1, mass: 1.0, health: 55,  accel: 17.5, top: 62, turn: 2.20, w: 2.3, h: 1.35, l: 5.0 },
+  INTERCEPTOR: { r: 2.0, mass: 1.0, health: 50,  accel: 21.5, top: 73, turn: 2.30, w: 2.3, h: 1.15, l: 5.2 },
+  SUV:         { r: 2.4, mass: 1.8, health: 115, accel: 14.5, top: 56, turn: 1.90, w: 2.7, h: 1.9,  l: 5.6 },
+  SUPER:       { r: 2.0, mass: 1.0, health: 45,  accel: 25.0, top: 86, turn: 2.45, w: 2.4, h: 1.0,  l: 5.0 },
+  TRUCK:       { r: 3.0, mass: 3.2, health: 210, accel: 12.5, top: 50, turn: 1.55, w: 3.2, h: 2.6,  l: 8.0 },
 };
 export const POLICE_POOL_CAP: Record<PoliceType, number> = {
   SEDAN: 130, INTERCEPTOR: 45, SUV: 42, SUPER: 20, TRUCK: 12,
@@ -40,43 +40,43 @@ export const POLICE_POOL_CAP: Record<PoliceType, number> = {
 
 // ---------- player ----------
 export const PLAYER = {
-  accel: 12.0,          // m/s^2 engine force
-  nitroAccel: 20.0,
-  brake: 26.0,
-  reverseAccel: 8.0,
-  reverseTop: 14.0,
-  drag: 0.004,          // quadratic drag coefficient (top speed ~52)
-  nitroDrag: 0.00372,   // top speed ~66 with nitro
+  accel: 24.0,          // m/s^2 supercar engine force
+  nitroAccel: 38.0,
+  brake: 42.0,
+  reverseAccel: 11.0,
+  reverseTop: 18.0,
+  drag: 0.0033,         // quadratic drag (~76 m/s = 274 km/h base)
+  nitroDrag: 0.0029,    // (~98 m/s = 353 km/h on nitro)
   rolling: 1.2,
-  grip: 7.5,            // lateral velocity decay per second (full grip)
-  driftGrip: 1.35,      // grip while handbrake held
-  driftHoldGrip: 2.4,   // grip while a drift is committed (after release)
-  driftEnter: 4.0,      // lateral speed (m/s) that engages drift mode
-  driftScrub: 0.30,     // forward speed scrub per sec while handbrake drifting
-  kickGain: 0.25,       // handbrake kick lateral impulse (fraction of vF)
+  grip: 11.5,           // lateral velocity decay per second (crisp planted grip)
+  driftGrip: 2.3,       // grip while handbrake held
+  driftHoldGrip: 3.3,   // grip while a drift is committed (after release)
+  driftEnter: 3.4,      // lateral speed (m/s) that engages drift mode
+  driftScrub: 0.12,     // forward speed scrub per sec while handbrake drifting
+  kickGain: 0.14,       // handbrake yaw turn-in pulse scale
   powerSlideGrip: 0.5,  // grip multiplier when power-sliding
-  powerSlideGain: 2.8,  // lateral feed from throttle oversteer in a drift
-  gripBreakRate: 10,    // how fast grip drops (per second, smoothed)
-  gripRecoverRate: 3.4, // how fast grip recovers after a slide
-  driftYawBoost: 0.7,   // extra steering authority while sliding
-  driftNitroRate: 3.2,  // nitro per second earned while drifting
-  offroadGrip: 3.2,
-  offroadDrag: 3.5,
+  powerSlideGain: 2.8,  // legacy tuning ref
+  gripBreakRate: 12,    // how fast grip drops (per second, smoothed)
+  gripRecoverRate: 4.8, // how fast grip recovers after a slide
+  driftYawBoost: 0.55,  // extra steering authority while sliding
+  driftNitroRate: 5.5,  // nitro per second earned while drifting
+  offroadGrip: 4.0,
+  offroadDrag: 3.2,
   wheelbase: 2.6,
   r: 2.15,
   mass: 1.0,
   health: 100,
   nitroMax: 100,
-  nitroDrain: 24,
-  nitroRegen: 7.5,
-  nearMissNitro: 12,
-  wreckNitro: 22,
-  brakeGrip: 0.82,      // grip multiplier while braking hard (trail-braking: the rear goes light)
+  nitroDrain: 21,
+  nitroRegen: 9.5,
+  nearMissNitro: 16,
+  wreckNitro: 26,
+  brakeGrip: 0.82,      // grip multiplier while braking hard (trail-braking)
 };
 
 // ---------- pursuit breakers (NFS-style chain takedowns) ----------
 export const BREAKER = {
-  count: 8,             // set-pieces placed in the city
+  count: 16,            // set-pieces placed across city sectors
   radius: 26,           // area of effect around the collapsed structure (m)
   nitro: 30,            // nitro bonus for triggering one
   minSpeed: 12,         // m/s needed to smash the structure
@@ -95,10 +95,10 @@ export const EVADE = {
 export const CAM_MODES = ['CHASE', 'HOOD', 'CINEMATIC', 'TOP'] as const;
 export type CamMode = typeof CAM_MODES[number];
 export const CAM_DEFS: Record<CamMode, { dist: number; height: number; look: number; fov: number; shakeMul: number }> = {
-  CHASE:     { dist: 9.0,  height: 3.6, look: 7,  fov: 64, shakeMul: 1.0 },
-  HOOD:      { dist: -0.5, height: 1.5, look: 12, fov: 72, shakeMul: 1.25 },
-  CINEMATIC: { dist: 13.0, height: 2.2, look: 9,  fov: 58, shakeMul: 1.1 },
-  TOP:       { dist: 2.0,  height: 16.0, look: 2, fov: 55, shakeMul: 0.6 },
+  CHASE:     { dist: 9.4,  height: 3.9, look: 8.5, fov: 62, shakeMul: 0.75 },
+  HOOD:      { dist: -0.5, height: 1.5, look: 12, fov: 72, shakeMul: 1.0 },
+  CINEMATIC: { dist: 13.0, height: 2.2, look: 9,  fov: 58, shakeMul: 0.85 },
+  TOP:       { dist: 2.0,  height: 16.0, look: 2, fov: 55, shakeMul: 0.5 },
 };
 
 // ---------- colors ----------
@@ -123,18 +123,20 @@ export interface Settings {
   sfxVol: number;
   engineVol: number;
   minimap: boolean;
+  minimapRotate: boolean;
   showFps: boolean;
 }
 export const DEFAULT_SETTINGS: Settings = {
   quality: 2,
   adaptive: true,
   density: 200,
-  shake: 70,
+  shake: 45,
   reducedFlash: false,
   musicVol: 80,
   sfxVol: 90,
   engineVol: 75,
   minimap: true,
+  minimapRotate: true,
   showFps: false,
 };
 
@@ -147,12 +149,38 @@ export const QUALITY_PRESETS = [
 ];
 
 // ---------- misc gameplay ----------
-export const BUST_TIME = 2.0;            // seconds of being cornered while slow
-export const BUST_RADIUS = 20;           // pursuers within this radius
+export const BUST_TIME = 2.4;            // seconds of being cornered while slow
+export const BUST_RADIUS = 22;           // pursuers within this radius
 export const BUST_CARS = 4;              // number of pursuers needed
-export const BUST_SPEED = 6.5;           // player must be slower than this
+export const BUST_SPEED = 7.5;           // player must be slower than this
 export const RESET_PENALTY = 3.0;
 export const SIREN_POOL = 9;
+
+// ---------- NFS revival / shockwave breakout ----------
+export const REVIVAL = {
+  startCount: 3,         // 3 second-chance breakouts per run
+  maxCount: 3,
+  killsToRecharge: 10,   // earn +1 revival charge every 10 takedowns (or on full evade)
+  shockRadius: 36,       // shockwave blasts every surrounding cop away (m)
+  armorTime: 3.0,        // seconds of breakout invulnerability + ram-through
+  healFrac: 0.72,        // hull restored on revival
+};
+
+// ---------- NFS dual-flank pincer squeeze ----------
+export const PINCER = {
+  deployHeat: 2,
+  flankOffset: 5.0,      // starting lateral standoff alongside player doors (m)
+  squeezeOffset: 2.35,   // compressed lateral corridor (m)
+};
+
+// ---------- NFS cruiser tailgate EMP lock-on ----------
+export const COP_EMP = {
+  deployHeat: 4,
+  range: 30,             // max beam lock range (m)
+  lockTime: 2.4,         // seconds to finish lock before speed zap
+  cooldown: 14,          // seconds before same cruiser can lock again
+  speedMul: 0.68,        // speed multiplier on EMP hit
+};
 
 // ---------- PIT maneuver ----------
 export const PIT = {
@@ -186,7 +214,7 @@ export const SPIKE = {
 // ---------- box-in / bust assist ----------
 export const BOX = {
   ringStart: 16,          // starting ring radius (m)
-  ringMin: 7.5,           // tightening radius
+  ringMin: 8.8,           // tightening radius
   triggerSpeed: 10.5,     // player slower than this (m/s) invites the box
   escapeSpeed: 13,        // above this the box disbands
   units: 8,               // max units pulled into the box
@@ -204,7 +232,7 @@ export const ROLLBLOCK = {
   speedMul: 0.62,         // wall holds ~62% of the player's speed
   squeezeDist: 70,       // player closer than this: wall compresses
   squeezeMul: 0.45,       // wall speed while squeezing
-  spread: 6.4,            // lateral spacing across the road
+  spread: 7.8,            // lateral spacing across the 25m wide road
   spawnMin: 190,          // deployment distance ahead of the player (m)
   spawnMax: 280,
 };
@@ -242,17 +270,17 @@ export const HOLDOFF = {
 // ---------- civilian traffic ----------
 export const TRAFFIC = {
   count: 56,              // active civilian cars maintained around the player
-  cruiseMin: 10,          // m/s
-  cruiseMax: 17,
+  cruiseMin: 15,          // m/s
+  cruiseMax: 24,
   lane: 3.4,              // lateral lane offset from the centerline
   panicRadius: 13,        // fast vehicle closer than this panics the driver
-  panicSpeed: 16,          // what counts as "fast"
-  turnChance: 0.32,      // probability of turning at an intersection
+  panicSpeed: 16,         // what counts as "fast"
+  turnChance: 0.32,       // probability of turning at an intersection
   respawnDist: 560,       // despawn beyond this range
   spawnMin: 140,          // spawn ring around the player
   spawnMax: 480,
-  nearMissSpeed: 18,      // relative speed that counts as a near miss
-  hitDamage: 0.5,        // damage multiplier vs the player on contact
+  nearMissSpeed: 24,      // relative speed that counts as a near miss
+  hitDamage: 0.5,         // damage multiplier vs the player on contact
   wreckLife: 10,          // wrecked cars linger this long (s)
   maxNear: 999,
 };
@@ -268,3 +296,173 @@ export const UNDERCOVER = {
 export const RADIO = {
   squelchVol: 0.5,
 };
+
+// ---------- overdrive (hyper-boost state) ----------
+export const OVERDRIVE = {
+  duration: 6.2,       // seconds of god-mode hyper-speed
+  topSpeed: 112,       // m/s (~403 km/h base, 450+ on hypercars)
+  accel: 48,           // m/s^2
+  drag: 0.0025,
+  ramDmgMul: 3.5,      // outgoing collision damage multiplier
+  selfDmgMul: 0.2,     // incoming hull damage multiplier
+  shockRadius: 15,     // activation shockwave radius (m)
+  gainNearMiss: 14,
+  gainTakedown: 22,
+  gainBreaker: 35,
+  gainDriftSec: 7.5,
+  gainJump: 12,
+  gainCounterPit: 26,
+};
+
+// ---------- speed traps (NFS star cameras across straightaways) ----------
+export const SPEED_TRAP = {
+  count: 16,
+  radius: 14.0,        // detection width across 25m wide road (m)
+  cooldown: 25,        // seconds before trap re-arms
+  star1: 180,          // km/h thresholds
+  star2: 250,
+  star3: 310,
+};
+
+// ---------- EMP pulse (tactical counter-tech) ----------
+export const EMP = {
+  cooldown: 18,        // seconds between pulses
+  killRefund: 1.5,     // seconds shaved per player takedown
+  radius: 24,          // ground stagger radius (m)
+  droneRadius: 42,     // drone fry radius (m)
+  staggerTime: 2.8,    // seconds police are disabled
+};
+
+// ---------- combo multiplier ----------
+export const COMBO = {
+  window: 4.5,         // seconds before combo banks
+  maxMult: 10,
+};
+
+// ---------- drive-through repair & nitro bays ----------
+export const REPAIR = {
+  count: 8,
+  radius: 5.8,         // trigger radius (m)
+  heal: 45,            // hull restored
+  nitro: 35,           // nitro added
+  cooldown: 40,        // seconds before bay reactivates
+};
+
+// ---------- rhino head-on armored charge (Heat 4+) ----------
+export const RHINO = {
+  deployHeat: 4,
+  firstT: 14,          // seconds after reaching Heat 4
+  interval: [28, 40] as [number, number],
+  units: 2,            // 3 at Heat 5+
+  chargeSpeed: 64,     // m/s head-on boost
+  spawnDist: 230,      // m ahead along predicted line
+};
+
+// ---------- orbital / heli EMP strike zones (Heat 6) ----------
+export const STRIKE = {
+  deployHeat: 6,
+  interval: [10, 15] as [number, number],
+  delay: 1.65,         // seconds warning telegraph before blast
+  radius: 14,          // blast radius (m)
+  dodgeRadius: 23,     // outer threshold to award "STRIKE DODGED"
+  damage: 18,
+  shredTime: 4.5,
+};
+
+// ---------- game modes ----------
+export type GameModeId = 'endless' | 'rampage' | 'gauntlet' | 'daily';
+export const GAME_MODES: Record<GameModeId, { id: GameModeId; name: string; sub: string }> = {
+  endless:  { id: 'endless',  name: 'HEAT ∞',    sub: 'Endless survival. No finish line. Survive as long as possible.' },
+  rampage:  { id: 'rampage',  name: 'RAMPAGE',   sub: '2:00 Takedown Blitz starting at Heat 3. Wreck everything.' },
+  gauntlet: { id: 'gauntlet', name: 'GAUNTLET',  sub: 'Hit 10 city checkpoints under Heat 4+ lockdown to escape.' },
+  daily:    { id: 'daily',    name: 'DAILY RUN', sub: 'Deterministic daily contracts & city run for today.' },
+};
+
+// ---------- unlockable player cars ----------
+export type CarProfile = 'wedge' | 'widebody' | 'muscle' | 'hyper' | 'stealth';
+export interface CarDef {
+  id: string;
+  name: string;
+  tag: string;
+  cost: number;
+  heat6Free?: boolean;
+  profile: CarProfile;
+  topMul: number;
+  accelMul: number;
+  driftNitroMul: number;
+  driftGripMul: number;
+  mass: number;
+  maxHealth: number;
+  empCdMul: number;
+  adrenalineMul: number;
+  enginePitch: number;
+  stats: [number, number, number, number]; // SPD, ACC, DRF, ARM (0..100)
+}
+export const CAR_DEFS: CarDef[] = [
+  {
+    id: 'vex01', name: 'VEX-01', tag: 'CYBER SUPERCAR', cost: 0,
+    profile: 'wedge', topMul: 1.0, accelMul: 1.0, driftNitroMul: 1.0, driftGripMul: 1.0,
+    mass: 1.0, maxHealth: 100, empCdMul: 1.0, adrenalineMul: 1.0, enginePitch: 1.0,
+    stats: [78, 76, 76, 68],
+  },
+  {
+    id: 'shogun', name: 'SHOGUN DRIFT', tag: 'WIDEBODY DRIFTER', cost: 4500,
+    profile: 'widebody', topMul: 0.98, accelMul: 1.06, driftNitroMul: 1.85, driftGripMul: 0.82,
+    mass: 0.92, maxHealth: 90, empCdMul: 0.95, adrenalineMul: 1.15, enginePitch: 1.16,
+    stats: [74, 82, 98, 60],
+  },
+  {
+    id: 'titan', name: 'TITAN V8', tag: 'ARMORED JUGGERNAUT', cost: 9000,
+    profile: 'muscle', topMul: 0.95, accelMul: 1.04, driftNitroMul: 1.0, driftGripMul: 1.08,
+    mass: 1.95, maxHealth: 150, empCdMul: 1.05, adrenalineMul: 1.0, enginePitch: 0.78,
+    stats: [70, 80, 68, 100],
+  },
+  {
+    id: 'spectre', name: 'SPECTRE GT', tag: 'HYPER INTERCEPTOR', cost: 16000,
+    profile: 'hyper', topMul: 1.16, accelMul: 1.22, driftNitroMul: 1.1, driftGripMul: 1.12,
+    mass: 0.85, maxHealth: 80, empCdMul: 0.9, adrenalineMul: 1.1, enginePitch: 1.26,
+    stats: [100, 98, 72, 52],
+  },
+  {
+    id: 'wraith', name: 'WRAITH ∞', tag: 'PROTOTYPE STEALTH', cost: 28000, heat6Free: true,
+    profile: 'stealth', topMul: 1.12, accelMul: 1.16, driftNitroMul: 1.45, driftGripMul: 0.92,
+    mass: 1.25, maxHealth: 120, empCdMul: 0.72, adrenalineMul: 1.35, enginePitch: 1.08,
+    stats: [95, 94, 90, 86],
+  },
+];
+
+export const PAINT_PRESETS = [
+  { name: 'Obsidian',       hex: 0x2a3852, css: '#2a3852' },
+  { name: 'Midnight Cyan',  hex: 0x164a66, css: '#164a66' },
+  { name: 'Crimson Carbon', hex: 0x6b1c2e, css: '#6b1c2e' },
+  { name: 'Solar Gold',     hex: 0x8c6822, css: '#8c6822' },
+  { name: 'Violet Chrome',  hex: 0x4c287a, css: '#4c287a' },
+  { name: 'Ghost White',    hex: 0xc8d6e6, css: '#c8d6e6' },
+];
+export const NEON_PRESETS = [
+  { name: 'Cyber Cyan',    hex: 0x00f0ff, css: '#00f0ff' },
+  { name: 'Hot Magenta',   hex: 0xff2bd6, css: '#ff2bd6' },
+  { name: 'Blood Red',     hex: 0xff2b4a, css: '#ff2b4a' },
+  { name: 'Amber Gold',    hex: 0xffb02b, css: '#ffb02b' },
+  { name: 'Toxic Emerald', hex: 0x00ffb2, css: '#00ffb2' },
+  { name: 'Ultra Violet',  hex: 0xb44cff, css: '#b44cff' },
+];
+export const FLAME_PRESETS = [
+  { name: 'Plasma Blue', hex: 0x66e6ff, css: '#66e6ff' },
+  { name: 'Neon Pink',   hex: 0xff44d8, css: '#ff44d8' },
+  { name: 'Solar Fire',  hex: 0xff9a3c, css: '#ff9a3c' },
+  { name: 'Emerald Ion', hex: 0x38ffaa, css: '#38ffaa' },
+];
+
+export const CONTRACT_POOL = [
+  { id: 'c_kills',      kind: 'kills',      label: 'DISABLE 6 PURSUERS',      target: 6,   repReward: 400 },
+  { id: 'c_combo',      kind: 'combo',      label: 'REACH x5 COMBO',          target: 5,   repReward: 350 },
+  { id: 'c_breakers',   kind: 'breakers',   label: 'SMASH 2 BREAKERS',        target: 2,   repReward: 500 },
+  { id: 'c_nearmiss',   kind: 'nearmiss',   label: '10 NEAR MISSES',          target: 10,  repReward: 350 },
+  { id: 'c_drift',      kind: 'drift',      label: 'DRIFT 400 METERS',        target: 400, repReward: 350 },
+  { id: 'c_pits',       kind: 'pits',       label: 'SURVIVE A PIT MANEUVER',  target: 1,   repReward: 450 },
+  { id: 'c_counterpit', kind: 'counterpit', label: 'LAND A COUNTER-PIT',      target: 1,   repReward: 500 },
+  { id: 'c_speed',      kind: 'speed',      label: 'HIT 260 KM/H',            target: 260, repReward: 400 },
+  { id: 'c_evade',      kind: 'evade',      label: 'EVADE THE SWARM ONCE',    target: 1,   repReward: 550 },
+  { id: 'c_emp',        kind: 'emp',        label: 'STALL 4 UNITS WITH EMP',  target: 4,   repReward: 450 },
+];

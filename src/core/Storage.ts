@@ -8,6 +8,9 @@ const RECORDS_KEY = 'noescape.records.v1';
 
 export const EMPTY_RECORDS: Records = {
   bestTime: 0, bestMaxPursuers: 0, bestKills: 0, bestDistance: 0, bestNearMiss: 0,
+  bestScore: 0, bestCombo: 0,
+  rep: 0, totalRep: 0, unlockedCars: ['vex01'], selectedCar: 'vex01',
+  paintIdx: 0, neonIdx: 0, flameIdx: 0, heat6Unlocked: false, history: [],
   runs: 0, lastTime: 0,
 };
 
@@ -29,10 +32,17 @@ export function saveSettings(s: Settings): void {
 export function loadRecords(): Records {
   try {
     const raw = localStorage.getItem(RECORDS_KEY);
-    if (!raw) return { ...EMPTY_RECORDS };
-    return { ...EMPTY_RECORDS, ...JSON.parse(raw) };
+    if (!raw) return { ...EMPTY_RECORDS, unlockedCars: ['vex01'], history: [] };
+    const parsed = JSON.parse(raw);
+    const out: Records = { ...EMPTY_RECORDS, ...parsed };
+    out.unlockedCars = Array.isArray(out.unlockedCars) && out.unlockedCars.length > 0
+      ? Array.from(new Set(['vex01', ...out.unlockedCars]))
+      : ['vex01'];
+    if (!out.unlockedCars.includes(out.selectedCar)) out.selectedCar = 'vex01';
+    out.history = Array.isArray(out.history) ? out.history.slice(0, 10) : [];
+    return out;
   } catch {
-    return { ...EMPTY_RECORDS };
+    return { ...EMPTY_RECORDS, unlockedCars: ['vex01'], history: [] };
   }
 }
 

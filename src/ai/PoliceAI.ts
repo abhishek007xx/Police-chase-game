@@ -14,7 +14,7 @@
 // drift through fast corners, mutual avoidance so units fan into lanes
 // instead of stacking, whisker probes against walls, fast spin recovery.
 
-import { POLICE_TYPES, PIT, RAM, BOX, ROLLBLOCK, HOLDOFF } from '../core/Config';
+import { POLICE_TYPES, PIT, PINCER, RAM, BOX, ROLLBLOCK, HOLDOFF, RHINO } from '../core/Config';
 import { clamp, clamp01, wrapAngle, dist, headingOf, rand } from '../utils/math';
 import type { PoliceEnt } from '../types';
 import type { PlayerCar } from '../entities/PlayerCar';
@@ -91,10 +91,9 @@ export function integratePolice(p: PoliceEnt, dt: number, city: City): void {
   } else {
     // DRIVE: pursue desired speed / heading
     const dAng = wrapAngle(p.targetHeading - p.heading);
-    // cornering grip model: committed high-speed turns swing the tail out
-    // (drift), straight-line driving snaps back to grip
+    // cornering grip model: keep lateral grip low during post-contact recoil so bounce-off carries cleanly
     const cornering = Math.abs(dAng) > 0.45 && vF > 16;
-    const grip = cornering ? 2.6 - p.skill * 0.7 : 5.2;
+    const grip = p.recoilT > 0 ? 1.5 : (cornering ? 2.6 - p.skill * 0.7 : 5.2);
     vL *= Math.exp(-grip * dt);
     if (p.blocked) {
       vF *= Math.exp(-6 * dt);
@@ -118,11 +117,15 @@ export function integratePolice(p: PoliceEnt, dt: number, city: City): void {
   p.vz = fz * vF + lz * vL;
   p.x += p.vx * dt;
   p.z += p.vz * dt;
-  p.y = 0;
+  const gY = city.groundHeightAt(p.x, p.z, p.y);
+  p.y = gY < p.y ? Math.max(gY, p.y - 24 * dt) : gY;
   p.hitCd -= dt;
   p.pitT -= dt;
   p.ramT -= dt;
   p.holdOffT = Math.max(0, p.holdOffT - dt);
+  p.recoilT = Math.max(0, p.recoilT - dt);
+  p.lastPlayerHitT = Math.max(0, p.lastPlayerHitT - dt);
+  p.empLockCd = Math.max(0, p.empLockCd - dt);
 
   // smoke when badly damaged
   if (p.health < p.maxHealth * 0.35) {
@@ -167,7 +170,12 @@ export function thinkPolice(p: PoliceEnt, ctx: PoliceCtx, fxCallback: (p: Police
       }
     }
     const d = dist(p.x, p.z, pl.x, pl.z);
-    if (d > 130) {
+    const pf = Math.sin(pl.heading), pz = Math.cos(pl.heading);
+    const relLong = (p.x - pl.x) * pf + (p.z - pl.z) * pz;
+    const passed = relLong < -14 && d < 120;
+    const rammed = p.health < p.maxHealth * 0.95;
+    const stoppedNear = d < 16 && pl.speed < 8;
+    if (!passed && !rammed && !stoppedNear) {
       p.targetHeading = p.blockHeading;
       p.desiredSpeed = 0;
       p.blocked = true;
@@ -182,6 +190,20 @@ export function thinkPolice(p: PoliceEnt, ctx: PoliceCtx, fxCallback: (p: Police
   const dPlayer = dist(p.x, p.z, pl.x, pl.z);
   const pf = Math.sin(pl.heading), pz = Math.cos(pl.heading);
   const prx = pz, prz = -pf; // player right axis
+  let skipCornerBrake = false;
+  let skipNeighborAvoid = false;
+
+  // post-contact backoff: peel away cleanly after touching the player so units never glue
+  if (p.recoilT > 0) {
+    const away = headingOf(p.x - pl.x, p.z - pl.z);
+    p.targetHeading = wrapAngle(pl.heading + wrapAngle(away - pl.heading) * 0.55);
+    p.desiredSpeed = clamp(pl.speed * 0.82, 6, p.top * 0.78);
+    p.pathT = 0.2;
+    applyNeighborAvoidance(p, ctx);
+    applyWallProbes(p, city);
+    void fxCallback;
+    return;
+  }
 
   // -----------------------------------------------------------------
   // ROLLBLOCK — the moving wall: hold a lateral slot on the runner's
@@ -193,82 +215,144 @@ export function thinkPolice(p: PoliceEnt, ctx: PoliceCtx, fxCallback: (p: Police
       // the runner is past: the wall is spent, become a chaser
       p.role = 'CHASE';
       p.laneOffset = laneFor(p.id);
-      return;
+    } else {
+      const squeeze = dPlayer < ROLLBLOCK.squeezeDist;
+      if (squeeze) p.wallT += ctx.dt; else p.wallT = Math.max(0, p.wallT - ctx.dt);
+      // keep the slot ahead on the runner's travel vector
+      const leadDist = Math.max(10, Math.min(p.wallLead, dPlayer + 34));
+      const tx = pl.x + pf * leadDist + prx * p.wallLane;
+      const tz = pl.z + pz * leadDist + prz * p.wallLane;
+      steerToward(p, tx, tz);
+      const wallSpeed = clamp(
+        pl.speed * (squeeze ? ROLLBLOCK.squeezeMul : ROLLBLOCK.speedMul),
+        6, p.top * 0.82);
+      p.desiredSpeed = Math.max(wallSpeed, pl.speed * 0.3);
+      p.pathT = 0.2;
+      skipCornerBrake = true;
     }
-    const squeeze = dPlayer < ROLLBLOCK.squeezeDist;
-    if (squeeze) p.wallT += ctx.dt; else p.wallT = Math.max(0, p.wallT - ctx.dt);
-    // keep the slot ahead on the runner's travel vector
-    const leadDist = Math.max(10, Math.min(p.wallLead, dPlayer + 34));
-    const tx = pl.x + pf * leadDist + prx * p.wallLane;
-    const tz = pl.z + pz * leadDist + prz * p.wallLane;
-    steerToward(p, tx, tz);
-    const wallSpeed = clamp(
-      pl.speed * (squeeze ? ROLLBLOCK.squeezeMul : ROLLBLOCK.speedMul),
-      6, p.top * 0.82);
-    p.desiredSpeed = Math.max(wallSpeed, pl.speed * 0.3);
-    p.pathT = 0.2;
-    return;
-  }
-
-  // -----------------------------------------------------------------
-  // PIT maneuver — the signature "stop the suspect" move
-  // -----------------------------------------------------------------
-  if (p.role === 'PIT') { thinkPIT(p, ctx, dPlayer); return; }
-
-  // -----------------------------------------------------------------
-  // BOX — coordinated surround, all units nose-in on the suspect
-  // -----------------------------------------------------------------
-  if (p.role === 'BOX') {
+  } else if (p.role === 'RHINO') {
+    // -----------------------------------------------------------------
+    // RHINO — armored head-on juggernaut charge
+    // -----------------------------------------------------------------
+    const myLong = (p.x - pl.x) * pf + (p.z - pl.z) * pz;
+    if (myLong < -14 || dPlayer > 360) {
+      p.role = 'RAM';
+      p.ramT = RAM.burstTime;
+    } else {
+      const lead = clamp(dPlayer / 80, 0.05, 0.65);
+      const tx = pl.x + pl.vx * lead;
+      const tz = pl.z + pl.vz * lead;
+      steerToward(p, tx, tz);
+      p.desiredSpeed = Math.max(p.top, RHINO.chargeSpeed);
+      p.pathT = 0.1;
+      skipCornerBrake = true;
+      skipNeighborAvoid = true;
+    }
+  } else if (p.role === 'PIT') {
+    // -----------------------------------------------------------------
+    // PIT maneuver — the signature "stop the suspect" move
+    // -----------------------------------------------------------------
+    thinkPIT(p, ctx, dPlayer);
+    if (p.pitPhase === 'EXECUTE') {
+      skipCornerBrake = true;
+      skipNeighborAvoid = true;
+    }
+  } else if (p.role === 'PINCER') {
+    // -----------------------------------------------------------------
+    // PINCER — NFS Dual-Flank Squeeze: race alongside player's front doors
+    // and compress inward to trap their steering corridor
+    // -----------------------------------------------------------------
+    if (dPlayer > 95 || pl.speed < BOX.triggerSpeed) {
+      p.role = 'CHASE';
+      p.laneOffset = laneFor(p.id);
+    } else {
+      const side = p.pincerSide >= 0 ? 1 : -1;
+      const myLong = (p.x - pl.x) * pf + (p.z - pl.z) * pz;
+      const abreast = Math.abs(myLong) < 8;
+      const latTarget = abreast ? PINCER.squeezeOffset : PINCER.flankOffset;
+      const tx = pl.x + pf * 2.4 + prx * side * latTarget + pl.vx * 0.22;
+      const tz = pl.z + pz * 2.4 + prz * side * latTarget + pl.vz * 0.22;
+      steerToward(p, tx, tz);
+      if (abreast && dPlayer < 12) {
+        // slightly angle inward to herd the suspect's corridor tight
+        p.targetHeading = wrapAngle(pl.heading - side * 0.14);
+      }
+      p.desiredSpeed = clamp(pl.speed + (myLong < 1.5 ? 7.5 : 1.5), 12, p.top);
+      p.pathT = 0.1;
+      skipCornerBrake = true;
+      skipNeighborAvoid = true;
+    }
+  } else if (p.role === 'BOX') {
+    // -----------------------------------------------------------------
+    // BOX — 4-Quadrant NFS Surround & Pin: front brake-check, rear blocker,
+    // left/right door clamps, plus tight diagonal corner sealers
+    // -----------------------------------------------------------------
     if (pl.speed > BOX.escapeSpeed || dPlayer > 90) {
       p.role = 'CHASE';
       p.laneOffset = laneFor(p.id);
-      return;
+    } else {
+      let tx: number, tz: number;
+      if (p.boxSlot === 0) {
+        // Front hood blocker (cuts across nose to stop forward burst)
+        tx = pl.x + pf * 6.0 + pl.vx * 0.2;
+        tz = pl.z + pz * 6.0 + pl.vz * 0.2;
+      } else if (p.boxSlot === 1) {
+        // Rear bumper plug (prevents reversing out)
+        tx = pl.x - pf * 6.0;
+        tz = pl.z - pz * 6.0;
+      } else if (p.boxSlot === 2 || p.boxSlot === 3) {
+        // Left & right side-door clamps
+        const side = p.boxSlot === 2 ? 1 : -1;
+        tx = pl.x + prx * side * 4.6 + pl.vx * 0.15;
+        tz = pl.z + prz * side * 4.6 + pl.vz * 0.15;
+      } else {
+        // Tight outer diagonal ring sealers
+        const use = clamp(dPlayer - 3.5, BOX.ringMin, BOX.ringStart);
+        const ax = Math.sin(p.slotAngle), az = Math.cos(p.slotAngle);
+        tx = pl.x + ax * use + pl.vx * 0.2;
+        tz = pl.z + az * use + pl.vz * 0.2;
+      }
+      steerToward(p, tx, tz);
+      const faceIn = headingOf(pl.x - p.x, pl.z - p.z);
+      if (dPlayer < 13) {
+        p.targetHeading = wrapAngle(p.targetHeading + wrapAngle(faceIn - p.targetHeading) * 0.55);
+      }
+      p.desiredSpeed = clamp(pl.speed + 3.2, 3.0, 18) * (1 + p.skill * 0.1);
+      p.pathT = 0.1;
+      skipCornerBrake = true;
+      skipNeighborAvoid = true;
     }
-    // hold a tightening ring around the suspect; radius driven by approach
-    const shrink = clamp(dPlayer - 4, BOX.ringMin, BOX.ringStart);
-    const use = Math.min(BOX.ringStart, shrink);
-    const ax = Math.sin(p.slotAngle), az = Math.cos(p.slotAngle);
-    const tx = pl.x + ax * use + pl.vx * 0.25;
-    const tz = pl.z + az * use + pl.vz * 0.25;
-    steerToward(p, tx, tz);
-    // face the suspect (nose-in) so the body physically blocks
-    const faceIn = headingOf(pl.x - p.x, pl.z - p.z);
-    if (dPlayer < use + 6) {
-      p.targetHeading = wrapAngle(p.targetHeading * 0.4 + faceIn * 0.6);
-    }
-    p.desiredSpeed = clamp(pl.speed + 2.5, 2.5, 16) * (1 + p.skill * 0.1);
-    p.pathT = 0.1;
-    return;
-  }
-
-  // -----------------------------------------------------------------
-  // RAM — charge the suspect
-  // -----------------------------------------------------------------
-  if (p.role === 'RAM') {
+  } else if (p.role === 'RAM') {
+    // -----------------------------------------------------------------
+    // RAM — charge the suspect
+    // -----------------------------------------------------------------
     if (dPlayer > 260 || pl.speed > p.top + 12) {
       p.role = 'CHASE';
       p.laneOffset = laneFor(p.id);
-      return;
+    } else {
+      // charge/rest cycle: peel back to a clean flanking lane while resting
+      if (p.ramT <= -RAM.restTime) p.ramT = RAM.burstTime;
+      const charging = p.ramT > 0;
+      const side = (p.id % 2 === 0) ? 1 : -1;
+      if (charging) {
+        const lead = clamp(dPlayer / Math.max(12, p.top), 0.05, 1.1);
+        const tx = pl.x + pl.vx * lead * 0.35 - pf * 1.2 + prx * side * 0.9;
+        const tz = pl.z + pl.vz * lead * 0.35 - pz * 1.2 + prz * side * 0.9;
+        steerToward(p, tx, tz);
+        p.desiredSpeed = p.top;
+      } else {
+        const tx = pl.x - pf * 14 + prx * side * 5.2;
+        const tz = pl.z - pz * 14 + prz * side * 5.2;
+        steerToward(p, tx, tz);
+        p.desiredSpeed = clamp(pl.speed * 0.9, 6, p.top * 0.85);
+      }
+      p.pathT = 0.1;
+      if (charging && dPlayer < 16) skipNeighborAvoid = true;
     }
-    // charge/rest cycle
-    if (p.ramT <= -RAM.restTime) p.ramT = RAM.burstTime;
-    const charging = p.ramT > 0;
-    // aim at the suspect's rear/side with light prediction
-    const lead = clamp(dPlayer / Math.max(12, p.top), 0.05, 1.1);
-    const side = (p.id % 2 === 0) ? 1 : -1;
-    const tx = pl.x + pl.vx * lead * 0.35 - pf * 1.2 + prx * side * 0.9;
-    const tz = pl.z + pl.vz * lead * 0.35 - pz * 1.2 + prz * side * 0.9;
-    steerToward(p, tx, tz);
-    p.desiredSpeed = charging ? p.top : pl.speed + 6;
-    p.pathT = 0.1;
-    return;
-  }
-
-  // -----------------------------------------------------------------
-  // INTERCEPT — solved lead pursuit + brake-check (blind: last known)
-  // -----------------------------------------------------------------
-  if (p.role === 'INTERCEPT' && dPlayer < DIRECT_DIST * 3.2) {
-    // solved interception: iterate to the meeting point
+  } else if (p.role === 'INTERCEPT' && dPlayer < DIRECT_DIST * 3.2) {
+    // -----------------------------------------------------------------
+    // INTERCEPT — solved lead pursuit + brake-check (blind: last known)
+    // -----------------------------------------------------------------
     let tx = pl.x, tz = pl.z;
     if (ctx.blind && dPlayer > 60) {
       // no light on him: converge on the last exposed position
@@ -276,40 +360,37 @@ export function thinkPolice(p: PoliceEnt, ctx: PoliceCtx, fxCallback: (p: Police
       steerToward(p, tx, tz);
       p.desiredSpeed = p.top;
       p.pathT = 0.35;
-      return;
-    }
-    for (let i = 0; i < 2; i++) {
-      const d = dist(p.x, p.z, tx, tz);
-      const closing = Math.max(6, p.top - pl.speed * 0.4);
-      const t = clamp(d / closing, 0.1, 3.2);
-      tx = pl.x + pl.vx * t;
-      tz = pl.z + pl.vz * t;
-    }
-    steerToward(p, tx, tz);
-    p.desiredSpeed = p.top * (1 + ctx.aggro * 0.06);
-
-    // brake-check: already ahead of the suspect and in their corridor
-    const myLong = (p.x - pl.x) * pf + (p.z - pl.z) * pz;
-    const myLat = (p.x - pl.x) * prx + (p.z - pl.z) * prz;
-    if (ctx.heat >= 2 && myLong > 0.5 && myLong < 18 && Math.abs(myLat) < 3.8 && pl.speed > 14) {
-      // hold the lane and slow down — force the suspect to swerve or hit us
-      p.desiredSpeed = Math.max(6, pl.speed * 0.45);
-      p.pathT = 0.1;
     } else {
-      p.pathT = 0.35;
-    }
-    if (ctx.heat >= 2 && dPlayer < RAM_DIST && Math.abs(wrapAngle(p.heading - pl.heading)) < 0.8 && pl.speed > 8) {
-      // close enough and authorized: convert to a contact role
-      p.role = 'RAM';
-      p.ramT = RAM.burstTime;
-    }
-    return;
-  }
+      for (let i = 0; i < 2; i++) {
+        const d = dist(p.x, p.z, tx, tz);
+        const closing = Math.max(6, p.top - pl.speed * 0.4);
+        const t = clamp(d / closing, 0.1, 3.2);
+        tx = pl.x + pl.vx * t;
+        tz = pl.z + pl.vz * t;
+      }
+      steerToward(p, tx, tz);
+      p.desiredSpeed = p.top * (1 + ctx.aggro * 0.06);
 
-  // -----------------------------------------------------------------
-  // CHASE — pursuit lane trailing with speed matching
-  // -----------------------------------------------------------------
-  {
+      // brake-check: already ahead of the suspect and in their corridor
+      const myLong = (p.x - pl.x) * pf + (p.z - pl.z) * pz;
+      const myLat = (p.x - pl.x) * prx + (p.z - pl.z) * prz;
+      if (ctx.heat >= 2 && myLong > 0.5 && myLong < 18 && Math.abs(myLat) < 3.8 && pl.speed > 14) {
+        // hold the lane and slow down — force the suspect to swerve or hit us
+        p.desiredSpeed = Math.max(6, pl.speed * 0.45);
+        p.pathT = 0.1;
+      } else {
+        p.pathT = 0.35;
+      }
+      if (ctx.heat >= 2 && dPlayer < RAM_DIST && Math.abs(wrapAngle(p.heading - pl.heading)) < 0.8 && pl.speed > 8) {
+        // close enough and authorized: convert to a contact role
+        p.role = 'RAM';
+        p.ramT = RAM.burstTime;
+      }
+    }
+  } else {
+    // -----------------------------------------------------------------
+    // CHASE — pursuit lane trailing with speed matching
+    // -----------------------------------------------------------------
     // perimeter hold: ordered back so the capture reads as a cordon
     if (p.holdOffT > 0 && dPlayer < HOLDOFF.ringRadius + 12) {
       // golden-angle spread around the ring (stable, no clumping)
@@ -319,54 +400,54 @@ export function thinkPolice(p: PoliceEnt, ctx: PoliceCtx, fxCallback: (p: Police
       steerToward(p, rx, rz);
       p.desiredSpeed = clamp(dist(p.x, p.z, rx, rz) * 0.8, 2, Math.max(10, pl.speed + 2));
       p.pathT = 0.3;
-      return;
-    }
-    // reshuffle lane periodically so the pack fans out and re-attacks
-    p.laneT -= ctx.dt;
-    if (p.laneT <= 0) { p.laneT = rand(4, 9); p.laneOffset = laneFor(p.id); }
-
-    // suspect nearly stopped: close all the way in (arrest approach) —
-    // no standoff gap, this is how they physically take a stopped car
-    if (pl.speed < 8) {
-      steerToward(p, pl.x + prx * p.laneOffset * 0.5, pl.z + prz * p.laneOffset * 0.5);
-      p.desiredSpeed = clamp(dPlayer * 0.6, 3, 14);
-      p.pathT = 0.2;
     } else {
-    // blind and far: run down the last exposed position instead
-    const blindFar = ctx.blind && dPlayer > 60;
-    const bx = blindFar ? ctx.lx : pl.x;
-    const bz = blindFar ? ctx.lz : pl.z;
-    const bvx = blindFar ? 0 : pl.vx;
-    const bvz = blindFar ? 0 : pl.vz;
-    const gap = clamp(dPlayer * 0.55, 9, 30);
-    const lead = clamp(gap / Math.max(10, pl.speed + 8), 0.2, 1.4);
-    const tx = bx + bvx * lead + prx * p.laneOffset;
-    const tz = bz + bvz * lead + prz * p.laneOffset;
-    p.targetX = tx; p.targetZ = tz;
+      // reshuffle lane periodically so the pack fans out and re-attacks
+      p.laneT -= ctx.dt;
+      if (p.laneT <= 0) { p.laneT = rand(4, 9); p.laneOffset = laneFor(p.id); }
 
-    if (dPlayer < DIRECT_DIST) {
-      steerToward(p, tx, tz);
-      // speed match: hold a gap, surge when far, ease inside the bubble
-      let f = 1;
-      if (dPlayer > 200) f = 1.22;
-      else if (dPlayer > 120) f = 1.1;
-      else if (dPlayer < 18) f = 0.98;
-      const target = pl.speed * f + (dPlayer - gap) * 0.25;
-      p.desiredSpeed = clamp(target, 0, p.top) * (1 + ctx.aggro * 0.05);
-      p.pathT = 0.4;
-    } else {
-      followNav(p, ctx, true, tx, tz);
-    }
+      // suspect nearly stopped: close all the way in (arrest approach) —
+      // no standoff gap, this is how they physically take a stopped car
+      if (pl.speed < 8) {
+        steerToward(p, pl.x + prx * p.laneOffset * 0.5, pl.z + prz * p.laneOffset * 0.5);
+        p.desiredSpeed = clamp(dPlayer * 0.6, 3, 14);
+        p.pathT = 0.2;
+      } else {
+        // blind and far: run down the last exposed position instead
+        const blindFar = ctx.blind && dPlayer > 60;
+        const bx = blindFar ? ctx.lx : pl.x;
+        const bz = blindFar ? ctx.lz : pl.z;
+        const bvx = blindFar ? 0 : pl.vx;
+        const bvz = blindFar ? 0 : pl.vz;
+        const gap = clamp(dPlayer * 0.55, 9, 30);
+        const lead = clamp(gap / Math.max(10, pl.speed + 8), 0.2, 1.4);
+        const tx = bx + bvx * lead + prx * p.laneOffset;
+        const tz = bz + bvz * lead + prz * p.laneOffset;
+        p.targetX = tx; p.targetZ = tz;
 
-    // pull alongside to overtake when the suspect is slow or we're hot
-    if (dPlayer < 55 && p.speed > pl.speed * 0.9 && pl.speed > 6 &&
-        (p.type === 'INTERCEPTOR' || p.type === 'SUPER' || p.skill > 0.55)) {
-      p.laneOffset = laneFor(p.id + Math.floor(ctx.time)); // fresh side
+        if (dPlayer < DIRECT_DIST) {
+          steerToward(p, tx, tz);
+          // speed match: hold a gap, surge when far, ease inside the bubble
+          let f = 1;
+          if (dPlayer > 200) f = 1.22;
+          else if (dPlayer > 120) f = 1.1;
+          else if (dPlayer < 18) f = 0.98;
+          const target = pl.speed * f + (dPlayer - gap) * 0.25;
+          p.desiredSpeed = clamp(target, 0, p.top) * (1 + ctx.aggro * 0.05);
+          p.pathT = 0.4;
+        } else {
+          followNav(p, ctx, true, tx, tz);
+        }
+
+        // pull alongside to overtake when the suspect is slow or we're hot
+        if (dPlayer < 55 && p.speed > pl.speed * 0.9 && pl.speed > 6 &&
+            (p.type === 'INTERCEPTOR' || p.type === 'SUPER' || p.skill > 0.55)) {
+          p.laneOffset = laneFor(p.id + Math.floor(ctx.time)); // fresh side
+        }
+      }
     }
-    } // end else (moving suspect)
   }
 
-  // ---- shared driving-skill layers (CHASE and INTERCEPT fall through) ----
+  // ---- shared driving-skill layers (all active tactical roles fall through) ----
 
   // stuck recovery
   if (p.state === 'DRIVE' && Math.abs(p.speed) < 1.6 && !p.blocked) {
@@ -387,15 +468,22 @@ export function thinkPolice(p: PoliceEnt, ctx: PoliceCtx, fxCallback: (p: Police
   }
 
   // corner-speed control: brake into bends proportional to sharpness
-  const dAng = Math.abs(wrapAngle(p.targetHeading - p.heading));
-  if (dAng > 0.5 && Math.abs(p.speed) > 14) {
-    const dTarget = dist(p.x, p.z, p.targetX, p.targetZ);
-    const near = clamp01(1 - dTarget / 40); // closer to the turn = brake harder
-    p.desiredSpeed *= 1 - 0.55 * clamp01((dAng - 0.5) / 1.1) * (0.45 + 0.55 * near);
+  if (!skipCornerBrake) {
+    const dAng = Math.abs(wrapAngle(p.targetHeading - p.heading));
+    if (dAng > 0.5 && Math.abs(p.speed) > 14) {
+      const dTarget = dist(p.x, p.z, p.targetX, p.targetZ);
+      const near = clamp01(1 - dTarget / 40); // closer to the turn = brake harder
+      p.desiredSpeed *= 1 - 0.55 * clamp01((dAng - 0.5) / 1.1) * (0.45 + 0.55 * near);
+    }
   }
 
   // mutual avoidance — fan into lanes instead of stacking
-  applyNeighborAvoidance(p, ctx);
+  if (!skipNeighborAvoid) applyNeighborAvoidance(p, ctx);
+
+  // personal-space bubble so chasing cops flank cleanly instead of magnet-gluing to doors
+  if (p.role === 'CHASE' || p.role === 'INTERCEPT' || (p.role === 'RAM' && p.ramT <= 0)) {
+    applyPlayerSpacing(p, pl, dPlayer);
+  }
 
   // wall whiskers — don't spear into buildings
   applyWallProbes(p, city);
@@ -482,6 +570,7 @@ function steerToward(p: PoliceEnt, tx: number, tz: number): void {
 
 function applyNeighborAvoidance(p: PoliceEnt, ctx: PoliceCtx): void {
   if (Math.abs(p.speed) < 4.5) return; // crowding at low speed is fine (arrest packs)
+  nbOut.length = 0;
   const n = ctx.neighbors(p.x, p.z, 16, nbOut);
   if (n === 0) return;
   const fx = Math.sin(p.heading), fz = Math.cos(p.heading);
@@ -508,6 +597,16 @@ function applyNeighborAvoidance(p: PoliceEnt, ctx: PoliceCtx): void {
     // when seriously boxed by sisters, take a side street
     if (blockAhead > 1) p.pathT = 0;
   }
+}
+
+function applyPlayerSpacing(p: PoliceEnt, pl: PlayerCar, dPlayer: number): void {
+  const minSpace = p.r + pl.r + 3.4;
+  if (pl.speed <= 5 || dPlayer >= minSpace) return;
+  const away = headingOf(p.x - pl.x, p.z - pl.z);
+  const diff = wrapAngle(away - p.targetHeading);
+  const urgency = clamp01((minSpace - dPlayer) / 3.4);
+  p.targetHeading = wrapAngle(p.targetHeading + clamp(diff, -1.1, 1.1) * 0.45 * urgency);
+  p.desiredSpeed = Math.min(p.desiredSpeed, pl.speed * 0.92);
 }
 
 function applyWallProbes(p: PoliceEnt, city: City): void {

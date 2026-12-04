@@ -26,19 +26,26 @@ export class AudioEngine {
 
   music: Music = new Music();
 
-  // engine synth
+  // engine synth (V10 + turbo + grain)
   private engOsc1: OscillatorNode | null = null;
   private engOsc2: OscillatorNode | null = null;
+  private engOsc3: OscillatorNode | null = null;
+  private turboOsc: OscillatorNode | null = null;
   private engNoise: AudioBufferSourceNode | null = null;
   private engNoiseFilter: BiquadFilterNode | null = null;
   private engGain1!: GainNode;
   private engGain2!: GainNode;
+  private engGain3!: GainNode;
+  private turboGain!: GainNode;
   private engGainN!: GainNode;
+  private engOut!: AudioNode;
 
-  // skid
+  // skid + shredded tire rim scrape
   private skidSrc: AudioBufferSourceNode | null = null;
   private skidGain!: GainNode;
   private skidFilter!: BiquadFilterNode;
+  private rimSrc: AudioBufferSourceNode | null = null;
+  private rimGain!: GainNode;
 
   // wind / speed noise
   private windSrc: AudioBufferSourceNode | null = null;
@@ -46,6 +53,8 @@ export class AudioEngine {
 
   // sirens
   private sirens: SirenUnit[] = [];
+  private nearEnts: (PoliceEnt | null)[] = new Array(SIREN_POOL).fill(null);
+  private nearDists: number[] = new Array(SIREN_POOL).fill(Infinity);
   private noiseBuffer: AudioBuffer | null = null;
 
   // heartbeat
@@ -83,6 +92,11 @@ export class AudioEngine {
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -14;
     comp.ratio.value = 6;
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = this.distortionCurve(18) as Float32Array<ArrayBuffer>;
+    shaper.oversample = '2x';
+    this.engOut = shaper;
+    shaper.connect(this.engineBus);
     this.musicBus.connect(comp); this.sfxBus.connect(comp); this.engineBus.connect(comp);
     comp.connect(this.master);
 
@@ -109,6 +123,17 @@ export class AudioEngine {
     return buf;
   }
 
+  private distortionCurve(amount: number): Float32Array {
+    const n = 256;
+    const curve = new Float32Array(n);
+    const k = amount;
+    for (let i = 0; i < n; i++) {
+      const x = (i * 2) / n - 1;
+      curve[i] = ((3 + k) * x * 20 * (Math.PI / 180)) / (Math.PI + k * Math.abs(x));
+    }
+    return curve;
+  }
+
   private applyVolumes(): void {
     if (!this.ctx) return;
     this.musicBus.gain.value = this.volumes.music;
@@ -128,12 +153,20 @@ export class AudioEngine {
     this.engOsc1.type = 'sawtooth';
     this.engOsc2 = ctx.createOscillator();
     this.engOsc2.type = 'square';
+    this.engOsc3 = ctx.createOscillator();
+    this.engOsc3.type = 'sawtooth';
+    this.turboOsc = ctx.createOscillator();
+    this.turboOsc.type = 'sine';
     this.engGain1 = ctx.createGain(); this.engGain1.gain.value = 0;
     this.engGain2 = ctx.createGain(); this.engGain2.gain.value = 0;
-    const f1 = ctx.createBiquadFilter(); f1.type = 'lowpass'; f1.frequency.value = 900;
-    this.engOsc1.connect(this.engGain1).connect(f1).connect(this.engineBus);
-    this.engOsc2.connect(this.engGain2).connect(this.engineBus);
-    this.engOsc1.start(); this.engOsc2.start();
+    this.engGain3 = ctx.createGain(); this.engGain3.gain.value = 0;
+    this.turboGain = ctx.createGain(); this.turboGain.gain.value = 0;
+    const f1 = ctx.createBiquadFilter(); f1.type = 'lowpass'; f1.frequency.value = 1100;
+    this.engOsc1.connect(this.engGain1).connect(f1).connect(this.engOut);
+    this.engOsc2.connect(this.engGain2).connect(this.engOut);
+    this.engOsc3.connect(this.engGain3).connect(f1);
+    this.turboOsc.connect(this.turboGain).connect(this.engineBus);
+    this.engOsc1.start(); this.engOsc2.start(); this.engOsc3.start(); this.turboOsc.start();
 
     // engine grain noise
     this.engNoise = ctx.createBufferSource();
@@ -144,7 +177,7 @@ export class AudioEngine {
     this.engNoiseFilter.frequency.value = 500;
     this.engNoiseFilter.Q.value = 0.6;
     this.engGainN = ctx.createGain(); this.engGainN.gain.value = 0;
-    this.engNoise.connect(this.engNoiseFilter).connect(this.engGainN).connect(this.engineBus);
+    this.engNoise.connect(this.engNoiseFilter).connect(this.engGainN).connect(this.engOut);
     this.engNoise.start();
   }
 
@@ -160,6 +193,18 @@ export class AudioEngine {
     this.skidGain = ctx.createGain(); this.skidGain.gain.value = 0;
     this.skidSrc.connect(this.skidFilter).connect(this.skidGain).connect(this.sfxBus);
     this.skidSrc.start();
+
+    // metallic rim scrape for shredded tires
+    this.rimSrc = ctx.createBufferSource();
+    this.rimSrc.buffer = this.noise();
+    this.rimSrc.loop = true;
+    const rf = ctx.createBiquadFilter();
+    rf.type = 'bandpass';
+    rf.frequency.value = 2600;
+    rf.Q.value = 4.0;
+    this.rimGain = ctx.createGain(); this.rimGain.gain.value = 0;
+    this.rimSrc.connect(rf).connect(this.rimGain).connect(this.sfxBus);
+    this.rimSrc.start();
   }
 
   private buildWind(): void {
@@ -236,7 +281,8 @@ export class AudioEngine {
   update(
     dt: number, player: PlayerCar, police: PoliceEnt[],
     helis: HeliState[], camX: number, camY: number, camZ: number,
-    paused: boolean, slowmo: boolean
+    paused: boolean, slowmo: boolean,
+    camFwdX = 0, camFwdY = -0.4, camFwdZ = 1
   ): void {
     if (!this.ready || !this.ctx) return;
     const ctx = this.ctx;
@@ -246,48 +292,81 @@ export class AudioEngine {
     const l = ctx.listener;
     if (l.positionX) {
       l.positionX.value = camX; l.positionY.value = camY; l.positionZ.value = camZ;
-      l.forwardX.value = 0; l.forwardY.value = -0.4; l.forwardZ.value = 1;
+      l.forwardX.value = camFwdX; l.forwardY.value = camFwdY; l.forwardZ.value = camFwdZ;
       l.upX.value = 0; l.upY.value = 1; l.upZ.value = 0;
     } else {
       (l as any).setPosition(camX, camY, camZ);
+      if ((l as any).setOrientation) (l as any).setOrientation(camFwdX, camFwdY, camFwdZ, 0, 1, 0);
     }
 
-    // ---- engine ----
+    // ---- engine (V10 + turbo spool) ----
     const alive = !paused && player.health > 0;
     const rpmN = player.rpm;
-    const gearF = 40 + rpmN * 82;
-    const speedAdd = clamp(player.speed / 66, 0, 1) * 30;
+    const gearF = 44 + rpmN * 92;
+    const speedAdd = clamp(player.speed / 112, 0, 1) * 44;
+    const boosting = player.nitroActive || player.overdriveActive || player.driftBoostT > 0;
     if (this.engOsc1) {
-      const f = gearF + speedAdd + (player.nitroActive ? 26 : 0);
+      const f = (gearF + speedAdd + (player.overdriveActive ? 38 : boosting ? 26 : 0)) * player.enginePitch;
       this.engOsc1.frequency.setTargetAtTime(f, now, 0.03);
       this.engOsc2!.frequency.setTargetAtTime(f * 0.5, now, 0.03);
-      const load = alive ? (0.16 + player.inThrottle * 0.20 + (player.nitroActive ? 0.14 : 0)) : 0;
+      this.engOsc3!.frequency.setTargetAtTime(f * 1.498, now, 0.03);
+      const load = alive ? (0.14 + player.inThrottle * 0.19 + (boosting ? 0.16 : 0)) : 0;
       this.engGain1.gain.setTargetAtTime(load, now, 0.08);
-      this.engGain2.gain.setTargetAtTime(load * 0.4, now, 0.08);
-      this.engNoiseFilter!.frequency.setTargetAtTime(320 + player.speed * 9, now, 0.1);
-      this.engGainN.gain.setTargetAtTime(alive ? 0.02 + player.inThrottle * 0.05 : 0, now, 0.1);
+      this.engGain2.gain.setTargetAtTime(load * 0.40, now, 0.08);
+      this.engGain3.gain.setTargetAtTime(load * 0.30, now, 0.08);
+      const turboF = 900 + rpmN * 2800 + (boosting ? 950 : 0);
+      this.turboOsc!.frequency.setTargetAtTime(turboF, now, 0.06);
+      const turboAmp = alive ? (0.014 + player.inThrottle * rpmN * 0.032 + (boosting ? 0.042 : 0)) : 0;
+      this.turboGain.gain.setTargetAtTime(turboAmp, now, 0.08);
+      this.engNoiseFilter!.frequency.setTargetAtTime(340 + player.speed * 10, now, 0.1);
+      this.engGainN.gain.setTargetAtTime(alive ? 0.022 + player.inThrottle * 0.055 : 0, now, 0.1);
     }
 
-    // ---- skid ----
+    // ---- skid + shredded tire rim scrape ----
     const slipAmt = alive ? clamp01(player.slip * (player.speed > 6 ? 1 : 0)) : 0;
     this.skidGain.gain.setTargetAtTime(slipAmt * 0.3, now, 0.05);
     this.skidFilter.frequency.setTargetAtTime(650 + slipAmt * 1000, now, 0.1);
+    const rimAmt = alive && player.tireShredT > 0 && player.speed > 10 && !player.airborne
+      ? clamp01(player.speed / 35) * 0.18 : 0;
+    this.rimGain.gain.setTargetAtTime(rimAmt, now, 0.05);
 
     // ---- wind ----
     this.windGain.gain.setTargetAtTime(alive ? clamp01((player.speed - 18) / 60) * 0.16 : 0, now, 0.15);
 
-    // ---- sirens: assign to nearest N ----
-    const sorted = police
-      .filter(p => p.active && (p.state === 'DRIVE' || p.state === 'SPAWN' || p.state === 'STAGGER'))
-      .sort((a, b) => dist(a.x, a.z, player.x, player.z) - dist(b.x, b.z, player.x, player.z));
-    for (let i = 0; i < this.sirens.length; i++) {
+    // ---- sirens: assign to nearest N (no per-frame allocation) ----
+    const kMax = this.sirens.length;
+    for (let i = 0; i < kMax; i++) {
+      this.nearEnts[i] = null;
+      this.nearDists[i] = Infinity;
+    }
+    if (!paused) {
+      for (let j = 0; j < police.length; j++) {
+        const p = police[j];
+        if (!p.active || (p.state !== 'DRIVE' && p.state !== 'SPAWN' && p.state !== 'STAGGER')) continue;
+        const d = dist(p.x, p.z, player.x, player.z);
+        if (d >= this.nearDists[kMax - 1]) continue;
+        let pos = kMax - 1;
+        while (pos > 0 && d < this.nearDists[pos - 1]) {
+          this.nearDists[pos] = this.nearDists[pos - 1];
+          this.nearEnts[pos] = this.nearEnts[pos - 1];
+          pos--;
+        }
+        this.nearDists[pos] = d;
+        this.nearEnts[pos] = p;
+      }
+    }
+    for (let i = 0; i < kMax; i++) {
       const s = this.sirens[i];
-      const p = sorted[i];
+      const p = this.nearEnts[i];
       if (p && !paused) {
         s.panner.positionX ? s.panner.positionX.value = p.x : (s.panner as any).setPosition(p.x, 1, p.z);
         if (s.panner.positionZ) s.panner.positionZ.value = p.z;
         if (s.panner.positionY) s.panner.positionY.value = 1;
-        const near = 1 - clamp01(dist(p.x, p.z, player.x, player.z) / 300);
+        const d = Math.max(1, this.nearDists[i]);
+        const closing = ((p.vx - player.vx) * (p.x - player.x) + (p.vz - player.vz) * (p.z - player.z)) / d;
+        const doppler = clamp(1 - closing / 200, 0.80, 1.25);
+        s.osc.frequency.setTargetAtTime(720 * doppler, now, 0.06);
+        const near = 1 - clamp01(d / 300);
         s.gain.gain.setTargetAtTime(0.045 + near * 0.16, now, 0.2);
       } else {
         s.gain.gain.setTargetAtTime(0, now, 0.3);
@@ -310,7 +389,7 @@ export class AudioEngine {
     if (alive && player.health < 30 && !paused) {
       this.heartT -= dt;
       if (this.heartT <= 0) {
-        const rate = 0.5 + (30 - player.health) / 30 * 0.55;
+        const rate = 0.38 + clamp01(player.health / 30) * 0.52;
         this.heartT = rate;
         this.heartbeat();
       }
@@ -455,6 +534,250 @@ export class AudioEngine {
   uiBack(): void {
     if (!this.ready) return;
     this.thump(440, 220, 0.12, 0.12);
+  }
+
+  // exhaust backfire pop + turbo blow-off valve on gear changes
+  gearPop(up = true): void {
+    if (!this.ready) return;
+    this.burst(0.09, 1400, 0.35, 'bandpass');
+    this.thump(up ? 140 : 110, 48, 0.08, 0.35);
+    this.burst(0.16, 4200, 0.14, 'highpass');
+  }
+
+  // rising neon chime scaled with live combo multiplier
+  comboChime(mult: number): void {
+    if (!this.ready) return;
+    const ctx = this.ctx!;
+    const freq = 440 * Math.pow(2, Math.min(mult, 12) / 12);
+    const o = ctx.createOscillator();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(freq, ctx.currentTime);
+    o.frequency.exponentialRampToValueAtTime(freq * 1.25, ctx.currentTime + 0.1);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, ctx.currentTime);
+    g.gain.linearRampToValueAtTime(0.11, ctx.currentTime + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.12);
+    o.connect(g).connect(this.sfxBus);
+    o.start(); o.stop(ctx.currentTime + 0.14);
+  }
+
+  // heavy takedown sting
+  takedownHit(): void {
+    if (!this.ready) return;
+    this.thump(110, 30, 0.28, 0.72);
+    this.burst(0.24, 1800, 0.38, 'bandpass');
+    const ctx = this.ctx!;
+    for (const [f, delay] of [[523.25, 0], [783.99, 0.045]] as [number, number][]) {
+      const o = ctx.createOscillator();
+      o.type = 'triangle';
+      o.frequency.value = f;
+      const t0 = ctx.currentTime + delay;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.linearRampToValueAtTime(0.14, t0 + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.2);
+      o.connect(g).connect(this.sfxBus);
+      o.start(t0); o.stop(t0 + 0.22);
+    }
+  }
+
+  // overdrive ignition roar
+  overdriveRoar(): void {
+    if (!this.ready) return;
+    const ctx = this.ctx!;
+    this.thump(85, 24, 0.65, 0.85);
+    const len = Math.floor(ctx.sampleRate * 0.9);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 0.45);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.setValueAtTime(220, ctx.currentTime);
+    f.frequency.exponentialRampToValueAtTime(4400, ctx.currentTime + 0.7);
+    f.Q.value = 1.6;
+    const g = ctx.createGain();
+    g.gain.value = 0.6;
+    src.connect(f).connect(g).connect(this.sfxBus);
+    src.start();
+    for (const freq of [220, 329.6, 440]) {
+      const o = ctx.createOscillator();
+      o.type = 'sawtooth';
+      o.frequency.value = freq;
+      const og = ctx.createGain();
+      og.gain.setValueAtTime(0.001, ctx.currentTime);
+      og.gain.linearRampToValueAtTime(0.08, ctx.currentTime + 0.06);
+      og.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.75);
+      o.connect(og).connect(this.sfxBus);
+      o.start(); o.stop(ctx.currentTime + 0.8);
+    }
+  }
+
+  // EMP shockwave discharge
+  empBlast(): void {
+    if (!this.ready) return;
+    const ctx = this.ctx!;
+    this.thump(140, 28, 0.4, 0.75);
+    this.burst(0.32, 3200, 0.42, 'highpass');
+    const o = ctx.createOscillator();
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(2200, ctx.currentTime);
+    o.frequency.exponentialRampToValueAtTime(42, ctx.currentTime + 0.55);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.24, ctx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.56);
+    o.connect(g).connect(this.sfxBus);
+    o.start(); o.stop(ctx.currentTime + 0.6);
+  }
+
+  // deep twin-tone truck airhorn for Rhino head-on charge
+  rhinoHorn(): void {
+    if (!this.ready) return;
+    const ctx = this.ctx!;
+    const t0 = ctx.currentTime;
+    for (const freq of [118, 148]) {
+      const o = ctx.createOscillator();
+      o.type = 'sawtooth';
+      o.frequency.value = freq;
+      const f = ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = 650;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.linearRampToValueAtTime(0.22, t0 + 0.05);
+      g.gain.setValueAtTime(0.22, t0 + 0.6);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.86);
+      o.connect(f).connect(g).connect(this.sfxBus);
+      o.start(t0); o.stop(t0 + 0.88);
+    }
+  }
+
+  // target lock-on triple chirp for Heat-6 EMP strike zones
+  lockTone(): void {
+    if (!this.ready) return;
+    const ctx = this.ctx!;
+    const t0 = ctx.currentTime;
+    for (let i = 0; i < 3; i++) {
+      const o = ctx.createOscillator();
+      o.type = 'sine';
+      const st = t0 + i * 0.11;
+      o.frequency.setValueAtTime(1320 + i * 220, st);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, st);
+      g.gain.linearRampToValueAtTime(0.14, st + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.001, st + 0.09);
+      o.connect(g).connect(this.sfxBus);
+      o.start(st); o.stop(st + 0.1);
+    }
+  }
+
+  // uplifting cyber triad chime on drive-through repair bay
+  repairChime(): void {
+    if (!this.ready) return;
+    const ctx = this.ctx!;
+    const t0 = ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    for (let i = 0; i < notes.length; i++) {
+      const o = ctx.createOscillator();
+      o.type = 'triangle';
+      const st = t0 + i * 0.055;
+      o.frequency.value = notes[i];
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, st);
+      g.gain.linearRampToValueAtTime(0.14, st + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, st + 0.24);
+      o.connect(g).connect(this.sfxBus);
+      o.start(st); o.stop(st + 0.26);
+    }
+  }
+
+  // Gauntlet checkpoint & contract completion chord
+  checkpointChime(): void {
+    if (!this.ready) return;
+    const ctx = this.ctx!;
+    const t0 = ctx.currentTime;
+    const notes = [440, 554.37, 659.25, 880];
+    for (let i = 0; i < notes.length; i++) {
+      const o = ctx.createOscillator();
+      o.type = 'sine';
+      const st = t0 + i * 0.045;
+      o.frequency.value = notes[i];
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, st);
+      g.gain.linearRampToValueAtTime(0.15, st + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.001, st + 0.28);
+      o.connect(g).connect(this.sfxBus);
+      o.start(st); o.stop(st + 0.3);
+    }
+  }
+
+  // Crisp high-speed near-miss Doppler whoosh
+  nearMissWhoosh(relSpeed: number): void {
+    if (!this.ready) return;
+    const ctx = this.ctx!;
+    const intensity = clamp01((relSpeed - 20) / 55);
+    const dur = 0.22;
+    const len = Math.floor(ctx.sampleRate * dur);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const env = Math.sin((i / len) * Math.PI);
+      d[i] = (Math.random() * 2 - 1) * env;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    const t0 = ctx.currentTime;
+    f.frequency.setValueAtTime(1400 + intensity * 1200, t0);
+    f.frequency.exponentialRampToValueAtTime(280, t0 + dur);
+    f.Q.value = 1.8;
+    const g = ctx.createGain();
+    g.gain.value = 0.22 + intensity * 0.28;
+    src.connect(f).connect(g).connect(this.sfxBus);
+    src.start(t0);
+  }
+
+  // Turbo blow-off flutter + surge punch when exiting a drift slingshot
+  driftBoostRoar(): void {
+    if (!this.ready) return;
+    const ctx = this.ctx!;
+    this.thump(92, 28, 0.34, 0.65);
+    this.burst(0.28, 2200, 0.35, 'bandpass');
+    const o = ctx.createOscillator();
+    o.type = 'sawtooth';
+    const t0 = ctx.currentTime;
+    o.frequency.setValueAtTime(260, t0);
+    o.frequency.exponentialRampToValueAtTime(520, t0 + 0.32);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, t0);
+    g.gain.linearRampToValueAtTime(0.10, t0 + 0.04);
+    g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.36);
+    o.connect(g).connect(this.sfxBus);
+    o.start(t0); o.stop(t0 + 0.38);
+  }
+
+  // Speed trap camera shutter + ascending star chime
+  speedTrapFlash(stars: number): void {
+    if (!this.ready) return;
+    const ctx = this.ctx!;
+    this.burst(0.055, 3600, 0.25, 'highpass');
+    const t0 = ctx.currentTime;
+    const notes = [587.33, 739.99, 987.77];
+    const count = Math.max(1, Math.min(3, stars));
+    for (let i = 0; i < count; i++) {
+      const o = ctx.createOscillator();
+      o.type = 'triangle';
+      const st = t0 + i * 0.065;
+      o.frequency.value = notes[i];
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, st);
+      g.gain.linearRampToValueAtTime(0.14, st + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.001, st + 0.22);
+      o.connect(g).connect(this.sfxBus);
+      o.start(st); o.stop(st + 0.24);
+    }
   }
 
   musicTier(tier: number): void {

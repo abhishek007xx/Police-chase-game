@@ -3,6 +3,8 @@
 
 import './style.css';
 import { Game } from './Game';
+import { saveRecords } from './core/Storage';
+import type { GameModeId } from './core/Config';
 
 function boot(): void {
   const canvas = document.getElementById('gl') as HTMLCanvasElement;
@@ -85,6 +87,46 @@ function boot(): void {
       const d = (game as any).director;
       const p = game.player;
       d.placeSpike(p.x + Math.sin(p.heading) * 40, p.z + Math.cos(p.heading) * 40, true);
+    },
+    overdrive: () => {
+      game.player.adrenaline = 100;
+      game.activateOverdrive();
+    },
+    emp: () => {
+      game.player.empCd = 0;
+      game.activateEmp();
+    },
+    combo: () => ({
+      score: Math.round(game.score),
+      comboPts: game.comboPts,
+      comboMult: game.comboMult,
+      adrenaline: Math.round(game.player.adrenaline),
+      overdriveT: +game.player.overdriveT.toFixed(2),
+      empCd: +game.player.empCd.toFixed(2),
+    }),
+    forceRhino: () => (game as any).director.deployRhinoCharge(game.player, (game as any).city),
+    forceStrike: () => (game as any).director.deployStrikeZone(game.player),
+    repairInfo: () => (game as any).city.repairBays.map((b: any) => ({
+      x: Math.round(b.x), z: Math.round(b.z), cd: +b.cooldown.toFixed(1),
+    })),
+    addRep: (n: number) => {
+      game.records.rep += n;
+      game.records.totalRep += n;
+      saveRecords(game.records);
+      game.ui.setMenuBest(game.records);
+      return game.records.rep;
+    },
+    setMode: (m: GameModeId) => {
+      game.gameMode = m;
+      game.ui.setMode(m);
+    },
+    selectCar: (id: string) => {
+      if (!game.records.unlockedCars.includes(id)) game.records.unlockedCars.push(id);
+      game.records.selectedCar = id;
+      saveRecords(game.records);
+      game.applySelectedCar();
+      game.ui.setMenuBest(game.records);
+      return id;
     },
     policeDump: () => {
       const d = (game as any).director;

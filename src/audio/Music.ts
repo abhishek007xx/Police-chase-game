@@ -5,6 +5,7 @@
 export class Music {
   private ctx: AudioContext | null = null;
   private out: GainNode | null = null;
+  private duckGain: GainNode | null = null;
   private layers: { src: AudioBufferSourceNode | null; gain: GainNode; buffer: AudioBuffer | null }[] = [];
   private fileNames = ['pursuit', 'tension', 'nightmare', 'final-stand'];
   tier = 0;
@@ -15,18 +16,25 @@ export class Music {
   private procTimer: number | null = null;
   private nextNoteTime = 0;
   private step = 0;
-  private bpm = 128;
+  private bpm = 132;
+  private overdriveBoost = false;
+  private hatBuf: AudioBuffer | null = null;
+  private snareBuf: AudioBuffer | null = null;
 
   async init(ctx: AudioContext, out: GainNode): Promise<void> {
     this.ctx = ctx;
     this.out = out;
+    this.duckGain = ctx.createGain();
+    this.duckGain.gain.value = 1;
+    this.duckGain.connect(out);
+    this.buildDrumBuffers();
     // try to load the four layers
     const results = await Promise.all(this.fileNames.map(n => this.loadFile(`audio/${n}.mp3`)));
     this.filesOk = results.every(r => r !== null);
     for (let i = 0; i < 4; i++) {
       const gain = this.ctx.createGain();
       gain.gain.value = 0;
-      gain.connect(out);
+      gain.connect(this.duckGain);
       this.layers.push({ src: null, gain, buffer: results[i] });
     }
     this.started = true;
@@ -80,13 +88,17 @@ export class Music {
 
   private procTargetTier = 0;
 
+  setOverdrive(on: boolean): void {
+    this.overdriveBoost = on;
+  }
+
   duck(amount = 0.5): void {
-    if (!this.ctx || !this.out) return;
+    if (!this.ctx || !this.duckGain) return;
     const now = this.ctx.currentTime;
-    this.out.gain.cancelScheduledValues(now);
-    this.out.gain.setValueAtTime(this.out.gain.value, now);
-    this.out.gain.linearRampToValueAtTime(amount, now + 0.12);
-    this.out.gain.linearRampToValueAtTime(1, now + 1.4);
+    this.duckGain.gain.cancelScheduledValues(now);
+    this.duckGain.gain.setValueAtTime(this.duckGain.gain.value, now);
+    this.duckGain.gain.linearRampToValueAtTime(amount, now + 0.12);
+    this.duckGain.gain.linearRampToValueAtTime(1, now + 1.4);
   }
 
   stop(): void {
@@ -111,8 +123,22 @@ export class Music {
     this.procTimer = window.setInterval(() => this.scheduler(), 40);
   }
 
+  private buildDrumBuffers(): void {
+    const ctx = this.ctx!;
+    const hLen = Math.floor(ctx.sampleRate * 0.045);
+    this.hatBuf = ctx.createBuffer(1, hLen, ctx.sampleRate);
+    const hd = this.hatBuf.getChannelData(0);
+    for (let i = 0; i < hLen; i++) hd[i] = (Math.random() * 2 - 1) * Math.exp(-i / (hLen * 0.3));
+
+    const sLen = Math.floor(ctx.sampleRate * 0.14);
+    this.snareBuf = ctx.createBuffer(1, sLen, ctx.sampleRate);
+    const sd = this.snareBuf.getChannelData(0);
+    for (let i = 0; i < sLen; i++) sd[i] = (Math.random() * 2 - 1) * Math.exp(-i / (sLen * 0.4));
+  }
+
   private scheduler(): void {
     if (!this.ctx) return;
+    this.bpm = 132 + this.procTargetTier * 8 + (this.overdriveBoost ? 10 : 0);
     const spb = 60 / this.bpm / 4; // 16th notes
     while (this.nextNoteTime < this.ctx.currentTime + 0.18) {
       this.playStep(this.step, this.nextNoteTime, spb);
@@ -122,8 +148,6 @@ export class Music {
   }
 
   private playStep(step: number, t: number, spb: number): void {
-    const ctx = this.ctx!;
-    const out = this.out!;
     const tier = this.procTargetTier;
     const bar = Math.floor(step / 16);
     const s16 = step % 16;
@@ -131,37 +155,37 @@ export class Music {
     // A minor-ish dark scale
     const notes = [55, 58.27, 61.74, 65.41, 73.42, 77.78, 82.41]; // A1, Bb1, B1, C2, D2, Eb2, E2
     const root = notes[0];
+    const barMul = bar % 2 === 1 ? 1.122 : 1;
 
-    // --- bass pulse (always) ---
-    if (s16 % 8 === 0) {
-      this.bass(t, root * (bar % 2 === 1 ? 1.122 : 1), spb * 7, 0.30 + tier * 0.05);
+    // --- bass pulse (punchy 8th notes from Tier 0, driving 16ths Tier 1+) ---
+    if (s16 % 2 === 0) {
+      const oct = (tier >= 1 && s16 % 4 === 2) ? 2 : 1;
+      this.bass(t, root * barMul * oct, spb * 1.9, 0.24 + tier * 0.04);
     }
-    // tier>=2: driving 8th bass
-    if (tier >= 2 && s16 % 4 === 2) {
-      this.bass(t, root * (bar % 2 === 1 ? 1.122 : 1) * 2, spb * 2.5, 0.14);
+    // --- kick (instant drop at Tier 0, harder syncopation at higher tiers) ---
+    if (s16 === 0 || s16 === 8 || (tier >= 1 && s16 === 4) || (tier >= 2 && (s16 === 10 || s16 === 14)) || (tier >= 3 && s16 === 11)) {
+      this.kick(t, 0.42 + tier * 0.04);
     }
-    // --- kick (tier>=1) ---
-    if (tier >= 1 && (s16 === 0 || s16 === 8 || (tier >= 3 && s16 === 11))) {
-      this.kick(t, tier >= 2 ? 0.5 : 0.36);
+    // --- hats (instant groove at Tier 0, 16ths Tier 1+) ---
+    if (s16 % 4 === 2) this.hat(t, 0.08 + tier * 0.015);
+    else if (tier >= 1 && s16 % 2 === 1) this.hat(t, 0.055);
+    // --- snare ---
+    if ((tier === 0 && s16 === 12) || (tier >= 1 && (s16 === 4 || s16 === 12))) {
+      this.snare(t, tier === 0 ? 0.18 : 0.32);
     }
-    // --- hats ---
-    if (tier >= 1 && s16 % 4 === 2) this.hat(t, 0.08);
-    if (tier >= 2 && s16 % 2 === 1) this.hat(t, 0.05);
-    // --- snare (tier>=2) ---
-    if (tier >= 2 && (s16 === 4 || s16 === 12)) this.snare(t, 0.3);
-    // --- arp (tier>=1) ---
-    if (tier >= 1 && s16 % 2 === 0) {
+    // --- arp (always present lightly, sharper at Tier 1+) ---
+    if (s16 % 2 === 0 && (tier >= 1 || s16 % 4 === 0)) {
       const seq = [0, 2, 4, 3, 5, 4, 2, 6];
       const n = notes[seq[(step / 2) % 8 | 0] % notes.length];
-      this.pluck(t, n * 8, spb * 1.6, 0.075 + tier * 0.02);
+      this.pluck(t, n * 8, spb * 1.6, 0.065 + tier * 0.025);
     }
     // --- pad (always, slow) ---
     if (step === 0) {
       this.pad(t, spb * 16 * 4, root * 4);
     }
-    // --- lead stabs (tier>=3) ---
-    if (tier >= 3 && (s16 === 6 || s16 === 14) && bar % 2 === 1) {
-      this.pluck(t, notes[6] * 8, spb * 3, 0.10);
+    // --- lead stabs (tier>=2 & extra octave during overdrive) ---
+    if ((tier >= 2 || this.overdriveBoost) && (s16 === 6 || s16 === 14) && (bar % 2 === 1 || this.overdriveBoost)) {
+      this.pluck(t, notes[6] * (this.overdriveBoost ? 16 : 8), spb * 2.8, this.overdriveBoost ? 0.12 : 0.09);
     }
   }
 
@@ -177,7 +201,7 @@ export class Music {
     const g = ctx.createGain();
     g.gain.setValueAtTime(vol, t);
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    o.connect(f).connect(g).connect(this.out!);
+    o.connect(f).connect(g).connect(this.duckGain ?? this.out!);
     o.start(t); o.stop(t + dur + 0.05);
   }
 
@@ -190,41 +214,35 @@ export class Music {
     const g = ctx.createGain();
     g.gain.setValueAtTime(vol, t);
     g.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
-    o.connect(g).connect(this.out!);
+    o.connect(g).connect(this.duckGain ?? this.out!);
     o.start(t); o.stop(t + 0.3);
   }
 
   private hat(t: number, vol: number): void {
+    if (!this.hatBuf) return;
     const ctx = this.ctx!;
-    const len = 0.045;
-    const buf = ctx.createBuffer(1, ctx.sampleRate * len, ctx.sampleRate);
-    const d = buf.getChannelData(0);
-    for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (d.length * 0.3));
     const src = ctx.createBufferSource();
-    src.buffer = buf;
+    src.buffer = this.hatBuf;
     const f = ctx.createBiquadFilter();
     f.type = 'highpass';
     f.frequency.value = 7000;
     const g = ctx.createGain();
     g.gain.value = vol;
-    src.connect(f).connect(g).connect(this.out!);
+    src.connect(f).connect(g).connect(this.duckGain ?? this.out!);
     src.start(t);
   }
 
   private snare(t: number, vol: number): void {
+    if (!this.snareBuf) return;
     const ctx = this.ctx!;
-    const len = 0.14;
-    const buf = ctx.createBuffer(1, ctx.sampleRate * len, ctx.sampleRate);
-    const d = buf.getChannelData(0);
-    for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (d.length * 0.4));
     const src = ctx.createBufferSource();
-    src.buffer = buf;
+    src.buffer = this.snareBuf;
     const f = ctx.createBiquadFilter();
     f.type = 'bandpass';
     f.frequency.value = 1800;
     const g = ctx.createGain();
     g.gain.value = vol;
-    src.connect(f).connect(g).connect(this.out!);
+    src.connect(f).connect(g).connect(this.duckGain ?? this.out!);
     src.start(t);
   }
 
@@ -240,7 +258,7 @@ export class Music {
     const g = ctx.createGain();
     g.gain.setValueAtTime(vol, t);
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    o.connect(f).connect(g).connect(this.out!);
+    o.connect(f).connect(g).connect(this.duckGain ?? this.out!);
     o.start(t); o.stop(t + dur + 0.05);
   }
 
@@ -258,7 +276,7 @@ export class Music {
       g.gain.setValueAtTime(0.001, t);
       g.gain.linearRampToValueAtTime(vol, t + dur * 0.3);
       g.gain.linearRampToValueAtTime(0.001, t + dur);
-      o.connect(f).connect(g).connect(this.out!);
+      o.connect(f).connect(g).connect(this.duckGain ?? this.out!);
       o.start(t); o.stop(t + dur);
     }
   }

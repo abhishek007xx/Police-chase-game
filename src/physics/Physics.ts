@@ -4,7 +4,7 @@
 
 import { SpatialHash } from '../utils/SpatialHash';
 import { wrapAngle } from '../utils/math';
-import { PIT, RAM, BREAKER } from '../core/Config';
+import { PIT, RAM, BREAKER, OVERDRIVE } from '../core/Config';
 import type { City } from '../world/City';
 import type { GameEvent } from '../types';
 import type { PlayerCar } from '../entities/PlayerCar';
@@ -27,20 +27,22 @@ export class Physics {
 
     // ---- rebuild broad phase ----
     this.hash.clear();
-    this.hash.insert({ x: player.x, z: player.z, vx: player.vx, vz: player.vz, r: player.r, mass: 1, id: 0, isPlayer: true }, player.r);
+    this.hash.insert({ x: player.x, z: player.z, vx: player.vx, vz: player.vz, r: player.r, mass: player.mass, id: 0, isPlayer: true }, player.r);
     for (const p of police) {
       if (!p.active || p.state === 'GONE' || p.hidden) continue;
       this.hash.insert({ x: p.x, z: p.z, vx: p.vx, vz: p.vz, r: p.r, mass: p.mass, id: p.id, ent: p }, p.r);
     }
 
-    // ---- player vs police (full impulse + damage + PIT detection) ----
+    // ---- player vs police (full impulse + damage + PIT + Counter-PIT + Overdrive) ----
     this.hash.query(player.x, player.z, player.r + 4, this.qout);
     for (const b of this.qout) {
       if (!b.ent) continue;
       const p = b.ent;
-      const res = this.collide(player, p.r, 1, p, dt);
+      const preVx = player.vx, preVz = player.vz;
+      const res = this.collide(player, p.r, p.mass, p, dt);
       if (res > 0) {
         const impact = res;
+        if (impact > 3) p.lastPlayerHitT = 2.8;
         const rammer = p.role === 'RAM' && p.ramT > 0;
         const massFac = 0.38 + p.mass * 0.38 * (rammer ? 1.6 : 1);
 
@@ -59,7 +61,22 @@ export class Physics {
         const wallUnit = p.role === 'BLOCK' || p.role === 'ROLLBLOCK';
         const rearHit = wallUnit && aligned && longitud > 0;
         const tough = wallUnit && !rearHit; // nose/head-on into the mass
-        if ((deliberate || (inPitZone && aligned)) && impact > 2.2 && lat !== 0) {
+
+        if (player.overdriveActive || player.revivalArmorT > 0) {
+          // OVERDRIVE / REVIVAL battering ram: keep momentum and launch the unit aside
+          player.vx = preVx * 0.88 + player.vx * 0.12;
+          player.vz = preVz * 0.88 + player.vz * 0.12;
+          const ddx = p.x - player.x, ddz = p.z - player.z;
+          const dd = Math.hypot(ddx, ddz) || 1;
+          p.vx += (ddx / dd) * 26;
+          p.vz += (ddz / dd) * 26;
+          p.state = 'STAGGER';
+          p.stateT = 1.6;
+          const pDmg = Math.max(55, (impact - 4) * 2.4 * OVERDRIVE.ramDmgMul);
+          p.health -= pDmg;
+          p.lastHitKind = 'OVERDRIVE';
+          p.lastPlayerHitT = 3.0;
+        } else if ((deliberate || (inPitZone && aligned)) && impact > 2.2 && lat !== 0) {
           // THE move: nudge the rear quarter, nose snaps toward contact, rear steps out
           const side = Math.sign(lat);
           player.applyPitSpin(side, impact);
@@ -71,6 +88,27 @@ export class Physics {
           ev.push({ t: 'pit', x: (player.x + p.x) / 2, z: (player.z + p.z) / 2, side, impact });
           fx.spawnFlash((player.x + p.x) / 2, 0.9, (player.z + p.z) / 2, 4 + impact * 0.15);
         } else {
+          // player Counter-PIT: clip the cop's rear quarter at speed to spin them out
+          const cf = Math.sin(p.heading), cz = Math.cos(p.heading);
+          const clx = cz, clz = -cf;
+          const crx = player.x - p.x, crz = player.z - p.z;
+          const copLong = crx * cf + crz * cz;
+          const copLat = crx * clx + crz * clz;
+          const alignedHeading = Math.abs(wrapAngle(player.heading - p.heading)) < 1.05;
+          if (impact > 4 && player.speed > 18 && alignedHeading && copLong < -0.5 && copLong > -4.6 && Math.abs(copLat) > 0.85) {
+            const cSide = Math.sign(copLat) || 1;
+            p.state = 'STAGGER';
+            p.stateT = 1.65;
+            p.heading = wrapAngle(p.heading + cSide * 1.15);
+            p.vx -= cSide * clx * 11;
+            p.vz -= cSide * clz * 11;
+            p.health -= 28 + impact * 1.4;
+            p.lastHitKind = 'COUNTER_PIT';
+            p.lastPlayerHitT = 3.2;
+            ev.push({ t: 'counterpit', x: (player.x + p.x) / 2, z: (player.z + p.z) / 2 });
+            fx.spawnSpark((player.x + p.x) / 2, 0.7, (player.z + p.z) / 2, 28, 4, 9);
+          }
+
           // damage player (scaled by the police vehicle mass; ramming units hit harder)
           if (impact > 6 && p.hitCd <= 0) {
             player.applyDamage((impact - 6) * 0.85 * massFac * (rearHit ? 0.62 : tough ? 1.25 : 1));
@@ -83,18 +121,21 @@ export class Physics {
               player.vz -= (ddz / dd) * impact * 0.22 * RAM.knockMul;
             }
           }
-        }
-        // damage police (player ramming is rewarded; rear-hits break walls)
-        const pDmg = (impact - 8) * 2.1 * (1 + Math.min(player.speed, 40) / 45)
-          * (rearHit ? 1.5 : 1);
-        if (impact > 8) {
-          p.health -= pDmg;
+          // damage police (player ramming is rewarded; rear-hits break walls)
+          const pDmg = (impact - 8) * 2.1 * (1 + Math.min(player.speed, 40) / 45)
+            * (rearHit ? 1.5 : 1);
+          if (impact > 8) {
+            p.health -= pDmg;
+            if (p.lastHitKind !== 'COUNTER_PIT') {
+              p.lastHitKind = (rearHit || wallUnit) ? 'ROADBLOCK' : 'SLAM';
+            }
+          }
         }
         // a landed charge resets the ram cycle
         if (p.role === 'RAM' && impact > 6) p.ramT = -RAM.restTime;
         ev.push({ t: 'crash', x: (player.x + p.x) / 2, z: (player.z + p.z) / 2, impact, player: true });
         // heading disturbance (spin-out feel on big hits)
-        if (impact > 10) {
+        if (impact > 10 && !player.overdriveActive && player.revivalArmorT <= 0) {
           const cross = (p.x - player.x) * player.vz - (p.z - player.z) * player.vx;
           player.heading += Math.max(-0.3, Math.min(0.3, cross * impact * 0.004));
         }
@@ -148,7 +189,7 @@ export class Physics {
     player: PlayerCar, r2: number, m2: number,
     p: PoliceEnt, dt: number
   ): number {
-    const m1 = 1;
+    const m1 = player.mass;
     const dx = p.x - player.x, dz = p.z - player.z;
     const rr = player.r + r2;
     const d2 = dx * dx + dz * dz;
@@ -158,40 +199,57 @@ export class Physics {
     if (d < 1e-4) { nx = 1; nz = 0; d = 0.001; } else { nx = dx / d; nz = dz / d; }
     const pen = rr - d;
 
-    // positional correction
+    // full positional separation with clearance pad so cars never stay wedged
+    const push = pen + 0.10;
     const totalM = m1 + m2;
-    player.x -= nx * pen * (m2 / totalM) * 0.8;
-    player.z -= nz * pen * (m2 / totalM) * 0.8;
-    p.x += nx * pen * (m1 / totalM) * 0.8;
-    p.z += nz * pen * (m1 / totalM) * 0.8;
+    const pShare = Math.min(0.42, (m2 / totalM) * 0.65);
+    const cShare = 1 - pShare;
+    player.x -= nx * push * pShare;
+    player.z -= nz * push * pShare;
+    p.x += nx * push * cShare;
+    p.z += nz * push * cShare;
 
-    // impulse
+    // crisp arcade bounce + guaranteed separation impulse (prevents fender gluing)
     const rvx = p.vx - player.vx, rvz = p.vz - player.vz;
     const rn = rvx * nx + rvz * nz; // <0 => approaching
+    let impact = 0.5;
     if (rn < 0) {
-      const e = 0.25;
+      const e = 0.50;
       const j = -(1 + e) * rn / totalM;
       const i1x = nx * j * m2, i1z = nz * j * m2;
       const i2x = nx * j * m1, i2z = nz * j * m1;
-      player.vx -= i1x; player.vz -= i1z;
-      p.vx += i2x; p.vz += i2z;
-      const impact = -rn;
-      // stagger police
-      if (impact > 6) {
-        p.stateT = Math.max(p.stateT, 0);
-        p.stuckT = 0;
-        // push police into STAGGER briefly for big impacts
-        if (impact > 12 && p.state === 'DRIVE') {
-          p.state = 'STAGGER';
-          p.stateT = 0.35 + impact * 0.012;
-        }
-      }
-      return impact;
+      const pKnockScale = m2 >= 1.8 ? 1.0 : 0.65;
+      player.vx -= i1x * pKnockScale; player.vz -= i1z * pKnockScale;
+      p.vx += i2x * 1.15; p.vz += i2z * 1.15;
+      impact = -rn;
     }
-    return 0.001; // touching but separating
+
+    // guarantee post-contact separation velocity even during side-by-side rub
+    const postRn = (p.vx - player.vx) * nx + (p.vz - player.vz) * nz;
+    const minSep = 7.0;
+    if (postRn < minSep) {
+      const extra = minSep - postRn;
+      p.vx += nx * extra * 0.85;
+      p.vz += nz * extra * 0.85;
+      if (!player.overdriveActive && player.revivalArmorT <= 0) {
+        player.vx -= nx * extra * 0.15;
+        player.vz -= nz * extra * 0.15;
+      }
+    }
+
+    p.recoilT = Math.max(p.recoilT, impact > 7 ? 1.15 : 0.65);
+    if (impact > 6) {
+      p.stateT = Math.max(p.stateT, 0);
+      p.stuckT = 0;
+      if (impact > 7.5 && p.state === 'DRIVE') {
+        p.state = 'STAGGER';
+        p.stateT = 0.38 + impact * 0.015;
+      }
+    }
+    return impact;
   }
 
-  // police vs police: positional separation + shared impulse, no damage
+  // police vs police: positional separation + shared impulse + domino takedowns
   private collideSoft(a: PoliceEnt, b: PoliceEnt): void {
     const dx = b.x - a.x, dz = b.z - a.z;
     const rr = a.r + b.r;
@@ -199,7 +257,7 @@ export class Physics {
     if (d2 > rr * rr || d2 < 1e-6) return;
     const d = Math.sqrt(d2);
     const nx = dx / d, nz = dz / d;
-    const pen = (rr - d) * 0.5;
+    const pen = (rr - d) * 0.55;
     a.x -= nx * pen; a.z -= nz * pen;
     b.x += nx * pen; b.z += nz * pen;
     const rvx = b.vx - a.vx, rvz = b.vz - a.vz;
@@ -208,12 +266,25 @@ export class Physics {
       const j = -rn * 0.5;
       a.vx -= nx * j; a.vz -= nz * j;
       b.vx += nx * j; b.vz += nz * j;
+      if (rn < -9 && (a.lastPlayerHitT > 0 || b.lastPlayerHitT > 0)) {
+        const dDmg = (-rn - 8) * 2.6;
+        a.health -= dDmg;
+        b.health -= dDmg;
+        if (a.lastPlayerHitT > 0 && b.lastPlayerHitT <= 0) {
+          b.lastHitKind = 'DOMINO';
+        } else if (b.lastPlayerHitT > 0 && a.lastPlayerHitT <= 0) {
+          a.lastHitKind = 'DOMINO';
+        }
+        const sharedT = Math.max(a.lastPlayerHitT, b.lastPlayerHitT, 2.2);
+        a.lastPlayerHitT = sharedT;
+        b.lastPlayerHitT = sharedT;
+      }
     }
   }
 
   // static world collision for any dynamic body (player or police)
   private collideStatic(
-    body: DynBody & { isPlayer: boolean; heading?: number; health?: number; state?: string },
+    body: DynBody & { isPlayer: boolean; heading?: number; health?: number; state?: string; lastPlayerHitT?: number; lastHitKind?: PoliceEnt['lastHitKind'] },
     city: City, fx: Effects, ev: GameEvent[], isPlayer: boolean, dt: number
   ): void {
     city.resolveCircle(body.x, body.z, body.r + 0.6, this.contacts);
@@ -223,20 +294,64 @@ export class Physics {
       const vn = body.vx * c.nx + body.vz * c.nz;
       if (vn < 0) {
         const impact = -vn;
-        body.vx -= c.nx * vn * 1.4; // restitution ~0.4
-        body.vz -= c.nz * vn * 1.4;
-        // tangential friction
+        if (isPlayer) {
+          // Clamped wall rebound: prevents head-on impacts from flinging the car
+          // backwards into reverse-lock; glances cleanly along the wall instead!
+          const rebound = Math.min(impact * 0.22, 4.2);
+          body.vx -= c.nx * (vn - rebound);
+          body.vz -= c.nz * (vn - rebound);
+        } else {
+          body.vx -= c.nx * vn * 1.4; // restitution ~0.4
+          body.vz -= c.nz * vn * 1.4;
+        }
+        // tangential wall-scrape friction: scaled by dt so leaning/scraping along a
+        // building wall NEVER acts like a 60Hz magnetic brake!
         const tx = -c.nz, tz = c.nx;
         const vt = body.vx * tx + body.vz * tz;
-        body.vx -= tx * vt * 0.18;
-        body.vz -= tz * vt * 0.18;
+        const tDrag = isPlayer
+          ? Math.min(0.06, dt * 0.7 + (impact > 20 ? 0.03 : 0))
+          : Math.min(0.18, dt * 3.0 + (impact > 14 ? 0.08 : 0));
+        body.vx -= tx * vt * tDrag;
+        body.vz -= tz * vt * tDrag;
+        // Steer-aware glancing alignment: never fights the player's A/D input!
+        // Respects player steer direction so holding W+D / W+A peels cleanly off any wall!
+        if (isPlayer && body.heading !== undefined) {
+          const pl = body as unknown as PlayerCar;
+          const hPos = Math.atan2(tx, tz);
+          const hNeg = Math.atan2(-tx, -tz);
+          const dPos = wrapAngle(hPos - body.heading);
+          const dNeg = wrapAngle(hNeg - body.heading);
+          let diff: number;
+          if (pl.inSteer > 0.1) {
+            // steering right = negative yaw delta
+            diff = dPos <= 0 ? dPos : dNeg;
+          } else if (pl.inSteer < -0.1) {
+            // steering left = positive yaw delta
+            diff = dPos >= 0 ? dPos : dNeg;
+          } else {
+            diff = Math.abs(dPos) <= Math.abs(dNeg) ? dPos : dNeg;
+          }
+          if (impact > 8) {
+            body.heading = wrapAngle(body.heading + diff * 0.32);
+          } else if (Math.abs(pl.inSteer) > 0.1 && (pl.inThrottle > 0 || pl.nitroActive)) {
+            // Smooth wall-peel assist when scraping nose against a building while steering out
+            body.heading = wrapAngle(body.heading + Math.sign(diff) * Math.min(Math.abs(diff), 3.2 * dt));
+          }
+        }
         if (impact > 7) {
           fx.spawnSpark(body.x + c.nx * body.r, 0.6, body.z + c.nz * body.r, Math.min(20, 3 + impact), 2.4, 1.5 + impact * 0.15);
           if (impact > 12) fx.spawnFlash(body.x, 0.8, body.z, 2.5);
           if (isPlayer) {
             playerDamageFromWall(body as unknown as PlayerCar, impact);
           } else if (impact > 14 && body.health !== undefined && body.state === 'DRIVE') {
-            body.health -= (impact - 12) * 2.0;
+            if ((body.lastPlayerHitT ?? 0) > 0) {
+              body.health -= (impact - 11) * 2.6;
+              if (body.lastHitKind !== 'COUNTER_PIT' && body.lastHitKind !== 'OVERDRIVE') {
+                body.lastHitKind = 'WALL_SHUNT';
+              }
+            } else {
+              body.health -= (impact - 12) * 2.0;
+            }
           }
           ev.push({ t: 'crash', x: body.x, z: body.z, impact, player: isPlayer });
         }
@@ -255,7 +370,7 @@ export class Physics {
         const breaker = !!b.breaker;
         const breakSpeed = breaker ? BREAKER.minSpeed : 9;
         if (sp > breakSpeed) {
-          city.breakBarrier(b);
+          city.breakBarrier(b, player.vx, player.vz);
           fx.spawnSpark(b.x, 0.8, b.z, 26, 4, 9);
           fx.spawnDebris(b.x, 0.5, b.z, 5, 6);
           if (breaker) {
@@ -285,7 +400,7 @@ export class Physics {
       const b = city.sampleBarrier(p.x, p.z, p.r);
       if (b) {
         const sp = Math.hypot(p.vx, p.vz);
-        if (sp > 8) {
+        if (!b.breaker && sp > 8) {
           city.breakBarrier(b);
           fx.spawnSpark(b.x, 0.8, b.z, 14, 3, 6);
           ev.push({ t: 'barrier', x: b.x, z: b.z });

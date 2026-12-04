@@ -73,13 +73,13 @@ export class Traffic {
     z = clamp(z, -WALL + 12, WALL - 12);
     // snap to the nearest road line
     const kx = Math.round(x / PITCH), kz = Math.round(z / PITCH);
-    const onX = Math.abs(z - kz * PITCH) < Math.abs(x - kx * PITCH);
-    e.axis = onX ? Math.PI / 2 : 0; // on an x-line road -> travel along x
+    const onXRoad = Math.abs(z - kz * PITCH) < Math.abs(x - kx * PITCH);
+    e.axis = onXRoad ? 0 : Math.PI / 2; // 0 = moves along x, PI/2 = moves along z
     e.dir = Math.random() < 0.5 ? 1 : -1;
-    if (onX) { x = kx * PITCH; } else { z = kz * PITCH; }
+    e.lane = this.laneFor(e.axis, e.dir);
+    if (onXRoad) { z = kz * PITCH + e.lane; } else { x = kx * PITCH + e.lane; }
     if (Math.abs(x) > WALL - 10 || Math.abs(z) > WALL - 10) return false;
     e.x = x; e.z = z;
-    e.lane = this.laneFor(e.axis, e.dir);
     e.heading = this.baseHeading(e.axis, e.dir);
     e.speed = e.cruise * 0.7;
     e.wrecked = false; e.wreckT = 0;
@@ -95,7 +95,7 @@ export class Traffic {
   }
 
   private baseHeading(axis: number, dir: number): number {
-    return axis === 0 ? (dir > 0 ? 0 : Math.PI) : (dir > 0 ? Math.PI / 2 : -Math.PI / 2);
+    return axis === 0 ? (dir > 0 ? Math.PI / 2 : -Math.PI / 2) : (dir > 0 ? 0 : Math.PI);
   }
 
   // ------------------------------------------------------------------
@@ -221,8 +221,8 @@ export class Traffic {
           if (d < o.pol.r + 2.2) {
             const nx = dx / d, nz = dz / d;
             const pen = o.pol.r + 2.2 - d;
-            e.x += nx * pen * 1.2;
-            e.z += nz * pen * 1.2;
+            e.x -= nx * pen * 1.2;
+            e.z -= nz * pen * 1.2;
             e.panic = 1;
             e.speed *= 0.55;
             if (o.pol.speed > 26 && e.speed > 3) {
@@ -275,14 +275,13 @@ export class Traffic {
 
       // perpendicular axis: the SAME axis the lateral error is measured on
       // (axis 0 -> lat axis is +z; axis PI/2 -> lat axis is +x)
-      const perpX = e.axis === 0 ? 0 : 1;
-      const perpZ = e.axis === 0 ? 1 : 0;
-      e.x += (e.axis === 0 ? e.dir * e.speed : 0) * dt + perpX * latVel * dt;
-      e.z += (e.axis === Math.PI / 2 ? e.dir * e.speed : 0) * dt + perpZ * latVel * dt;
+      const vx = e.axis === 0 ? e.dir * e.speed : latVel;
+      const vz = e.axis === Math.PI / 2 ? e.dir * e.speed : latVel;
+      e.x += vx * dt;
+      e.z += vz * dt;
 
       const sway = Math.sin(this.time * 9 + e.sway) * 0.28 * e.panic;
-      const latHead = clamp(latVel * 0.09, -0.4, 0.4);
-      e.heading = this.baseHeading(e.axis, e.dir) + latHead + sway;
+      e.heading = (e.speed > 0.5 ? Math.atan2(vx, vz) : this.baseHeading(e.axis, e.dir)) + sway;
 
       // walls of the world
       e.x = clamp(e.x, -WALL + 6, WALL - 6);
@@ -309,8 +308,8 @@ export class Traffic {
           const dd = Math.hypot(dx, dz) || 1;
           const nx = dx / dd, nz = dz / dd;
           // push the civilian out of the player's body
-          e.x += nx * (4.1 - dd) * 0.9;
-          e.z += nz * (4.1 - dd) * 0.9;
+          e.x += nx * (4.1 - dd) * 1.18;
+          e.z += nz * (4.1 - dd) * 1.18;
           const evx = Math.sin(e.heading) * e.speed;
           const evz = Math.cos(e.heading) * e.speed;
           const closing = (player.vx - evx) * nx + (player.vz - evz) * nz;

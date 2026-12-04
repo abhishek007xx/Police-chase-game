@@ -12,10 +12,14 @@ export class Input {
   steer = 0;        // -1 left .. +1 right
   handbrake = 0;
   nitro = 0;
+  lookBack = false;
 
   gamepadIndex = -1;
   private gpCache: Gamepad | null = null;
   private gpPrev: boolean[] = [];
+
+  private lastShiftT = 0;
+  private shiftDoubleTap = false;
 
   private enabled = true;
   onAnyInput: (() => void) | null = null;
@@ -35,6 +39,15 @@ export class Input {
     if (BLOCK.includes(e.code)) e.preventDefault();
     this.keys.add(e.code);
     this.edgeKeys.add(e.code);
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+      const now = performance.now() / 1000;
+      if (now - this.lastShiftT <= 0.28) {
+        this.shiftDoubleTap = true;
+        this.lastShiftT = 0;
+      } else {
+        this.lastShiftT = now;
+      }
+    }
     if (this.onAnyInput) this.onAnyInput();
   };
 
@@ -57,6 +70,7 @@ export class Input {
     if (this.kdown('KeyD') || this.kdown('ArrowRight')) steer += 1;
     let hb = this.kdown('Space') ? 1 : 0;
     let ni = (this.kdown('ShiftLeft') || this.kdown('ShiftRight')) ? 1 : 0;
+    let lb = this.kdown('KeyV');
 
     // gamepad
     this.pollGamepad();
@@ -70,6 +84,7 @@ export class Input {
       if (lt > 0.05) brk = Math.max(brk, lt);
       if (gp.buttons[0]?.pressed) hb = 1;
       if (gp.buttons[2]?.pressed) ni = 1;
+      if (gp.buttons[11]?.pressed) lb = true;
     }
 
     this.throttle = thr;
@@ -77,6 +92,7 @@ export class Input {
     this.steer = steer;
     this.handbrake = hb;
     this.nitro = ni;
+    this.lookBack = lb;
   }
 
   private pollGamepad(): void {
@@ -109,6 +125,15 @@ export class Input {
   pausePressed(): boolean {
     return this.kedge('Escape') || this.edgeKeys.has('GP9');
   }
+  overdrivePressed(): boolean {
+    return this.kedge('KeyE') || this.edgeKeys.has('GP5') || this.shiftDoubleTap;
+  }
+  empPressed(): boolean {
+    return this.kedge('KeyQ') || this.edgeKeys.has('GP4');
+  }
+  quickRestartPressed(): boolean {
+    return this.kedge('Tab');
+  }
   confirmPressed(): boolean {
     return this.kedge('Enter') || this.kedge('Space') || this.edgeKeys.has('GP0');
   }
@@ -131,6 +156,7 @@ export class Input {
   endFrame(): void {
     this.edgeKeys.clear();
     this.pressedThisFrame.clear();
+    this.shiftDoubleTap = false;
   }
 }
 

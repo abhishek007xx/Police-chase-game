@@ -7,12 +7,12 @@
 
 import {
   HEAT_TIERS, POLICE_TYPES, MAX_POLICE_HARD_CAP, WALL, PITCH,
-  PIT, RAM, BOX, SPIKE, ROLLBLOCK, LOS, ROUTE_MEM, HOLDOFF, UNDERCOVER,
-  EVADE, BREAKER,
+  PIT, PINCER, COP_EMP, REVIVAL, RAM, BOX, SPIKE, ROLLBLOCK, LOS, ROUTE_MEM, HOLDOFF,
+  EVADE, BREAKER, EMP, OVERDRIVE, RHINO, STRIKE,
 } from '../core/Config';
 import { SpatialHash } from '../utils/SpatialHash';
 import { rand, randInt, clamp, dist, choice, headingOf } from '../utils/math';
-import type { PoliceEnt, PoliceType, DroneState, HeliState, GameEvent, SpikeStrip } from '../types';
+import type { PoliceEnt, PoliceType, DroneState, HeliState, GameEvent, SpikeStrip, StrikeZone } from '../types';
 import type { PlayerCar } from '../entities/PlayerCar';
 import type { City } from '../world/City';
 import type { VehicleMeshes } from '../gfx/VehicleMeshes';
@@ -38,7 +38,9 @@ export class Director {
   helis: HeliState[] = [];
   drones: DroneState[] = [];
   spikes: SpikeStrip[] = [];
+  strikes: StrikeZone[] = [];
   events: GameEvent[] = [];
+  activeEmpBeams: { sx: number; sy: number; sz: number; tx: number; ty: number; tz: number; prog: number }[] = [];
 
   heat = 1;
   heatName = 'PURSUIT';
@@ -59,6 +61,11 @@ export class Director {
   private boxT = 0;          // how long the player has been slow enough to box
   private boxing = false;    // box-in currently deployed
   private rollingT = ROLLBLOCK.firstT; // rolling roadblock scheduler
+  private rhinoT = RHINO.firstT;       // head-on Rhino charge scheduler
+  private apexSpawned = false;         // Heat 5+ Apex hypercar squad
+  private strikeT = 8;                 // Heat 6 orbital EMP strike scheduler
+  private heliSwoopT = 18;             // Heat 3+ heli low-pass rotor dust + air-dropped spike timer
+  private heliSwoopActiveT = 0;        // >0: heli currently swooping low ahead of player
 
   // route anticipation: 8 heading buckets
   private headingBuckets = new Array(8).fill(0.01);
@@ -114,6 +121,7 @@ export class Director {
       this.meshes.freeSpikeSlot(s.mesh);
     }
     this.spikes.length = 0;
+    this.strikes.length = 0;
     this.heat = 1;
     this.heatName = HEAT_TIERS[0].name;
     this.targetCount = HEAT_TIERS[0].min;
@@ -140,6 +148,12 @@ export class Director {
     this.pinnedT = 0;
     this.holdOffT = 0;
     this.rollingT = ROLLBLOCK.firstT;
+    this.rhinoT = RHINO.firstT;
+    this.apexSpawned = false;
+    this.strikeT = 8;
+    this.heliSwoopT = 18;
+    this.heliSwoopActiveT = 0;
+    this.activeEmpBeams.length = 0;
     this.stats = { activeCount: 0, wreckedCount: 0, maxSimultaneous: 0, totalWrecked: 0, boxesEscaped: 0, routesLearned: 0, blindTime: 0, evades: 0, breakers: 0 };
     this.events.length = 0;
   }
@@ -161,14 +175,130 @@ export class Director {
     for (const p of this.police) {
       if (!p.active || p.state === 'GONE' || p.state === 'WRECK' || p.hidden) continue;
       if (dist(p.x, p.z, x, z) > BREAKER.radius) continue;
-      this.wreck(p, false, this.fx);
+      this.wreck(p, false, this.fx, true);
       n++;
     }
+    this.stats.breakers++;
     if (n > 0) {
-      this.stats.breakers++;
       this.chatter(`STRUCTURE DOWN AT THE INTERSECTION. ${n} UNITS DISABLED.`);
     }
     return n;
+  }
+
+  // ------------------------------------------------------------------
+  // tactical EMP pulse: stalls nearby cops and fries diving drones
+  // ------------------------------------------------------------------
+  triggerEmp(px: number, pz: number): { hits: number; drones: number } {
+    let hits = 0;
+    let drones = 0;
+    for (const p of this.police) {
+      if (!p.active || p.state === 'GONE' || p.state === 'WRECK' || p.hidden) continue;
+      const d = dist(p.x, p.z, px, pz);
+      if (d > EMP.radius) continue;
+      p.state = 'STAGGER';
+      p.stateT = EMP.staggerTime;
+      p.blocked = false;
+      p.role = 'CHASE';
+      p.pitPhase = 'DONE';
+      p.pitT = -PIT.cooldown;
+      const nx = (p.x - px) / Math.max(0.5, d);
+      const nz = (p.z - pz) / Math.max(0.5, d);
+      p.vx += nx * 10;
+      p.vz += nz * 10;
+      this.fx.spawnSpark(p.x, 1.0, p.z, 12, 3, 7, false);
+      hits++;
+    }
+    for (const dr of this.drones) {
+      if (!dr.active) continue;
+      if (dist(dr.x, dr.z, px, pz) > EMP.droneRadius) continue;
+      dr.active = false;
+      this.fx.spawnSpark(dr.x, dr.y, dr.z, 26, 4, 10, false);
+      this.fx.spawnFlash(dr.x, dr.y, dr.z, 6);
+      this.fx.spawnSmoke(dr.x, dr.y, dr.z, 4);
+      drones++;
+    }
+    if (hits + drones > 0) {
+      this.chatter('WARNING — ELECTROMAGNETIC PULSE DETECTED. MULTIPLE UNITS STALLED.');
+    }
+    return { hits, drones };
+  }
+
+  // ------------------------------------------------------------------
+  // overdrive activation shockwave: clears a box-in on ignition
+  // ------------------------------------------------------------------
+  overdriveBlast(px: number, pz: number): number {
+    let hits = 0;
+    for (const p of this.police) {
+      if (!p.active || p.state === 'GONE' || p.state === 'WRECK' || p.hidden) continue;
+      const d = dist(p.x, p.z, px, pz);
+      if (d > OVERDRIVE.shockRadius) continue;
+      p.state = 'STAGGER';
+      p.stateT = 1.6;
+      p.blocked = false;
+      p.role = 'CHASE';
+      const nx = (p.x - px) / Math.max(0.5, d);
+      const nz = (p.z - pz) / Math.max(0.5, d);
+      p.vx += nx * 18;
+      p.vz += nz * 18;
+      p.lastPlayerHitT = 2.5;
+      p.lastHitKind = 'OVERDRIVE';
+      this.fx.spawnSpark(p.x, 0.9, p.z, 14, 4, 8, true);
+      hits++;
+    }
+    if (hits > 0) {
+      this.chatter('SUSPECT VEHICLE SURGING — ALL UNITS CLEAR THE CORRIDOR!');
+    }
+    return hits;
+  }
+
+  // ------------------------------------------------------------------
+  // NFS REVIVAL SHOCKWAVE BREAKOUT: blows apart a 4-angle police pin/box-in,
+  // wrecks closest pinning cars, fries diving drones, and clears EMP locks!
+  // ------------------------------------------------------------------
+  revivalBlast(px: number, pz: number): { pushed: number; wrecked: number } {
+    let pushed = 0;
+    let wrecked = 0;
+    this.boxing = false;
+    this.boxT = 0;
+    this.pinnedT = 0;
+    this.activeEmpBeams.length = 0;
+
+    for (const p of this.police) {
+      if (!p.active || p.state === 'GONE' || p.state === 'WRECK' || p.hidden) continue;
+      p.empLockT = 0;
+      const d = dist(p.x, p.z, px, pz);
+      if (d > REVIVAL.shockRadius) continue;
+      const nx = (p.x - px) / Math.max(0.5, d);
+      const nz = (p.z - pz) / Math.max(0.5, d);
+      p.blocked = false;
+      p.role = 'CHASE';
+      p.pitPhase = 'DONE';
+      p.pitT = -PIT.cooldown;
+      p.recoilT = 2.0;
+      if (d < 14 && wrecked < 6) {
+        p.vx = nx * 30;
+        p.vz = nz * 30;
+        p.lastHitKind = 'OVERDRIVE';
+        this.wreck(p, true, this.fx, true);
+        wrecked++;
+      } else {
+        p.state = 'STAGGER';
+        p.stateT = 2.8;
+        p.vx = nx * 34;
+        p.vz = nz * 34;
+        this.fx.spawnSpark(p.x, p.y + 0.9, p.z, 18, 5, 11, false);
+      }
+      pushed++;
+    }
+    for (const dr of this.drones) {
+      if (!dr.active) continue;
+      if (dist(dr.x, dr.z, px, pz) <= 55) {
+        dr.active = false;
+        this.fx.spawnSpark(dr.x, dr.y, dr.z, 24, 4, 10, false);
+        this.fx.spawnFlash(dr.x, dr.y, dr.z, 7);
+      }
+    }
+    return { pushed, wrecked };
   }
 
   // ------------------------------------------------------------------
@@ -194,14 +324,9 @@ export class Director {
     const wasBlind = this.blind;
     // a full evade keeps the field blind for the grace window even in the open
     this.blind = this.blindT > LOS.blindDelay || this.lostT > 0;
-    if (this.blind && !wasBlind) {
-      if (this.lostT > 0) {
-        this.events.push({ t: 'evaded' });
-        this.chatter('ALL UNITS: SUSPECT LOST. CONVERGE ON THE LAST KNOWN POSITION.');
-      } else {
-        this.events.push({ t: 'blind' });
-        this.chatter('WE LOST THE LIGHT. HE IS UNDER COVER. CONVERGE ON THE LAST KNOWN.');
-      }
+    if (this.blind && !wasBlind && this.lostT <= 0) {
+      this.events.push({ t: 'blind' });
+      this.chatter('WE LOST THE LIGHT. HE IS UNDER COVER. CONVERGE ON THE LAST KNOWN.');
     }
     if (!this.blind && wasBlind) {
       this.events.push({ t: 'reacquire' });
@@ -236,6 +361,9 @@ export class Director {
           this.stats.evades++;
           this.lastKnownX = player.x;
           this.lastKnownZ = player.z;
+          this.blind = true;
+          this.events.push({ t: 'evaded' });
+          this.chatter('ALL UNITS: SUSPECT LOST. CONVERGE ON THE LAST KNOWN POSITION.');
         }
       } else {
         this.noSightT = 0;
@@ -322,12 +450,40 @@ export class Director {
         }
       }
 
-      // ---- helicopter ----
-      this.updateHelis(dt, player, time);
+      // ---- Heat 4+ Rhino head-on armored charge ----
+      if (this.heat >= RHINO.deployHeat && !this.blind) {
+        this.rhinoT -= dt;
+        if (this.rhinoT <= 0) {
+          this.rhinoT = rand(RHINO.interval[0], RHINO.interval[1]);
+          this.deployRhinoCharge(player, city);
+        }
+      }
+
+      // ---- Heat 5+ Apex hyper-interceptors ----
+      if (this.heat >= 5 && !this.apexSpawned) {
+        this.apexSpawned = true;
+        this.deployApexSquad(player, city);
+      }
+
+      // ---- Heat 6+ Heli/Orbital EMP Strike Zones ----
+      if (this.heat >= STRIKE.deployHeat && !this.blind && this.helis.some(h => h.active)) {
+        this.strikeT -= dt;
+        if (this.strikeT <= 0 && this.strikes.filter(s => s.active).length < 2) {
+          this.strikeT = rand(STRIKE.interval[0], STRIKE.interval[1]);
+          this.deployStrikeZone(player);
+        }
+      }
+      this.updateStrikes(dt, player);
+
+      // ---- helicopter (with Heat 3+ low-pass rotor-wash & air-dropped spikes!) ----
+      this.updateHelis(dt, player, time, city);
       if (this.heat >= 3 && this.helis.filter(h => h.active).length < (this.heat >= 5 ? 2 : 1)) {
         this.spawnHeli(player);
         this.events.push({ t: 'heli' });
       }
+
+      // ---- NFS Cruiser Tailgate EMP Lock-On (Heat 4+) ----
+      this.updateCopEmp(dt, player);
 
       // ---- drones ----
       if (this.heat >= 4) {
@@ -354,7 +510,7 @@ export class Director {
       this.chatterT -= dt;
       if (this.chatterT <= 0) {
         this.chatterT = rand(16, 26);
-        this.chatterFlavor(player);
+        this.chatterFlavor(player, city);
       }
     }
 
@@ -374,12 +530,12 @@ export class Director {
       }
 
       const d = dist(p.x, p.z, player.x, player.z);
-      // despawn very distant units to keep the swarm tight
-      if (d > 760 && time - p.lastSeen > 14 && p.state !== 'WRECK') {
+      // despawn very distant units to keep the swarm tight across our 3.1 km map
+      if (d > 940 && time - p.lastSeen > 14 && p.state !== 'WRECK') {
         p.state = 'GONE';
         continue;
       }
-      if (d < 400) p.lastSeen = time;
+      if (d < 460) p.lastSeen = time;
 
       // smoke from damaged units
       if (p.smokeEmit) {
@@ -397,8 +553,8 @@ export class Director {
         }
       } else {
         active++;
-        // staggered thinking by distance — PIT units think at full rate
-        const tactical = p.role === 'PIT' || p.role === 'BOX' || p.role === 'RAM';
+        // staggered thinking by distance — tactical units think at full rate
+        const tactical = p.role === 'PIT' || p.role === 'PINCER' || p.role === 'BOX' || p.role === 'RAM';
         let interval = d < 70 ? 0 : d < 150 ? 0.06 : d < 300 ? 0.14 : 0.24;
         if (tactical && d < 220) interval = Math.min(interval, 0.05);
         p.thinkInterval = Math.max(interval, 0.033);
@@ -428,6 +584,7 @@ export class Director {
         lead: this.lead, aggro: this.aggro, heat: this.heat,
         blind: false, lx: 0, lz: 0,
         neighbors: (x, z, radius, out) => {
+          out.length = 0;
           const found = this.neighborHash.query(x, z, radius, this.neighborScratch);
           for (let i = 0; i < found.length; i++) {
             const f = found[i];
@@ -474,7 +631,7 @@ export class Director {
     this.runAntiPileUp(player, time);
 
     // ---- PIT orders (the eye must be on him) ----
-    const pitSlots = (this.heat >= 5 && !this.blind) ? 4 : this.heat >= 4 ? 3 : this.heat >= 3 ? 2 : this.heat >= 2 ? 1 : 0;
+    const pitSlots = this.blind ? 0 : (this.heat >= 5 ? 4 : this.heat >= 4 ? 3 : this.heat >= 3 ? 2 : this.heat >= 2 ? 1 : 0);
     const currentPit = this.police.filter(p => p.active && p.role === 'PIT').length;
     if (currentPit < pitSlots && player.speed > 12) {
       const candidates = this.police
@@ -493,6 +650,23 @@ export class Director {
       if (candidates.length > 0) {
         this.chatter('ALL UNITS, MOVE TO PIT MANEUVER. TAKE OUT HIS REAR QUARTER.');
         this.events.push({ t: 'pitwarn', side: candidates[0].pitSide });
+      }
+    }
+
+    // ---- NFS Dual-Flank PINCER Squeeze (Heat 2+) ----
+    if (!this.blind && this.heat >= PINCER.deployHeat && player.speed > 18) {
+      const currentPincer = this.police.filter(p => p.active && p.role === 'PINCER').length;
+      if (currentPincer === 0) {
+        const pair = this.police
+          .filter(p => p.active && p.state === 'DRIVE' && p.role === 'CHASE'
+            && dist(p.x, p.z, player.x, player.z) < 75
+            && (p.type === 'INTERCEPTOR' || p.type === 'SUPER' || p.type === 'SEDAN'))
+          .sort((a, b) => dist(a.x, a.z, player.x, player.z) - dist(b.x, b.z, player.x, player.z))
+          .slice(0, 2);
+        if (pair.length === 2) {
+          pair[0].role = 'PINCER'; pair[0].pincerSide = 1;
+          pair[1].role = 'PINCER'; pair[1].pincerSide = -1;
+        }
       }
     }
 
@@ -637,7 +811,7 @@ export class Director {
     const pred = this.predictNode(player, city, ROLLBLOCK.spawnMin, ROLLBLOCK.spawnMax);
     const alongX = pred.axis === 0;
     const travelSign = alongX ? (player.vx >= 0 ? 1 : -1) : (player.vz >= 0 ? 1 : -1);
-    const wallHeading = alongX ? (travelSign > 0 ? 0 : Math.PI) : (travelSign > 0 ? Math.PI / 2 : -Math.PI / 2);
+    const wallHeading = alongX ? (travelSign > 0 ? Math.PI / 2 : -Math.PI / 2) : (travelSign > 0 ? 0 : Math.PI);
     for (let layer = 0; layer < ROLLBLOCK.layers; layer++) {
       for (let i = 0; i < ROLLBLOCK.units; i++) {
         const lateral = (i - (ROLLBLOCK.units - 1) / 2) * ROLLBLOCK.spread;
@@ -726,28 +900,132 @@ export class Director {
   }
 
   // ------------------------------------------------------------------
+  // Rhino head-on armored charge (Heat 4+)
+  // ------------------------------------------------------------------
+  deployRhinoCharge(player: PlayerCar, city: City): number {
+    const pred = this.predictNode(player, city, RHINO.spawnDist - 30, RHINO.spawnDist + 30);
+    const alongX = pred.axis === 0;
+    const travelSign = alongX ? (player.vx >= 0 ? 1 : -1) : (player.vz >= 0 ? 1 : -1);
+    const headOnHeading = alongX
+      ? (travelSign > 0 ? -Math.PI / 2 : Math.PI / 2)
+      : (travelSign > 0 ? Math.PI : 0);
+    const count = this.heat >= 5 ? 3 : RHINO.units;
+    let spawned = 0;
+    for (let i = 0; i < count; i++) {
+      const lateral = (i - (count - 1) / 2) * 5.2;
+      const bx = alongX ? pred.x : pred.x + lateral;
+      const bz = alongX ? pred.z + lateral : pred.z;
+      const p = this.acquire('TRUCK', clampWorld(bx), clampWorld(bz), headOnHeading, 'RHINO');
+      if (p) {
+        p.state = 'DRIVE';
+        p.top = RHINO.chargeSpeed;
+        p.speed = 34;
+        p.vx = Math.sin(headOnHeading) * 34;
+        p.vz = Math.cos(headOnHeading) * 34;
+        spawned++;
+      }
+    }
+    if (spawned > 0) {
+      this.events.push({ t: 'rhino' });
+      this.chatter('RHINO ARMORED SQUADRON CHARGING HEAD-ON! CLEAR THE LANE!');
+    }
+    return spawned;
+  }
+
+  // ------------------------------------------------------------------
+  // Apex elite hyper-interceptor squad (Heat 5+)
+  // ------------------------------------------------------------------
+  private deployApexSquad(player: PlayerCar, city: City): void {
+    const pv = Math.abs(player.speed) > 4 ? headingOf(player.vx, player.vz) : player.heading;
+    for (const side of [-0.45, 0.45]) {
+      const node = this.nodeAround(player.x, player.z, pv + side, 160, 220, 0.25);
+      const head = headingOf(player.x - node.x, player.z - node.z);
+      const p = this.acquire('SUPER', clampWorld(node.x), clampWorld(node.z), head, 'INTERCEPT');
+      if (p) {
+        p.state = 'DRIVE';
+        p.top = POLICE_TYPES.SUPER.top * 1.06;
+        p.skill = 0.96;
+        p.speed = 46;
+        p.vx = Math.sin(head) * 46;
+        p.vz = Math.cos(head) * 46;
+      }
+    }
+    void city;
+    this.events.push({ t: 'apex' });
+    this.chatter('APEX HYPER-INTERCEPTORS AUTHORIZED. NO ONE OUTRUNS THEM.');
+  }
+
+  // ------------------------------------------------------------------
+  // Heat 6 orbital / heli EMP strike zones
+  // ------------------------------------------------------------------
+  deployStrikeZone(player: PlayerCar): StrikeZone {
+    const tx = clampWorld(player.x + player.vx * 1.25);
+    const tz = clampWorld(player.z + player.vz * 1.25);
+    const z: StrikeZone = {
+      active: true, x: tx, z: tz,
+      t: STRIKE.delay, maxT: STRIKE.delay,
+      radius: STRIKE.radius,
+    };
+    this.strikes.push(z);
+    if (this.strikes.length > 4) {
+      const dead = this.strikes.findIndex(s => !s.active);
+      if (dead !== -1) this.strikes.splice(dead, 1);
+    }
+    this.events.push({ t: 'strike_warn', x: tx, z: tz });
+    this.chatter('AIR ONE LOCKED TARGET CORRIDOR — ORBITAL EMP STRIKE INBOUND!');
+    return z;
+  }
+
+  updateStrikes(dt: number, player: PlayerCar): void {
+    for (let i = this.strikes.length - 1; i >= 0; i--) {
+      const s = this.strikes[i];
+      if (!s.active) { this.strikes.splice(i, 1); continue; }
+      s.t -= dt;
+      if (s.t <= 0) {
+        s.active = false;
+        const dp = dist(player.x, player.z, s.x, s.z);
+        const hitPlayer = dp < s.radius && player.y < 3.5;
+        if (hitPlayer) {
+          player.applyDamage(STRIKE.damage);
+          player.tireShredT = Math.max(player.tireShredT, STRIKE.shredTime);
+          const nx = (player.x - s.x) / Math.max(0.5, dp);
+          const nz = (player.z - s.z) / Math.max(0.5, dp);
+          player.vx += nx * 12;
+          player.vz += nz * 12;
+        }
+        const dodged = !hitPlayer && dp < STRIKE.dodgeRadius;
+        let copsWrecked = 0;
+        for (const p of this.police) {
+          if (!p.active || p.state === 'GONE' || p.state === 'WRECK' || p.hidden) continue;
+          if (dist(p.x, p.z, s.x, s.z) <= s.radius) {
+            this.wreck(p, false, this.fx, true);
+            copsWrecked++;
+          }
+        }
+        this.events.push({ t: 'strike_boom', x: s.x, z: s.z, hitPlayer, dodged, copsWrecked });
+        this.strikes.splice(i, 1);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------
   // radio chatter: every tactic talks like a real pursuit
   // ------------------------------------------------------------------
   private chatter(text: string): void {
     this.events.push({ t: 'dispatch', text });
   }
 
-  private chatterFlavor(player: PlayerCar): void {
+  private chatterFlavor(player: PlayerCar, city: City): void {
+    const sector = city.districtAt(player.x, player.z).name;
     const lines = [
       `SUSPECT ${player.speed > 40 ? 'STILL AT SPEED' : 'SLOWING DOWN'} — ${Math.round(player.speed * 3.6)} KM/H.`,
       `AIR ONE HAS THE EYE ON HIM. DO NOT LOSE THE LIGHT.`,
       `HE IS DRIVING LIKE A MAN WHO KNOWS THIS ENDS BADLY.`,
       `ALL UNITS MAINTAIN. WEAR HIM DOWN. HE CANNOT RUN FOREVER.`,
-      `SUSPECT IS IN THE ${this.quadrant(player)} GRID. CONVERGE.`,
-      `DISPATCH: BACKUP UNITS STAGING THREE BLOCKS OUT.`,
+      `SUSPECT ENTERING ${sector}. CONVERGE ON HIS LINE.`,
+      `DISPATCH: BACKUP UNITS STAGING THREE BLOCKS OUT OF ${sector}.`,
     ];
     this.chatter(choice(lines));
-  }
-
-  private quadrant(p: PlayerCar): string {
-    const ns = p.z > 0 ? 'NORTH' : 'SOUTH';
-    const ew = p.x > 0 ? 'EAST' : 'WEST';
-    return `${ns}-${ew}`;
   }
 
   // ------------------------------------------------------------------
@@ -837,6 +1115,12 @@ export class Director {
     p.wallLead = 0;
     p.wallT = 0;
     p.holdOffT = 0;
+    p.recoilT = 0;
+    p.lastPlayerHitT = 0;
+    p.lastHitKind = 'SLAM';
+    p.pincerSide = Math.random() < 0.5 ? 1 : -1;
+    p.empLockT = 0;
+    p.empLockCd = rand(2, 6);
     p.id = this.nextId++;
     this.police.push(p);
     return p;
@@ -862,7 +1146,9 @@ export class Director {
       pitSide: 1, pitPhase: 'DONE', pitT: 0,
       ramT: 0, boxSlot: 0,
       skill: 0.5, spinT: 0,
-      wallLane: 0, wallLead: 0, wallT: 0, holdOffT: 0,
+      wallLane: 0, wallLead: 0, wallT: 0, holdOffT: 0, recoilT: 0,
+      lastPlayerHitT: 0, lastHitKind: 'SLAM',
+      pincerSide: 1, empLockT: 0, empLockCd: 3,
     };
   }
 
@@ -912,10 +1198,12 @@ export class Director {
       const convoy = Math.min(randInt(3, 5), n - spawned);
       for (let i = 0; i < convoy; i++) {
         const off = -i * 9;
-        const ox = nx - Math.sin(head) * off + (roadH === 0 ? 0 : rand(-3.5, 3.5));
-        const oz = nz - Math.cos(head) * off + (roadH === 0 ? rand(-3.5, 3.5) : 0);
+        const ox = nx - Math.sin(head) * off + (roadH === 0 ? rand(-3.5, 3.5) : 0);
+        const oz = nz - Math.cos(head) * off + (roadH === 0 ? 0 : rand(-3.5, 3.5));
         const role: PoliceEnt['role'] = mode === 'ahead' ? 'INTERCEPT' : 'CHASE';
-        this.acquire(this.pickType(), clampWorld(ox), clampWorld(oz), head, role);
+        const px = clampWorld(ox), pz = clampWorld(oz);
+        const unit = this.acquire(this.pickType(), px, pz, head, role);
+        if (unit) unit.y = city.groundHeightAt(px, pz);
         spawned++;
       }
     }
@@ -938,7 +1226,7 @@ export class Director {
     const s: SpikeStrip = {
       active: true, x, z,
       heading: roadAlongX ? 0 : Math.PI / 2,
-      len: 18,
+      len: 24,
       life: SPIKE.life,
       mesh,
     };
@@ -982,33 +1270,43 @@ export class Director {
   }
 
   // ------------------------------------------------------------------
+  // SWAT Gap-Bait Roadblocks spanning our 25m wide avenues:
+  // Heavy SUV/TRUCK anchors + ONE classic NFS weak/gap lane to thread at 300 km/h!
+  // ------------------------------------------------------------------
   private spawnRoadblock(player: PlayerCar, city: City): void {
-    // place across the road on the runner's predicted (habit-weighted) path
     const pred = this.predictNode(player, city, 220, 380);
     const nx = pred.x, nz = pred.z;
     if (dist(nx, nz, player.x, player.z) < 170) return;
     {
-      // build the wall — solid at high heat, gaps at low heat
       const alongX = pred.axis === 0;
-      const solid = this.heat >= 3;
-      const cars = solid ? 6 : 3 + randInt(0, 1);
-      for (let i = 0; i < cars; i++) {
-        const off = -8.5 + i * (17 / (cars - 1));
+      const slots = 6;
+      // Pick one classic NFS gap-bait slot (open spike-guarded lane or weak SEDAN tail)
+      const gapIdx = randInt(1, slots - 2);
+      const leaveOpenGap = this.heat < 5 || Math.random() < 0.55;
+      for (let i = 0; i < slots; i++) {
+        if (leaveOpenGap && i === gapIdx) continue;
+        const off = -11.0 + i * (22.0 / (slots - 1));
         const bx = alongX ? nx : nx + off;
         const bz = alongX ? nz + off : nz;
         const bh = alongX ? 0 : Math.PI / 2;
-        const p = this.acquire(this.heat >= 4 && (i === 0 || i === cars - 1) ? 'SUV' : 'SEDAN', clampWorld(bx), clampWorld(bz), bh, 'BLOCK');
+        let type: PoliceType = 'SEDAN';
+        if (i !== gapIdx) {
+          if (this.heat >= 5 && (i === 0 || i === slots - 1)) type = 'TRUCK';
+          else if (this.heat >= 3) type = 'SUV';
+        }
+        const p = this.acquire(type, clampWorld(bx), clampWorld(bz), bh, 'BLOCK');
         if (p) {
           p.blockX = bx; p.blockZ = bz; p.blockHeading = bh;
+          p.y = city.groundHeightAt(bx, bz);
           p.vx = 0; p.vz = 0;
           p.state = 'DRIVE';
         }
       }
-      // spike strip in front of the wall (approach side)
+      // Spike strip guarding the roadblock approach (Heat 3+)
       if (this.heat >= 3) {
-        const toPlayer = headingOf(player.x - nx, player.z - nz);
-        const sx = nx + Math.sin(toPlayer) * 13;
-        const sz = nz + Math.cos(toPlayer) * 13;
+        const approachSign = alongX ? Math.sign(player.x - nx || 1) : Math.sign(player.z - nz || 1);
+        const sx = alongX ? nx + approachSign * 14 : nx;
+        const sz = alongX ? nz : nz + approachSign * 14;
         this.placeSpike(sx, sz, alongX);
         this.chatter('ROADBLOCK ESTABLISHED AHEAD. SPIKES OUT FRONT.');
       }
@@ -1044,21 +1342,97 @@ export class Director {
     }
   }
 
-  private updateHelis(dt: number, player: PlayerCar, time: number): void {
-    for (const h of this.helis) {
+  // ------------------------------------------------------------------
+  // NFS Cruiser Tailgate EMP Targeting Laser Lock-On (Heat 4+)
+  // Break lock by jumping, sharp drifting, outrunning, or slamming the cop!
+  // ------------------------------------------------------------------
+  private updateCopEmp(dt: number, player: PlayerCar): void {
+    this.activeEmpBeams.length = 0;
+    if (this.heat < COP_EMP.deployHeat || this.blind || player.wrecked) {
+      for (const p of this.police) p.empLockT = 0;
+      return;
+    }
+    const maxLocks = this.heat >= 6 ? 2 : 1;
+    let activeLocks = 0;
+    const sharpEvade = player.airborne || Math.abs(player.driftAngle) > 0.42 || player.overdriveActive || player.revivalArmorT > 0;
+
+    for (const p of this.police) {
+      if (!p.active || p.state !== 'DRIVE' || p.hidden) { p.empLockT = 0; continue; }
+      const canEmp = p.type === 'INTERCEPTOR' || p.type === 'SUPER';
+      if (!canEmp || p.empLockCd > 0) { p.empLockT = 0; continue; }
+
+      const d = dist(p.x, p.z, player.x, player.z);
+      const inRange = d > 6 && d <= COP_EMP.range && Math.abs(p.y - player.y) < 4.5 && !sharpEvade;
+      if (inRange && (p.empLockT > 0 || activeLocks < maxLocks)) {
+        activeLocks++;
+        p.empLockT += dt;
+        const prog = clamp(p.empLockT / COP_EMP.lockTime, 0, 1);
+        this.activeEmpBeams.push({
+          sx: p.x + Math.sin(p.heading) * 2.2, sy: p.y, sz: p.z + Math.cos(p.heading) * 2.2,
+          tx: player.x, ty: player.y, tz: player.z, prog,
+        });
+        if (p.empLockT >= COP_EMP.lockTime) {
+          p.empLockT = 0;
+          p.empLockCd = COP_EMP.cooldown;
+          // EMP zap hits the suspect!
+          player.vx *= COP_EMP.speedMul;
+          player.vz *= COP_EMP.speedMul;
+          player.applyDamage(6);
+          this.fx.spawnSpark(player.x, player.y + 0.9, player.z, 34, 6, 15, false);
+          this.fx.spawnFlash(player.x, player.y + 1.0, player.z, 9);
+          this.events.push({ t: 'cop_emp_hit', x: player.x, z: player.z });
+        }
+      } else {
+        p.empLockT = Math.max(0, p.empLockT - dt * 2.4);
+      }
+    }
+  }
+
+  private updateHelis(dt: number, player: PlayerCar, time: number, city: City): void {
+    // Heat 3+ Helicopter Low-Pass Rotor-Wash Dust & Air-Dropped Spike Strip!
+    if (this.heat >= 3 && !this.blind && player.speed > 18 && this.helis.some(h => h.active)) {
+      if (this.heliSwoopActiveT > 0) {
+        this.heliSwoopActiveT = Math.max(0, this.heliSwoopActiveT - dt);
+      } else {
+        this.heliSwoopT -= dt;
+        if (this.heliSwoopT <= 0) {
+          this.heliSwoopT = rand(18, 26);
+          this.heliSwoopActiveT = 3.2;
+          // Air-drop a live spike strip cleanly ahead of the player on their current avenue
+          const aheadX = clampWorld(player.x + player.vx * 2.1);
+          const aheadZ = clampWorld(player.z + player.vz * 2.1);
+          const snapped = city.graph.snap(aheadX, aheadZ);
+          if (city.groundHeightAt(snapped.x, snapped.z) < 0.5 && dist(snapped.x, snapped.z, player.x, player.z) > 48) {
+            const alongX = city.graph.roadHeadingAt(snapped.x, snapped.z) !== 0;
+            if (this.placeSpike(snapped.x, snapped.z, alongX)) {
+              this.events.push({ t: 'heli_spike', x: snapped.x, z: snapped.z });
+            }
+          }
+        }
+      }
+    }
+
+    for (let hi = 0; hi < this.helis.length; hi++) {
+      const h = this.helis[hi];
       if (!h.active) continue;
+      const swooping = hi === 0 && this.heliSwoopActiveT > 0 && !this.blind;
       // blind: hover over the last exposed position instead of the runner
       const bx = this.blind ? this.lastKnownX : player.x;
       const bz = this.blind ? this.lastKnownZ : player.z;
       const bvx = this.blind ? 0 : player.vx;
       const bvz = this.blind ? 0 : player.vz;
-      const tx = bx + bvx * 0.9 + Math.sin(time * 0.5) * 8;
-      const tz = bz + bvz * 0.9 + Math.cos(time * 0.4) * 8;
+      const leadMul = swooping ? 1.55 : 0.9;
+      const tx = bx + bvx * leadMul + Math.sin(time * 0.5 + hi) * (swooping ? 3 : 8);
+      const tz = bz + bvz * leadMul + Math.cos(time * 0.4 + hi) * (swooping ? 3 : 8);
       h.tx = tx; h.tz = tz;
-      h.x += (tx - h.x) * Math.min(1, 1.6 * dt);
-      h.z += (tz - h.z) * Math.min(1, 1.6 * dt);
-      h.y = 15 + Math.sin(time * 0.8) * 1.2;
+      h.x += (tx - h.x) * Math.min(1, (swooping ? 2.8 : 1.6) * dt);
+      h.z += (tz - h.z) * Math.min(1, (swooping ? 2.8 : 1.6) * dt);
+      const targetY = (swooping ? 7.8 : 16.0) + Math.max(0, player.y * 0.85) + Math.sin(time * 0.8 + hi) * 1.1;
+      h.y += (targetY - h.y) * Math.min(1, 3.2 * dt);
       h.rotor += dt * 26;
+      if (swooping && Math.random() < 0.65) {
+        this.fx.spawnRotorDust(h.x, h.z);
+      }
     }
   }
 
@@ -1115,7 +1489,7 @@ export class Director {
   }
 
   // ------------------------------------------------------------------
-  wreck(p: PoliceEnt, byPlayer: boolean, fx: Effects): void {
+  wreck(p: PoliceEnt, byPlayer: boolean, fx: Effects, silent = false): void {
     if (p.state === 'WRECK' || p.state === 'GONE') return;
     p.state = 'WRECK';
     p.stateT = 6;
@@ -1124,10 +1498,11 @@ export class Director {
     p.vx *= 0.5; p.vz *= 0.5;
     fx.explosion(p.x, 0.6, p.z, p.type === 'TRUCK' || p.type === 'SUV');
     this.stats.totalWrecked++;
-    if (byPlayer) {
-      this.events.push({ t: 'wreck', x: p.x, z: p.z, byPlayer: true });
-    } else {
-      this.events.push({ t: 'wreck', x: p.x, z: p.z, byPlayer: false });
+    if (byPlayer && !silent) {
+      this.events.push({ t: 'takedown', x: p.x, z: p.z, kind: p.lastHitKind });
+    }
+    if (!silent) {
+      this.events.push({ t: 'wreck', x: p.x, z: p.z, byPlayer });
     }
   }
 

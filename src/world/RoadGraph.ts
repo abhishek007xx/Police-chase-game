@@ -15,7 +15,7 @@ export class RoadGraph {
   nodeIdx(k: number, m: number): number {
     const ck = Math.max(-this.half, Math.min(this.half, k));
     const cm = Math.max(-this.half, Math.min(this.half, m));
-    return (ck + this.half) * this.n + (cm + this.half);
+    return (cm + this.half) * this.n + (ck + this.half);
   }
 
   nearestNode(x: number, z: number): number {
@@ -80,13 +80,13 @@ export class RoadGraph {
     return { x, z: kz * PITCH };
   }
 
-  // heading of the road nearest to a point (0 = along x, PI/2 = along z)
+  // heading of the road nearest to a point (PI/2 = along x, 0 = along z)
   roadHeadingAt(x: number, z: number): number {
     const kx = Math.round(x / PITCH);
     const kz = Math.round(z / PITCH);
     const dx = Math.abs(x - kx * PITCH);
     const dz = Math.abs(z - kz * PITCH);
-    if (dz < dx) return Math.PI / 2; // on a z-axis road -> travel along z
+    if (dz < dx) return Math.PI / 2; // on an x-axis road -> travel along x
     return 0;
   }
 }

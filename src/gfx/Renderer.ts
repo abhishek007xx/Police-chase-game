@@ -1,6 +1,5 @@
-// Renderer: WebGL setup, fog, camera, bloom post-processing, adaptive
-// resolution, and the final "NeonGrade" pass (vignette, speed-reactive
-// chromatic aberration, film grain, subtle scanlines, color grade).
+// Renderer: WebGL setup, fog, camera, MSAA composer, soft eye-comfort bloom,
+// adaptive resolution, and clean cinematic night grading pass.
 
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
@@ -17,9 +16,12 @@ const NeonGradeShader = {
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
     uTime: { value: 0 },
-    uSpeed: { value: 0 },   // 0..1 speed factor (drives aberration)
-    uDrift: { value: 0 },   // 0..1 drift factor (extra aberration + tilt)
-    uAmount: { value: 1 },  // master intensity (quality scaled)
+    uSpeed: { value: 0 },     // 0..1 speed factor (drives aberration)
+    uDrift: { value: 0 },     // 0..1 drift factor (extra aberration + tilt)
+    uAmount: { value: 1 },    // master intensity (quality scaled)
+    uBoost: { value: 0 },     // 0..1 radial edge speed blur
+    uOverdrive: { value: 0 }, // 0..1 overdrive edge aura & contrast punch
+    uPulse: { value: 0 },     // 0..1 impact/EMP/overdrive shockwave pulse
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -33,6 +35,9 @@ const NeonGradeShader = {
     uniform float uSpeed;
     uniform float uDrift;
     uniform float uAmount;
+    uniform float uBoost;
+    uniform float uOverdrive;
+    uniform float uPulse;
     varying vec2 vUv;
 
     float hash(vec2 p) {
@@ -44,29 +49,50 @@ const NeonGradeShader = {
       vec2 c = uv - 0.5;
       float r2 = dot(c, c);
 
-      // chromatic aberration: grows toward edges + with speed/drift
-      float ca = (0.0016 + 0.0045 * uSpeed + 0.0035 * uDrift) * uAmount;
+      // impact / EMP / overdrive radial shockwave distortion
+      float dist = sqrt(max(r2, 1e-5));
+      uv += (c / dist) * sin(dist * 24.0 - uTime * 18.0) * uPulse * 0.008 * smoothstep(0.05, 0.5, dist);
+
+      // chromatic aberration: zero during cruise, mild only during high boost or impact shockwave
+      float ca = (0.0022 * uBoost + 0.0055 * uPulse) * uAmount;
       vec2 off = c * ca * (1.0 + r2 * 2.0);
       vec3 col;
-      col.r = texture2D(tDiffuse, uv + off).r;
-      col.g = texture2D(tDiffuse, uv).g;
-      col.b = texture2D(tDiffuse, uv - off).b;
+      if (ca > 0.0001) {
+        col.r = texture2D(tDiffuse, uv + off).r;
+        col.g = texture2D(tDiffuse, uv).g;
+        col.b = texture2D(tDiffuse, uv - off).b;
+      } else {
+        col = texture2D(tDiffuse, uv).rgb;
+      }
 
-      // vignette (soft, never crushes the whole frame)
-      float vig = 1.0 - r2 * 0.82;
+      // subtle radial edge speed blur at high boost / overdrive
+      if (uBoost > 0.05 && uAmount > 0.1) {
+        vec2 dir = c * (r2 * uBoost * 0.022 * uAmount);
+        vec3 bcol = texture2D(tDiffuse, uv - dir * 0.35).rgb
+                  + texture2D(tDiffuse, uv - dir * 0.70).rgb
+                  + texture2D(tDiffuse, uv - dir * 1.05).rgb;
+        col = mix(col, bcol / 3.0, clamp(r2 * 1.3 * uBoost, 0.0, 0.4));
+      }
+
+      // gentle vignette (clear open frame, never darkens roads)
+      float vig = 1.0 - r2 * (0.42 - uOverdrive * 0.10);
       col *= clamp(vig, 0.0, 1.0);
 
-      // film grain (animated)
+      // overdrive subtle warm-cyan rim aura
+      if (uOverdrive > 0.01) {
+        float rim = smoothstep(0.12, 0.48, r2) * uOverdrive;
+        col += vec3(0.06, 0.10, 0.14) * rim;
+        float luma = dot(col, vec3(0.299, 0.587, 0.114));
+        col = mix(vec3(luma), col, 1.0 + 0.18 * uOverdrive);
+      }
+
+      // ultra-subtle film grain (no scanlines)
       float n = hash(uv * vec2(1920.0, 1080.0) + fract(uTime) * 100.0);
-      col += (n - 0.5) * (0.035 + 0.02 * uDrift) * uAmount;
+      col += (n - 0.5) * 0.006 * uAmount;
 
-      // subtle scanlines
-      float sl = 0.955 + 0.045 * sin(uv.y * 900.0);
-      col *= mix(1.0, sl, 0.5 * uAmount);
-
-      // synthwave grade: cool shadows, gentle lift
-      col = mix(col, col * vec3(0.97, 1.0, 1.06), 0.6);
-      col += vec3(0.004, 0.001, 0.010) * uAmount;
+      // clean cinematic night balance (crisp natural whites & cool shadows)
+      float luma = dot(col, vec3(0.299, 0.587, 0.114));
+      col = mix(col * vec3(0.96, 0.99, 1.04), col, smoothstep(0.12, 0.55, luma));
 
       gl_FragColor = vec4(col, 1.0);
     }`,
@@ -95,31 +121,35 @@ export class Renderer {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.22;
+    this.renderer.toneMappingExposure = 1.04;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x04050a);
-    // purple-blue depth haze: buildings fade into it instead of cutting to black
-    this.scene.fog = new THREE.FogExp2(0x0a0d1f, 0.0042);
+    this.scene.background = new THREE.Color(0x0b1224);
+    // crisp atmospheric night haze with clear boulevard sightlines
+    this.scene.fog = new THREE.FogExp2(0x0e172c, 0.0025);
 
-    this.camera = new THREE.PerspectiveCamera(64, 1, 0.3, 2200);
+    this.camera = new THREE.PerspectiveCamera(62, 1, 0.3, 2200);
     this.camera.position.set(0, 6, -12);
 
-    // base lighting: dark but readable neon-noir
-    const hemi = new THREE.HemisphereLight(0x1a2444, 0x060810, 1.75);
+    // balanced 3-point midnight city lighting (moonlight + warm urban fill)
+    const hemi = new THREE.HemisphereLight(0x5b7ec2, 0x1d2230, 1.35);
     this.scene.add(hemi);
-    const ambient = new THREE.AmbientLight(0x1c2230, 1.05);
+    const ambient = new THREE.AmbientLight(0x2a354d, 0.72);
     this.scene.add(ambient);
-    const moon = new THREE.DirectionalLight(0x3d54a0, 1.05);
-    moon.position.set(80, 160, 60);
+    const moon = new THREE.DirectionalLight(0xbad4ff, 1.4);
+    moon.position.set(110, 185, 95);
     this.scene.add(moon);
-    const fill = new THREE.DirectionalLight(0x24365e, 0.5);
-    fill.position.set(-70, 40, -90);
+    const fill = new THREE.DirectionalLight(0xffbd80, 0.48);
+    fill.position.set(-95, 55, -110);
     this.scene.add(fill);
 
-    this.composer = new EffectComposer(this.renderer);
+    const msaaTarget = new THREE.WebGLRenderTarget(1, 1, {
+      type: THREE.HalfFloatType,
+      samples: this.renderer.capabilities.isWebGL2 ? 4 : 0,
+    });
+    this.composer = new EffectComposer(this.renderer, msaaTarget);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.9, 0.55, 0.55);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.34, 0.32, 0.92);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     this.grade = new ShaderPass(NeonGradeShader);
@@ -133,11 +163,11 @@ export class Renderer {
     this.renderScale = p.scale;
     this.bloomOn = p.bloom;
     this.bloom.enabled = p.bloom;
-    // bloom strength scales with quality tier
-    this.bloom.strength = q === 0 ? 0 : q === 1 ? 0.85 : q === 2 ? 1.05 : 1.2;
-    this.bloom.radius = q === 3 ? 0.65 : 0.55;
-    // grade intensity: LOW gets a lighter treatment, ULTRA full
-    const gradeAmt = q === 0 ? 0.7 : q === 3 ? 1.0 : 0.85;
+    // soft, eye-comfortable bloom only on genuine bright highlights
+    this.bloom.strength = q === 0 ? 0 : q === 1 ? 0.24 : q === 2 ? 0.34 : 0.42;
+    this.bloom.radius = 0.32;
+    this.bloom.threshold = 0.92;
+    const gradeAmt = q === 0 ? 0.6 : q === 3 ? 1.0 : 0.85;
     this.grade.uniforms.uAmount.value = gradeAmt;
     this.resize(this.w, this.h);
   }
@@ -178,12 +208,15 @@ export class Renderer {
     return null;
   }
 
-  // per-frame post fx state (speed & drift drive the aberration)
-  setPostFX(time: number, speedN: number, driftN: number): void {
+  // per-frame post fx state (speed, drift, boost blur, overdrive & pulse)
+  setPostFX(time: number, speedN: number, driftN: number, boostN = 0, overdriveN = 0, pulseN = 0): void {
     const u = this.grade.uniforms;
     u.uTime.value = time;
     u.uSpeed.value = speedN;
     u.uDrift.value = driftN;
+    u.uBoost.value = boostN;
+    u.uOverdrive.value = overdriveN;
+    u.uPulse.value = pulseN;
   }
 
   render(): void {
