@@ -759,6 +759,22 @@ export class Game {
       this.ui.toast(`SPEED TRAP: ${kmh} KM/H${starStr}  +NITRO`, stars >= 2 ? 'gold' : '');
     }
 
+    // Floating Neon Stunt Boost Sky-Rings (+NITRO, +COMBO, shockwave & chime!)
+    const ring = this.city.sampleSkyRing(p.x, p.y, p.z);
+    if (ring) {
+      ring.cooldown = 18;
+      p.nitro = Math.min(PLAYER.nitroMax, p.nitro + 25);
+      p.addAdrenaline(18);
+      this.audio.checkpointChime();
+      this.audio.speedTrapFlash(3);
+      this.effects.spawnSpark(ring.x, ring.y, ring.z, 26, 6, 12, false);
+      this.effects.empWave(ring.x, ring.z, 10);
+      this.fovPulse = Math.max(this.fovPulse, 8.5);
+      this.fxPulse = Math.max(this.fxPulse, 0.48);
+      this.trauma = Math.min(1, this.trauma + 0.14);
+      this.addCombo(500, 'SKY RING BOOST!', 18);
+    }
+
     // Heat-6 WRAITH ∞ unlock
     if (this.director.heat >= 6 && !this.records.heat6Unlocked) {
       this.records.heat6Unlocked = true;
@@ -1012,7 +1028,7 @@ export class Game {
         this.city.barriers, this.city.coveredZones, this.director.spikes,
         this.city.repairBays, this.director.strikes, this.city.ramps,
         this.settings.minimapRotate, this.checkpoint, this.city.speedTraps,
-        this.city.bridges);
+        this.city.bridges, this.city.skyRings);
     }
 
     // threat arrows + intercept vectors: read the trap forming

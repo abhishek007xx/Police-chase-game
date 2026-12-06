@@ -164,6 +164,14 @@ export interface SpeedTrap {
   idx: number;
 }
 
+export interface SkyRing {
+  x: number; y: number; z: number;
+  heading: number;
+  radius: number;
+  cooldown: number;
+  idx: number;
+}
+
 export interface StrikeZone {
   active: boolean;
   x: number; z: number;

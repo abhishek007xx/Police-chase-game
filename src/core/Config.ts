@@ -400,7 +400,7 @@ export interface CarDef {
 }
 export const CAR_DEFS: CarDef[] = [
   {
-    id: 'vex01', name: 'VEX-01', tag: 'CYBER SUPERCAR', cost: 0,
+    id: 'vex01', name: 'M3 GTR-X', tag: 'BMW M-SPORT COUPE', cost: 0,
     profile: 'wedge', topMul: 1.0, accelMul: 1.0, driftNitroMul: 1.0, driftGripMul: 1.0,
     mass: 1.0, maxHealth: 100, empCdMul: 1.0, adrenalineMul: 1.0, enginePitch: 1.0,
     stats: [78, 76, 76, 68],
@@ -432,12 +432,12 @@ export const CAR_DEFS: CarDef[] = [
 ];
 
 export const PAINT_PRESETS = [
-  { name: 'Obsidian',       hex: 0x2a3852, css: '#2a3852' },
-  { name: 'Midnight Cyan',  hex: 0x164a66, css: '#164a66' },
-  { name: 'Crimson Carbon', hex: 0x6b1c2e, css: '#6b1c2e' },
-  { name: 'Solar Gold',     hex: 0x8c6822, css: '#8c6822' },
-  { name: 'Violet Chrome',  hex: 0x4c287a, css: '#4c287a' },
-  { name: 'Ghost White',    hex: 0xc8d6e6, css: '#c8d6e6' },
+  { name: 'M3 Silver',       hex: 0xd8e2ee, css: '#d8e2ee' },
+  { name: 'Alpine White',    hex: 0xf0f4fa, css: '#f0f4fa' },
+  { name: 'Sapphire Blue',   hex: 0x2664b8, css: '#2664b8' },
+  { name: 'Toronto Red',     hex: 0xc22536, css: '#c22536' },
+  { name: 'Isle Green',      hex: 0x1e7d5a, css: '#1e7d5a' },
+  { name: 'Solar Gold',      hex: 0xd4a030, css: '#d4a030' },
 ];
 export const NEON_PRESETS = [
   { name: 'Cyber Cyan',    hex: 0x00f0ff, css: '#00f0ff' },

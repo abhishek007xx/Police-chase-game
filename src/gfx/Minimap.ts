@@ -2,7 +2,7 @@
 // jump ramps, player, pursuers, helicopter, roadblocks, and intercept vectors.
 
 import { PITCH, LINES_HALF, EXTENT } from '../core/Config';
-import type { PoliceEnt, DroneState, HeliState, TrafficEnt, Barrier, Aabb, SpikeStrip, RepairBay, StrikeZone, RampDef, CheckpointState, SpeedTrap, BridgeDef } from '../types';
+import type { PoliceEnt, DroneState, HeliState, TrafficEnt, Barrier, Aabb, SpikeStrip, RepairBay, StrikeZone, RampDef, CheckpointState, SpeedTrap, BridgeDef, SkyRing } from '../types';
 
 export class Minimap {
   private canvas: HTMLCanvasElement;
@@ -32,7 +32,7 @@ export class Minimap {
     barriers: Barrier[] = [], coveredZones: Aabb[] = [], spikes: SpikeStrip[] = [],
     repairBays: RepairBay[] = [], strikes: StrikeZone[] = [], ramps: RampDef[] = [],
     rotate = true, checkpoint: CheckpointState | null = null, speedTraps: SpeedTrap[] = [],
-    bridges: BridgeDef[] = []
+    bridges: BridgeDef[] = [], skyRings: SkyRing[] = []
   ): void {
     const ctx = this.ctx;
     const size = this.canvas.width;
@@ -128,6 +128,22 @@ export class Minimap {
       ctx.moveTo(x0, z0); ctx.lineTo(x1, z1);
     }
     ctx.stroke();
+
+    // floating stunt boost sky-rings (crisp glowing gold-cyan rings)
+    for (const sr of skyRings) {
+      if (sr.cooldown > 0) continue;
+      const x = tx(sr.x), z = tz(sr.z);
+      if (x < -10 || x > size + 10 || z < -10 || z > size + 10) continue;
+      ctx.strokeStyle = '#ffc83c';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(x, z, 3.6, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#36f0ff';
+      ctx.beginPath();
+      ctx.arc(x, z, 1.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // drive-through repair bays (emerald + crosses)
     for (const bay of repairBays) {

@@ -9,7 +9,7 @@ import {
 import { rand, randInt, hash01 } from '../utils/math';
 import { SpatialHash } from '../utils/SpatialHash';
 import { RoadGraph } from './RoadGraph';
-import type { Aabb, RampDef, Barrier, RepairBay, SpeedTrap, BiomeId, BridgeDef } from '../types';
+import type { Aabb, RampDef, Barrier, RepairBay, SpeedTrap, BiomeId, BridgeDef, SkyRing } from '../types';
 
 interface Contact { nx: number; nz: number; pen: number; }
 
@@ -22,6 +22,7 @@ export class City {
   barriers: Barrier[] = [];
   repairBays: RepairBay[] = [];
   speedTraps: SpeedTrap[] = [];
+  skyRings: SkyRing[] = [];
   // roofed zones (tunnels, underpasses, elevated bridge undersides) that block the eye in the sky
   coveredZones: Aabb[] = [];
   readonly jungleRiverX = 10.5 * PITCH; // 1008m — shimmering river flowing through the Jungle biome
@@ -35,6 +36,8 @@ export class City {
   private billboardMats: THREE.MeshBasicMaterial[] = [];
   private archMats: THREE.MeshBasicMaterial[] = [];
   private sunMat!: THREE.MeshBasicMaterial;
+  private skyGroup = new THREE.Group();
+  private starMat: THREE.ShaderMaterial | null = null;
   private tunnelLights: THREE.PointLight[] = [];
   private rainMat!: THREE.ShaderMaterial;
   private rainMesh!: THREE.LineSegments;
@@ -43,6 +46,19 @@ export class City {
   private repairBeamMesh: THREE.InstancedMesh | null = null;
   private trapStripMesh: THREE.InstancedMesh | null = null;
   private trapBarMesh: THREE.InstancedMesh | null = null;
+  private landmarkRings: THREE.Mesh[] = [];
+  private skyTrains: {
+    group: THREE.Group;
+    axis: 'x' | 'z';
+    fixed: number;
+    y: number;
+    min: number;
+    max: number;
+    speed: number;
+    phase: number;
+  }[] = [];
+  private lighthouseBeam: THREE.Group | null = null;
+  private skyRingGroups: THREE.Group[] = [];
   private animM4 = new THREE.Matrix4();
   private animQ = new THREE.Quaternion();
   private animV = new THREE.Vector3();
@@ -61,12 +77,14 @@ export class City {
     this.buildEnvironment(scene, renderer);
     this.buildSky();
     this.buildDistantSkyline();
+    this.buildMountains();
     this.buildGround();
     this.buildBiomeGrounds();
     this.buildRoadMarkings();
     this.buildRoadStuds();
     this.buildJungleBridges();
     const defs = this.buildBuildings();
+    this.buildLandmarks();
     this.buildJungle();
     this.buildSuburbanHouses();
     this.buildWaterfront();
@@ -80,8 +98,11 @@ export class City {
     this.buildPerimeter();
     this.buildTunnels();
     this.buildExpressway();
+    this.buildSkyTrain();
+    this.buildHighwayGantries();
     this.buildArches();
     this.buildRamps();
+    this.buildSkyRings();
     this.buildBarriers();
     this.buildRepairBays();
     this.buildSpeedTraps();
@@ -115,43 +136,126 @@ export class City {
 
   // ------------------------------------------------------------------
   private buildEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRenderer): void {
-    // realistic midnight-twilight reflections (warm city glow + cool moonlight sky)
+    // rich midnight-neon reflections (cyan, magenta, violet & moonlight gleaming off metallic clearcoat!)
     const env = new THREE.Scene();
     const dome = new THREE.Mesh(
       new THREE.SphereGeometry(160, 16, 12),
-      new THREE.MeshBasicMaterial({ color: 0x162442, side: THREE.BackSide })
+      new THREE.MeshBasicMaterial({ color: 0x162242, side: THREE.BackSide })
     );
     env.add(dome);
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(300, 300),
-      new THREE.MeshBasicMaterial({ color: 0x0d121d })
+      new THREE.MeshBasicMaterial({ color: 0x101624 })
     );
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = -5;
     env.add(floor);
-    const cardGeo = new THREE.PlaneGeometry(55, 14);
+    const cardGeo = new THREE.PlaneGeometry(65, 16);
     const mk = (color: number, x: number, y: number, z: number, ry: number, s: number) => {
       const m = new THREE.Mesh(cardGeo, new THREE.MeshBasicMaterial({ color }));
       m.position.set(x, y, z); m.rotation.y = ry; m.scale.setScalar(s);
       env.add(m);
     };
-    const moon = new THREE.Mesh(new THREE.CircleGeometry(14, 24), new THREE.MeshBasicMaterial({ color: 0xcfe0ff }));
-    moon.position.set(45, 75, -110);
+    const moon = new THREE.Mesh(new THREE.CircleGeometry(22, 24), new THREE.MeshBasicMaterial({ color: 0xeaf4ff }));
+    moon.position.set(42, 72, 105);
     moon.lookAt(0, 0, 0);
     env.add(moon);
-    mk(0x4b6a9e, 0, 30, -90, 0, 2.2);
-    mk(0x6b4e38, -75, 12, -25, Math.PI / 2.2, 2.0);
-    mk(0x405478, 75, 14, -20, -Math.PI / 2.2, 2.0);
-    mk(0x5c4636, 0, 10, 95, Math.PI, 2.4);
+    mk(0x28c8ff, 0, 36, 95, Math.PI, 2.2);      // neon cyan skyline bounce
+    mk(0xd838c8, 65, 42, 40, -Math.PI / 3, 2.0); // hot magenta neon bounce
+    mk(0x7c48ff, -75, 28, -20, Math.PI / 2.2, 2.2); // cosmic violet bounce
+    mk(0xff9c48, 75, 18, -30, -Math.PI / 2.2, 1.8); // warm amber streetlamp bounce
+    mk(0x3898e8, 0, 24, -95, 0, 2.2);
     const pmrem = new THREE.PMREMGenerator(renderer);
-    const tex = pmrem.fromScene(env, 0.05).texture;
+    const tex = pmrem.fromScene(env, 0.04).texture;
     scene.environment = tex;
     pmrem.dispose();
   }
 
+  private makeMoonTexture(): THREE.CanvasTexture {
+    const S = 512;
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = S;
+    const g = cv.getContext('2d')!;
+    const cx = S * 0.5, cy = S * 0.5, R = S * 0.48;
+
+    // Bright silvery-ivory sunlit lunar disc with soft 3D spherical limb shading
+    const baseGrad = g.createRadialGradient(cx - R * 0.22, cy - R * 0.2, R * 0.06, cx, cy, R);
+    baseGrad.addColorStop(0, '#fcfdff');
+    baseGrad.addColorStop(0.55, '#e8effa');
+    baseGrad.addColorStop(0.84, '#c7d5ec');
+    baseGrad.addColorStop(1.0, '#8ba0c4');
+    g.fillStyle = baseGrad;
+    g.beginPath();
+    g.arc(cx, cy, R, 0, Math.PI * 2);
+    g.fill();
+
+    // Clip all lunar features cleanly to the circular disc
+    g.save();
+    g.beginPath();
+    g.arc(cx, cy, R, 0, Math.PI * 2);
+    g.clip();
+
+    // Dark basalt lunar maria (Sea of Tranquility, Mare Imbrium, Oceanus Procellarum)
+    const maria: [number, number, number, number, number][] = [
+      [0.36, 0.34, 0.20, 0.16, 0.34],
+      [0.58, 0.32, 0.17, 0.14, 0.32],
+      [0.64, 0.48, 0.18, 0.16, 0.36],
+      [0.44, 0.54, 0.15, 0.13, 0.28],
+      [0.29, 0.56, 0.14, 0.18, 0.30],
+      [0.55, 0.68, 0.13, 0.11, 0.24],
+    ];
+    for (const [mx, my, rx, ry, a] of maria) {
+      const grad = g.createRadialGradient(mx * S, my * S, rx * S * 0.12, mx * S, my * S, Math.max(rx, ry) * S);
+      grad.addColorStop(0, `rgba(92,108,138,${a})`);
+      grad.addColorStop(0.65, `rgba(116,132,162,${a * 0.65})`);
+      grad.addColorStop(1, 'rgba(130,146,176,0)');
+      g.fillStyle = grad;
+      g.beginPath();
+      g.ellipse(mx * S, my * S, rx * S, ry * S, 0.3, 0, Math.PI * 2);
+      g.fill();
+    }
+
+    // Crisp impact craters with sunlit bright rim + shaded interior
+    for (let i = 0; i < 65; i++) {
+      const ang = hash01(i * 19.7 + 3) * Math.PI * 2;
+      const distR = Math.sqrt(hash01(i * 41.3 + 7)) * R * 0.90;
+      const x = cx + Math.cos(ang) * distR;
+      const y = cy + Math.sin(ang) * distR;
+      const cr = 3 + hash01(i * 11.1) * 20;
+      g.fillStyle = `rgba(96,112,142,${0.14 + hash01(i * 5.9) * 0.16})`;
+      g.beginPath(); g.arc(x, y, cr, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = 'rgba(255,255,255,0.28)';
+      g.lineWidth = Math.max(1, cr * 0.12);
+      g.beginPath(); g.arc(x - cr * 0.08, y - cr * 0.08, cr * 0.95, Math.PI * 0.85, Math.PI * 1.9); g.stroke();
+    }
+
+    // Iconic bright Tycho crater with fine radial ejecta rays in lower-right highland
+    const tx = S * 0.56, ty = S * 0.74;
+    for (let r = 0; r < 14; r++) {
+      const a = (r / 14) * Math.PI * 2 + 0.2;
+      const len = 45 + hash01(r * 7.3) * 95;
+      const rg = g.createLinearGradient(tx, ty, tx + Math.cos(a) * len, ty + Math.sin(a) * len);
+      rg.addColorStop(0, 'rgba(255,255,255,0.34)');
+      rg.addColorStop(1, 'rgba(255,255,255,0)');
+      g.strokeStyle = rg;
+      g.lineWidth = 2.2;
+      g.beginPath(); g.moveTo(tx, ty); g.lineTo(tx + Math.cos(a) * len, ty + Math.sin(a) * len); g.stroke();
+    }
+    g.fillStyle = 'rgba(255,255,255,0.72)';
+    g.beginPath(); g.arc(tx, ty, 6.5, 0, Math.PI * 2); g.fill();
+    g.restore();
+
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
   private buildSky(): void {
+    this.group.add(this.skyGroup);
+
+    // 1. COSMIC GALAXY + MILKY WAY NEBULA + BRIGHT BLUE-HOUR TWILIGHT SKY DOME
     const sky = new THREE.Mesh(
-      new THREE.SphereGeometry(2700, 24, 16),
+      new THREE.SphereGeometry(2900, 32, 20),
       new THREE.ShaderMaterial({
         side: THREE.BackSide,
         depthWrite: false,
@@ -164,65 +268,216 @@ export class City {
           }`,
         fragmentShader: `
           varying vec3 vDir;
+
+          float hash3(vec3 p) {
+            p = fract(p * 0.3183099 + 0.1);
+            p *= 17.0;
+            return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+          }
+          float noise3(vec3 x) {
+            vec3 i = floor(x);
+            vec3 f = fract(x);
+            f = f * f * (3.0 - 2.0 * f);
+            return mix(
+              mix(mix(hash3(i + vec3(0,0,0)), hash3(i + vec3(1,0,0)), f.x),
+                  mix(hash3(i + vec3(0,1,0)), hash3(i + vec3(1,1,0)), f.x), f.y),
+              mix(mix(hash3(i + vec3(0,0,1)), hash3(i + vec3(1,0,1)), f.x),
+                  mix(hash3(i + vec3(0,1,1)), hash3(i + vec3(1,1,1)), f.x), f.y),
+              f.z
+            );
+          }
+          float fbm(vec3 p) {
+            float v = 0.0;
+            float a = 0.5;
+            for (int i = 0; i < 4; i++) {
+              v += a * noise3(p);
+              p = p * 2.07 + vec3(1.7, 9.2, 4.3);
+              a *= 0.5;
+            }
+            return v;
+          }
+
           void main() {
-            float h = vDir.y;
-            vec3 zenith = vec3(0.024, 0.048, 0.115);
-            vec3 mid = vec3(0.068, 0.115, 0.225);
-            vec3 horizon = vec3(0.145, 0.165, 0.255);
-            vec3 col = mix(horizon, mid, smoothstep(0.0, 0.16, h));
-            col = mix(col, zenith, smoothstep(0.14, 0.65, h));
-            // soft warm urban light pollution & dusk glow near the horizon
-            float hBand = exp(-pow((h - 0.02) * 11.0, 2.0));
-            float duskSide = 0.5 + 0.5 * smoothstep(-0.8, 0.8, -vDir.x);
-            col += vec3(0.11, 0.068, 0.055) * hBand * duskSide;
-            col += vec3(0.04, 0.065, 0.11) * hBand * (1.0 - duskSide);
-            // subtle midnight cloud wisps catching city glow
-            float cl = sin(vDir.x * 7.0 + vDir.z * 5.0) * sin(vDir.z * 11.0 - vDir.x * 3.0);
-            float cloudBand = smoothstep(0.03, 0.25, h) * (1.0 - smoothstep(0.25, 0.58, h));
-            col += vec3(0.045, 0.052, 0.075) * max(0.0, cl) * cloudBand;
-            if (h < 0.0) col = vec3(0.035, 0.045, 0.075);
+            vec3 d = normalize(vDir);
+            float h = d.y;
+
+            // Rich cosmic midnight-neon sky gradient (deep enough for galaxy, stars & neon to POP!)
+            vec3 zenith  = vec3(0.015, 0.025, 0.078);
+            vec3 midSky  = vec3(0.042, 0.068, 0.168);
+            vec3 horizon = vec3(0.105, 0.120, 0.235);
+            vec3 col = mix(horizon, midSky, smoothstep(0.0, 0.19, h));
+            col = mix(col, zenith, smoothstep(0.16, 0.65, h));
+
+            // Subtle neon magenta & cyan city-horizon light-pollution glow
+            float hBand = exp(-pow((h - 0.02) * 10.5, 2.0));
+            float duskSide = 0.5 + 0.5 * smoothstep(-0.7, 0.7, d.z * 0.6 - d.x * 0.5);
+            col += vec3(0.17, 0.065, 0.18) * hBand * duskSide;
+            col += vec3(0.045, 0.115, 0.20) * hBand * (1.0 - duskSide);
+
+            // Sweeping Milky Way Galaxy ribbon arcing diagonally right across the forward sky!
+            vec3 galNormal = normalize(vec3(0.56, 0.54, -0.62));
+            float galDist = abs(dot(d, galNormal));
+            float galMask = smoothstep(0.42, 0.0, galDist) * smoothstep(0.03, 0.22, h);
+
+            vec3 warp = vec3(fbm(d * 3.2), fbm(d * 3.2 + 5.2), fbm(d * 3.2 + 11.7));
+            float neb1 = fbm(d * 5.2 + warp * 1.45);
+            float neb2 = fbm(d * 9.5 - warp * 1.15);
+            float dustLane = smoothstep(0.09, 0.0, galDist) * smoothstep(0.36, 0.74, neb2);
+
+            // Vivid cosmic nebula palette: violet + magenta + glacial cyan + golden galactic core!
+            vec3 violetCore = vec3(0.46, 0.24, 0.86);
+            vec3 magentaCloud = vec3(0.84, 0.30, 0.72);
+            vec3 cyanStardust = vec3(0.24, 0.74, 0.98);
+            vec3 goldHeart = vec3(1.0, 0.82, 0.54);
+
+            vec3 galCol = mix(violetCore, cyanStardust, smoothstep(0.32, 0.72, neb1));
+            galCol = mix(galCol, magentaCloud, smoothstep(0.42, 0.78, neb2) * 0.75);
+            float coreSpot = exp(-pow(distance(d, normalize(vec3(-0.35, 0.44, 0.82))) * 2.5, 2.0));
+            galCol += goldHeart * coreSpot * 0.85;
+
+            col += galCol * galMask * (0.42 + 0.65 * neb1);
+            col *= (1.0 - dustLane * 0.42 * smoothstep(0.05, 0.25, h));
+
+            // Extra soft nebula aurora clouds across upper sky so every camera angle looks magical
+            float aurora = smoothstep(0.48, 0.84, fbm(d * 3.8 + vec3(2.1, -1.4, 3.7))) * smoothstep(0.08, 0.35, h);
+            col += vec3(0.14, 0.28, 0.48) * aurora * 0.45;
+            col += vec3(0.28, 0.14, 0.42) * aurora * smoothstep(0.45, 0.80, neb2) * 0.40;
+
+            if (h < 0.0) col = vec3(0.08, 0.11, 0.19);
             gl_FragColor = vec4(col, 1.0);
           }`,
       })
     );
     sky.frustumCulled = false;
-    this.group.add(sky);
+    this.skyGroup.add(sky);
 
-    // soft realistic twilight full moon + gentle atmospheric halo
-    this.sunMat = new THREE.MeshBasicMaterial({ color: 0xe6efff, fog: false, transparent: true, opacity: 0.92 });
+    // 2. GIANT PHOTOREALISTIC TEXTURED SUPER-MOON (right in front-right of player view!)
+    const moonTex = this.makeMoonTexture();
+    this.sunMat = new THREE.MeshBasicMaterial({
+      map: moonTex, color: 0xf4f8ff, fog: false, transparent: true, opacity: 0.98, depthWrite: false,
+    });
     const moonGroup = new THREE.Group();
-    const moonDisc = new THREE.Mesh(new THREE.CircleGeometry(42, 40), this.sunMat);
-    const moonHalo = new THREE.Mesh(
-      new THREE.PlaneGeometry(240, 240),
+    const moonDisc = new THREE.Mesh(new THREE.CircleGeometry(235, 56), this.sunMat);
+    const moonInnerHalo = new THREE.Mesh(
+      new THREE.PlaneGeometry(780, 780),
       new THREE.MeshBasicMaterial({
-        map: this.radialTexture('rgba(180,210,255,0.28)', 'rgba(90,130,210,0)'),
+        map: this.radialTexture('rgba(215,235,255,0.42)', 'rgba(110,165,255,0)'),
         fog: false, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
       })
     );
-    moonHalo.position.z = -2;
-    moonGroup.add(moonHalo, moonDisc);
-    moonGroup.position.set(480, 660, -2100);
+    moonInnerHalo.position.z = -4;
+    const moonOuterHalo = new THREE.Mesh(
+      new THREE.PlaneGeometry(1320, 1320),
+      new THREE.MeshBasicMaterial({
+        map: this.radialTexture('rgba(155,140,255,0.20)', 'rgba(70,95,190,0)'),
+        fog: false, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      })
+    );
+    moonOuterHalo.position.z = -8;
+    moonGroup.add(moonOuterHalo, moonInnerHalo, moonDisc);
+    moonGroup.position.set(460, 620, 2150);
     moonGroup.lookAt(0, 60, 0);
-    this.group.add(moonGroup);
+    this.skyGroup.add(moonGroup);
 
-    // subtle night stars (overhead)
-    const n = 580;
-    const pos = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) {
-      const a = rand(0, Math.PI * 2);
-      const y = rand(0.26, 0.96);
-      const rr = Math.sqrt(1 - y * y);
-      pos[i * 3] = Math.cos(a) * rr * 2450;
-      pos[i * 3 + 1] = y * 2450;
-      pos[i * 3 + 2] = Math.sin(a) * rr * 2450;
+    // 3. 3,200+ MULTI-COLOR ANIMATED TWINKLING STARS (full sky + dense Milky Way star river!)
+    const N_ALL = 2200;
+    const N_GAL = 1000;
+    const total = N_ALL + N_GAL;
+    const pos = new Float32Array(total * 3);
+    const col = new Float32Array(total * 3);
+    const size = new Float32Array(total);
+    const phase = new Float32Array(total);
+
+    const starPalette: [number, number, number][] = [
+      [0.76, 0.88, 1.00], // Rigel blue-white
+      [1.00, 1.00, 1.00], // Vega diamond white
+      [1.00, 0.92, 0.74], // Capella warm gold
+      [0.86, 0.76, 1.00], // cosmic lavender
+      [0.64, 0.94, 1.00], // glacial cyan
+      [1.00, 0.80, 0.78], // Betelgeuse rose
+    ];
+
+    // Orthonormal basis for Milky Way band plane matching shader galNormal = normalize(0.56, 0.54, -0.62)
+    const gN = new THREE.Vector3(0.56, 0.54, -0.62).normalize();
+    const gU = new THREE.Vector3(0, 1, 0).cross(gN).normalize();
+    const gV = gN.clone().cross(gU).normalize();
+    const sv = new THREE.Vector3();
+
+    for (let i = 0; i < total; i++) {
+      if (i < N_ALL) {
+        const a = rand(0, Math.PI * 2);
+        const y = rand(0.05, 0.98);
+        const rr = Math.sqrt(1 - y * y);
+        sv.set(Math.cos(a) * rr, y, Math.sin(a) * rr).normalize();
+      } else {
+        // Dense sparkling star cluster sweeping through the Milky Way band
+        const theta = rand(0, Math.PI * 2);
+        const spread = (rand(-1, 1) + rand(-1, 1)) * 0.14;
+        sv.copy(gU).multiplyScalar(Math.cos(theta))
+          .addScaledVector(gV, Math.sin(theta))
+          .addScaledVector(gN, spread)
+          .normalize();
+        if (sv.y < 0.04) sv.y = Math.abs(sv.y) + 0.06;
+        sv.normalize();
+      }
+      const rad = 2600;
+      pos[i * 3] = sv.x * rad;
+      pos[i * 3 + 1] = sv.y * rad;
+      pos[i * 3 + 2] = sv.z * rad;
+
+      const p = starPalette[Math.floor(hash01(i * 13.7 + 5) * starPalette.length)];
+      const bright = 0.72 + hash01(i * 29.1) * 0.35;
+      col[i * 3] = p[0] * bright;
+      col[i * 3 + 1] = p[1] * bright;
+      col[i * 3 + 2] = p[2] * bright;
+
+      const isHero = hash01(i * 53.3) > 0.94;
+      size[i] = isHero ? rand(3.6, 5.4) : rand(1.4, 3.0);
+      phase[i] = rand(0, Math.PI * 2);
     }
+
     const sg = new THREE.BufferGeometry();
     sg.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    const stars = new THREE.Points(sg, new THREE.PointsMaterial({
-      color: 0xd4e6ff, size: 1.4, sizeAttenuation: false, fog: false, transparent: true, opacity: 0.65,
-    }));
+    sg.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    sg.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
+    sg.setAttribute('aPhase', new THREE.BufferAttribute(phase, 1));
+
+    this.starMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      fog: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: { uTime: { value: 0 } },
+      vertexShader: `
+        attribute float aSize;
+        attribute float aPhase;
+        attribute vec3 color;
+        uniform float uTime;
+        varying vec3 vCol;
+        varying float vTwinkle;
+        void main() {
+          vCol = color;
+          vTwinkle = 0.62 + 0.38 * sin(uTime * (1.8 + fract(aPhase) * 2.4) + aPhase * 6.2831);
+          gl_PointSize = aSize * (0.85 + 0.25 * vTwinkle);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: `
+        varying vec3 vCol;
+        varying float vTwinkle;
+        void main() {
+          vec2 uv = gl_PointCoord - 0.5;
+          float d = length(uv);
+          if (d > 0.5) discard;
+          float core = exp(-d * d * 24.0);
+          float crossFlare = (exp(-abs(uv.x) * 18.0) * exp(-abs(uv.y) * 5.0)
+                            + exp(-abs(uv.y) * 18.0) * exp(-abs(uv.x) * 5.0)) * 0.35;
+          float alpha = clamp((core + crossFlare) * vTwinkle, 0.0, 1.0);
+          gl_FragColor = vec4(vCol * 1.15, alpha);
+        }`,
+    });
+    const stars = new THREE.Points(sg, this.starMat);
     stars.frustumCulled = false;
-    this.group.add(stars);
+    this.skyGroup.add(stars);
   }
 
   private buildDistantSkyline(): void {
@@ -271,6 +526,99 @@ export class City {
     this.group.add(wPts);
   }
 
+  // ------------------------------------------------------------------
+  // 360-DEGREE DISTANT ALPINE MOUNTAIN RANGE + EMERALD JUNGLE CANYON CLIFFS
+  // Frames the horizon beneath the Galaxy & Giant Super-Moon!
+  // ------------------------------------------------------------------
+  private buildMountains(): void {
+    const N = 76;
+    const peakGeo = new THREE.ConeGeometry(1, 1, 6);
+    peakGeo.translate(0, 0.5, 0);
+    const peakMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff, metalness: 0.12, roughness: 0.92, envMapIntensity: 0.3,
+    });
+    const peaks = new THREE.InstancedMesh(peakGeo, peakMat, N);
+
+    const capGeo = new THREE.ConeGeometry(0.36, 0.34, 6);
+    capGeo.translate(0, 0.83, 0);
+    const capMat = new THREE.MeshStandardMaterial({
+      color: 0x3b4d74, emissive: 0x16223c, emissiveIntensity: 0.35, metalness: 0.1, roughness: 0.82,
+    });
+    const caps = new THREE.InstancedMesh(capGeo, capMat, N);
+
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const v = new THREE.Vector3();
+    const sc = new THREE.Vector3();
+    const col = new THREE.Color();
+    const up = new THREE.Vector3(0, 1, 0);
+
+    for (let i = 0; i < N; i++) {
+      const a = (i / N) * Math.PI * 2 + (hash01(i * 17.3) - 0.5) * 0.045;
+      const rad = 1940 + hash01(i * 29.7) * 320;
+      const w = 165 + hash01(i * 11.9) * 195;
+      const d = 140 + hash01(i * 37.1) * 165;
+      const h = 175 + hash01(i * 53.3) * 195;
+      q.setFromAxisAngle(up, a + hash01(i * 7.1) * 0.8);
+      m4.compose(v.set(Math.sin(a) * rad, -8, Math.cos(a) * rad), q, sc.set(w, h, d));
+      peaks.setMatrixAt(i, m4);
+      const shade = 0.72 + hash01(i * 41.3) * 0.38;
+      peaks.setColorAt(i, col.setRGB(0.08 * shade, 0.11 * shade, 0.21 * shade));
+
+      if (h > 250) {
+        caps.setMatrixAt(i, m4);
+      } else {
+        m4.makeScale(0.0001, 0.0001, 0.0001);
+        caps.setMatrixAt(i, m4);
+      }
+    }
+    peaks.instanceMatrix.needsUpdate = true;
+    if (peaks.instanceColor) peaks.instanceColor.needsUpdate = true;
+    caps.instanceMatrix.needsUpdate = true;
+    peaks.frustumCulled = caps.frustumCulled = false;
+    this.group.add(peaks, caps);
+
+    // Emerald Jungle Canyon Rock Mesas framing the far eastern rainforest valley (x = 14.5 * PITCH)
+    const cliffs: { x: number; z: number; sx: number; sy: number; sz: number; rot: number }[] = [];
+    const cliffX = 14.5 * PITCH;
+    for (let m = -4; m <= 13; m++) {
+      const cz = (m + 0.5) * PITCH;
+      if (this.isOnAnyBridgeCorridor(cliffX, cz, 18)) continue;
+      const h = 34 + hash01(m * 19.3 + 7) * 26;
+      const sx = 24 + hash01(m * 11.7) * 10;
+      const sz = 24 + hash01(m * 23.1) * 10;
+      cliffs.push({ x: cliffX, z: cz, sx, sy: h, sz, rot: hash01(m * 5.9) * Math.PI * 2 });
+      this.staticHash.insert({
+        x: cliffX, z: cz,
+        aabb: { minX: cliffX - sx * 0.55, maxX: cliffX + sx * 0.55, minZ: cz - sz * 0.55, maxZ: cz + sz * 0.55 },
+      }, Math.hypot(sx, sz) * 0.55);
+    }
+
+    if (cliffs.length > 0) {
+      const rockGeo = new THREE.CylinderGeometry(0.58, 1.0, 1, 7);
+      rockGeo.translate(0, 0.5, 0);
+      const rockInst = new THREE.InstancedMesh(rockGeo, new THREE.MeshStandardMaterial({
+        color: 0x202b2a, metalness: 0.08, roughness: 0.92,
+      }), cliffs.length);
+      const mossGeo = new THREE.CylinderGeometry(0.52, 0.64, 0.14, 7);
+      mossGeo.translate(0, 1.0, 0);
+      const mossInst = new THREE.InstancedMesh(mossGeo, new THREE.MeshStandardMaterial({
+        color: 0x164a2c, metalness: 0.05, roughness: 0.88,
+      }), cliffs.length);
+      for (let i = 0; i < cliffs.length; i++) {
+        const cf = cliffs[i];
+        q.setFromAxisAngle(up, cf.rot);
+        m4.compose(v.set(cf.x, 0, cf.z), q, sc.set(cf.sx * 0.65, cf.sy, cf.sz * 0.65));
+        rockInst.setMatrixAt(i, m4);
+        mossInst.setMatrixAt(i, m4);
+      }
+      rockInst.instanceMatrix.needsUpdate = true;
+      mossInst.instanceMatrix.needsUpdate = true;
+      rockInst.frustumCulled = mossInst.frustumCulled = false;
+      this.group.add(rockInst, mossInst);
+    }
+  }
+
   // Reflective amber cat's-eye road studs along inner/midtown/biome avenues for intense 350+ km/h speed rush
   private buildRoadStuds(): void {
     const spots: { x: number; z: number }[] = [];
@@ -304,16 +652,16 @@ export class City {
     const alb = document.createElement('canvas');
     alb.width = alb.height = S;
     const ag = alb.getContext('2d')!;
-    ag.fillStyle = '#1b1f27';
+    ag.fillStyle = '#202633';
     ag.fillRect(0, 0, S, S);
 
     const rough = document.createElement('canvas');
     rough.width = rough.height = S;
     const rg = rough.getContext('2d')!;
-    rg.fillStyle = '#c8c8c8'; // dry matte asphalt (~0.78 roughness)
+    rg.fillStyle = '#b4b4b4'; // damp midnight asphalt (~0.70 roughness so neon reflects subtly!)
     rg.fillRect(0, 0, S, S);
 
-    // fine asphalt mineral aggregate grain
+    // fine asphalt mineral aggregate grain (rich midnight charcoal tarmac)
     const aImg = ag.getImageData(0, 0, S, S);
     const rImg = rg.getImageData(0, 0, S, S);
     const ad = aImg.data;
@@ -321,10 +669,10 @@ export class City {
     for (let i = 0; i < S * S; i++) {
       const n = (hash01(i * 1.137 + 17) - 0.5) * 18;
       const o = i * 4;
-      ad[o] = Math.max(12, Math.min(58, 28 + n));
-      ad[o + 1] = Math.max(14, Math.min(62, 32 + n));
-      ad[o + 2] = Math.max(18, Math.min(72, 40 + n));
-      const rv = Math.max(170, Math.min(230, 202 + n * 1.1));
+      ad[o] = Math.max(18, Math.min(64, 34 + n));
+      ad[o + 1] = Math.max(21, Math.min(70, 40 + n));
+      ad[o + 2] = Math.max(28, Math.min(86, 52 + n));
+      const rv = Math.max(150, Math.min(216, 182 + n * 1.1));
       rd[o] = rd[o + 1] = rd[o + 2] = rv;
     }
     ag.putImageData(aImg, 0, 0);
@@ -549,18 +897,18 @@ export class City {
       this.group.add(inst);
     };
 
-    addPads(junglePads, new THREE.MeshStandardMaterial({ color: 0x0f2518, metalness: 0.05, roughness: 0.92, envMapIntensity: 0.25 }), 0.02);
-    addPads(suburbPads, new THREE.MeshStandardMaterial({ color: 0x162d1e, metalness: 0.05, roughness: 0.9, envMapIntensity: 0.25 }), 0.02);
-    addPads(dockPads, new THREE.MeshStandardMaterial({ color: 0x222936, metalness: 0.14, roughness: 0.78, envMapIntensity: 0.4 }), 0.02);
-    addPads(indPads, new THREE.MeshStandardMaterial({ color: 0x1c2029, metalness: 0.18, roughness: 0.82, envMapIntensity: 0.35 }), 0.02);
+    addPads(junglePads, new THREE.MeshStandardMaterial({ color: 0x112d1d, metalness: 0.05, roughness: 0.90, envMapIntensity: 0.35 }), 0.02);
+    addPads(suburbPads, new THREE.MeshStandardMaterial({ color: 0x173522, metalness: 0.05, roughness: 0.88, envMapIntensity: 0.35 }), 0.02);
+    addPads(dockPads, new THREE.MeshStandardMaterial({ color: 0x202836, metalness: 0.16, roughness: 0.74, envMapIntensity: 0.45 }), 0.02);
+    addPads(indPads, new THREE.MeshStandardMaterial({ color: 0x1c212e, metalness: 0.18, roughness: 0.78, envMapIntensity: 0.40 }), 0.02);
 
     const waterMat = new THREE.MeshStandardMaterial({
-      color: 0x0d3652,
-      emissive: 0x061b2c,
-      emissiveIntensity: 0.55,
-      metalness: 0.78,
-      roughness: 0.14,
-      envMapIntensity: 1.35,
+      color: 0x11466d,
+      emissive: 0x082844,
+      emissiveIntensity: 0.65,
+      metalness: 0.82,
+      roughness: 0.12,
+      envMapIntensity: 1.55,
     });
     addPads(oceanPads, waterMat, 0.032);
 
@@ -884,6 +1232,13 @@ export class City {
         const bz = (m + 0.5) * PITCH;
         // Skyscrapers ONLY in Downtown Metro — Jungle, Suburbs, Waterfront & Industrial have dedicated environments!
         if (this.biomeAt(bx, bz) !== 'downtown') continue;
+        // Reserve 4 central hero blocks for iconic architectural Downtown landmarks (Twin Cyber-Spires, Helix & Prism)
+        if (
+          (k === -1 && m === 1) ||
+          (k === 0 && m === 1) ||
+          (k === 1 && m === -2) ||
+          (k === -2 && m === -2)
+        ) continue;
         const distC = Math.hypot(bx, bz);
         const district = distC < 260 ? 0 : distC < 420 ? 1 : 2;
         const open = hash01(k * 57 + m * 131 + 7) < 0.08;
@@ -1019,7 +1374,7 @@ export class City {
     if (crowns.length > 0) {
       const crInst = new THREE.InstancedMesh(boxGeo, new THREE.MeshBasicMaterial({ color: 0xffffff }), crowns.length);
       crInst.frustumCulled = false;
-      const crCols = [new THREE.Color(0.38, 0.78, 0.92), new THREE.Color(0.92, 0.68, 0.34), new THREE.Color(0.68, 0.48, 0.90)];
+      const crCols = [new THREE.Color(0.18, 0.96, 1.15), new THREE.Color(1.12, 0.24, 0.92), new THREE.Color(1.10, 0.72, 0.24)];
       for (let i = 0; i < crowns.length; i++) {
         const cr = crowns[i];
         tmpMat4.compose(tmpP.set(cr.x, cr.y, cr.z), tmpQ.identity(), tmpS.set(cr.w, 0.42, cr.d));
@@ -1073,6 +1428,220 @@ export class City {
       else { mesh.position.set(b.x - b.w / 2 - 0.3, b.h * 0.72, b.z); mesh.rotation.y = -Math.PI / 2; }
       this.group.add(mesh);
     });
+  }
+
+  // ------------------------------------------------------------------
+  // ICONIC DOWNTOWN ARCHITECTURAL LANDMARKS + NEON AVENUE CURB RAILS
+  // Twin Cyber-Spires with Overhead Glass Skybridge, Helix Twisted Spire,
+  // Prism Observation Tower & Downtown Neon Boulevard Curb Trim!
+  // ------------------------------------------------------------------
+  private buildLandmarks(): void {
+    const { map: glassMap, emissiveMap: glassEmissive } = this.makeFacadeTextures(0);
+    const towerGlassMat = new THREE.MeshStandardMaterial({
+      color: 0xd8e6ff,
+      map: glassMap,
+      emissiveMap: glassEmissive,
+      emissive: 0xffffff,
+      emissiveIntensity: 0.92,
+      metalness: 0.68,
+      roughness: 0.22,
+      envMapIntensity: 1.25,
+    });
+    const darkSteelMat = new THREE.MeshStandardMaterial({
+      color: 0x1a2438, metalness: 0.78, roughness: 0.28, envMapIntensity: 1.1,
+    });
+    const skyGlassMat = new THREE.MeshStandardMaterial({
+      color: 0x24486e, emissive: 0x123e68, emissiveIntensity: 0.75,
+      metalness: 0.82, roughness: 0.14, transparent: true, opacity: 0.78,
+    });
+    const cyanNeon = new THREE.MeshBasicMaterial({ color: 0x28f0ff });
+    const magNeon = new THREE.MeshBasicMaterial({ color: 0xf436d8 });
+    const goldNeon = new THREE.MeshBasicMaterial({ color: 0xffc048 });
+    const holoCyan = new THREE.MeshBasicMaterial({
+      color: 0x2ceeff, transparent: true, opacity: 0.78, blending: THREE.AdditiveBlending, depthWrite: false,
+    });
+    const holoMag = new THREE.MeshBasicMaterial({
+      color: 0xf240d0, transparent: true, opacity: 0.74, blending: THREE.AdditiveBlending, depthWrite: false,
+    });
+
+    // 1. TWIN CYBER-SPIRES flanking the main +Z starting boulevard at (-48, 144) & (+48, 144)!
+    const twinZ = 1.5 * PITCH; // 144m straight ahead of player spawn
+    const twinXs = [-0.5 * PITCH, 0.5 * PITCH];
+    for (let ti = 0; ti < twinXs.length; ti++) {
+      const tx = twinXs[ti];
+      const accent = ti === 0 ? cyanNeon : magNeon;
+      const g = new THREE.Group();
+      g.position.set(tx, 0, twinZ);
+
+      // Stepped supertall tower silhouette (podium -> main shaft -> mid setback -> glass crown -> spire)
+      const tiers: [number, number, number, number][] = [
+        [38, 24, 38, 12],
+        [30, 86, 30, 67],
+        [23, 52, 23, 136],
+        [15, 28, 15, 176],
+      ];
+      for (const [w, h, d, cy] of tiers) {
+        const seg = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), towerGlassMat);
+        seg.position.y = cy;
+        g.add(seg);
+        // Horizontal architectural neon cornice ring
+        const cornice = new THREE.Mesh(new THREE.BoxGeometry(w + 0.5, 0.55, d + 0.5), accent);
+        cornice.position.y = cy + h * 0.5 - 0.3;
+        g.add(cornice);
+      }
+
+      // 4 vertical illuminated architectural edge fins climbing the main shaft
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const fin = new THREE.Mesh(new THREE.BoxGeometry(0.65, 162, 0.65), accent);
+          fin.position.set(sx * 15.2, 81, sz * 15.2);
+          g.add(fin);
+        }
+      }
+
+      // Tall needle spire + glowing tip
+      const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 1.35, 34, 8), darkSteelMat);
+      spire.position.y = 207;
+      g.add(spire);
+      const tip = new THREE.Mesh(new THREE.SphereGeometry(0.95, 10, 8), goldNeon);
+      tip.position.y = 224.5;
+      g.add(tip);
+
+      // Rotating holographic neon ring around the upper crown
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(15.5, 0.42, 8, 36),
+        ti === 0 ? holoCyan : holoMag
+      );
+      ring.rotation.x = Math.PI / 2 + (ti === 0 ? 0.14 : -0.14);
+      ring.position.y = 164;
+      g.add(ring);
+      this.landmarkRings.push(ring);
+
+      this.group.add(g);
+      this.addBuildingBox(tx, twinZ, 38, 38, 190, 0);
+    }
+
+    // Elevated Glass & Neon Skybridge spanning directly across the central x=0 boulevard at y=86m!
+    const sbGroup = new THREE.Group();
+    sbGroup.position.set(0, 86, twinZ);
+    const sbFloor = new THREE.Mesh(new THREE.BoxGeometry(72, 1.4, 9.5), darkSteelMat);
+    const sbRoof = new THREE.Mesh(new THREE.BoxGeometry(72, 1.1, 9.8), darkSteelMat);
+    sbRoof.position.y = 6.2;
+    const sbGlass = new THREE.Mesh(new THREE.BoxGeometry(70, 5.2, 8.2), skyGlassMat);
+    sbGlass.position.y = 3.1;
+    sbGroup.add(sbFloor, sbRoof, sbGlass);
+    for (const sz of [-1, 1]) {
+      const lowerRail = new THREE.Mesh(new THREE.BoxGeometry(72, 0.48, 0.35), cyanNeon);
+      lowerRail.position.set(0, 0.4, sz * 4.85);
+      const upperRail = new THREE.Mesh(new THREE.BoxGeometry(72, 0.42, 0.35), magNeon);
+      upperRail.position.set(0, 6.2, sz * 4.95);
+      sbGroup.add(lowerRail, upperRail);
+      // Structural diagonal support struts anchoring skybridge underside to the twin towers
+      for (const sx of [-1, 1]) {
+        const strut = new THREE.Mesh(new THREE.BoxGeometry(24, 1.1, 1.1), darkSteelMat);
+        strut.position.set(sx * 24, -7.2, sz * 3.6);
+        strut.rotation.z = sx * 0.56;
+        sbGroup.add(strut);
+      }
+    }
+    this.group.add(sbGroup);
+
+    // 2. HELIX TWISTED GLASS SPIRE at (+1.5 * PITCH, -1.5 * PITCH) = (+144, -144)
+    const hx = 1.5 * PITCH, hz = -1.5 * PITCH;
+    const helixGroup = new THREE.Group();
+    helixGroup.position.set(hx, 0, hz);
+    const TIERS = 15;
+    for (let t = 0; t < TIERS; t++) {
+      const frac = t / (TIERS - 1);
+      const w = 34 * (1 - frac * 0.44);
+      const h = 11.4;
+      const tierY = h * 0.5 + t * h;
+      const rot = t * 0.115;
+      const tierMesh = new THREE.Mesh(new THREE.BoxGeometry(w, h - 0.35, w), towerGlassMat);
+      tierMesh.position.y = tierY;
+      tierMesh.rotation.y = rot;
+      helixGroup.add(tierMesh);
+
+      const trim = new THREE.Mesh(
+        new THREE.BoxGeometry(w + 0.55, 0.42, w + 0.55),
+        t % 2 === 0 ? cyanNeon : magNeon
+      );
+      trim.position.y = tierY + h * 0.5 - 0.25;
+      trim.rotation.y = rot;
+      helixGroup.add(trim);
+    }
+    const hSpire = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 1.2, 34, 8), darkSteelMat);
+    hSpire.position.y = TIERS * 11.4 + 17;
+    helixGroup.add(hSpire);
+    const hRing = new THREE.Mesh(new THREE.TorusGeometry(17.5, 0.45, 8, 36), holoCyan);
+    hRing.rotation.x = Math.PI / 2 - 0.16;
+    hRing.position.y = 148;
+    helixGroup.add(hRing);
+    this.landmarkRings.push(hRing);
+    this.group.add(helixGroup);
+    this.addBuildingBox(hx, hz, 35, 35, 175, 0);
+
+    // 3. PRISM CYBER OBSERVATION TOWER at (-1.5 * PITCH, -1.5 * PITCH) = (-144, -144)
+    const px = -1.5 * PITCH, pz = -1.5 * PITCH;
+    const prismGroup = new THREE.Group();
+    prismGroup.position.set(px, 0, pz);
+    const pBase = new THREE.Mesh(new THREE.CylinderGeometry(14, 19, 126, 6), towerGlassMat);
+    pBase.position.y = 63;
+    const pDeck = new THREE.Mesh(new THREE.CylinderGeometry(20, 16, 14, 12), darkSteelMat);
+    pDeck.position.y = 132;
+    const pDeckGlow = new THREE.Mesh(new THREE.TorusGeometry(19.6, 0.55, 8, 32), goldNeon);
+    pDeckGlow.rotation.x = Math.PI / 2;
+    pDeckGlow.position.y = 133;
+    const pDeckGlass = new THREE.Mesh(new THREE.CylinderGeometry(18.6, 18.6, 7.5, 12), skyGlassMat);
+    pDeckGlass.position.y = 132;
+    const pCrown = new THREE.Mesh(new THREE.CylinderGeometry(3.5, 11, 36, 6), towerGlassMat);
+    pCrown.position.y = 157;
+    const pSpire = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.9, 32, 6), darkSteelMat);
+    pSpire.position.y = 191;
+    const pRing = new THREE.Mesh(new THREE.TorusGeometry(23, 0.42, 8, 36), holoMag);
+    pRing.rotation.x = Math.PI / 2 + 0.18;
+    pRing.position.y = 142;
+    this.landmarkRings.push(pRing);
+    prismGroup.add(pBase, pDeck, pDeckGlow, pDeckGlass, pCrown, pSpire, pRing);
+    this.group.add(prismGroup);
+    this.addBuildingBox(px, pz, 36, 36, 175, 0);
+
+    // 4. DOWNTOWN NEON BOULEVARD CURB RAILS along main central avenues (1 instanced draw call!)
+    const SEG_LEN = PITCH - ROAD_HALF * 2 - 4;
+    const railSpots: { x: number; z: number; alongX: boolean; col: number }[] = [];
+    for (const k of [-1, 0, 1]) {
+      for (let m = -5; m < 5; m++) {
+        const segMid = (m + 0.5) * PITCH;
+        const c = k * PITCH;
+        const colIdx = (Math.abs(k + m) % 2); // alternates electric cyan & hot magenta
+        for (const s of [-1, 1]) {
+          railSpots.push({ x: segMid, z: c + s * (ROAD_HALF + 0.22), alongX: true, col: colIdx });
+          railSpots.push({ x: c + s * (ROAD_HALF + 0.22), z: segMid, alongX: false, col: 1 - colIdx });
+        }
+      }
+    }
+    if (railSpots.length > 0) {
+      const rGeo = new THREE.BoxGeometry(0.14, 0.12, SEG_LEN);
+      const rInst = new THREE.InstancedMesh(rGeo, new THREE.MeshBasicMaterial({ color: 0xffffff }), railSpots.length);
+      const m4 = new THREE.Matrix4();
+      const q = new THREE.Quaternion();
+      const v = new THREE.Vector3();
+      const sc = new THREE.Vector3(1, 1, 1);
+      const up = new THREE.Vector3(0, 1, 0);
+      const cCyan = new THREE.Color(0.18, 0.94, 1.12);
+      const cMag = new THREE.Color(1.08, 0.24, 0.88);
+      for (let i = 0; i < railSpots.length; i++) {
+        const rs = railSpots[i];
+        q.setFromAxisAngle(up, rs.alongX ? Math.PI / 2 : 0);
+        m4.compose(v.set(rs.x, 0.31, rs.z), q, sc);
+        rInst.setMatrixAt(i, m4);
+        rInst.setColorAt(i, rs.col === 0 ? cCyan : cMag);
+      }
+      rInst.instanceMatrix.needsUpdate = true;
+      if (rInst.instanceColor) rInst.instanceColor.needsUpdate = true;
+      rInst.frustumCulled = false;
+      this.group.add(rInst);
+    }
   }
 
   // ------------------------------------------------------------------
@@ -1584,6 +2153,137 @@ export class City {
       x: lx, z: lz,
       aabb: { minX: lx - 5.5, maxX: lx + 5.5, minZ: lz - 5.5, maxZ: lz + 5.5 },
     }, 6.5);
+
+    // Twin Rotating Volumetric Coastal Lighthouse Searchlight Beams sweeping over the harbor ocean!
+    const beamGroup = new THREE.Group();
+    beamGroup.position.set(lx, 40.2, lz);
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: 0xffe49e, transparent: true, opacity: 0.13,
+      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+    });
+    for (const dir of [-1, 1]) {
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(16, 175, 16, 1, true), beamMat);
+      cone.rotation.x = dir > 0 ? -Math.PI / 2 : Math.PI / 2;
+      cone.position.z = dir * 88;
+      beamGroup.add(cone);
+    }
+    this.lighthouseBeam = beamGroup;
+    this.group.add(beamGroup);
+
+    // Illuminated Ocean Container Freighter Ship moored cleanly in ocean block (-3.5*PITCH, -14.5*PITCH)
+    const shipGroup = new THREE.Group();
+    const sx = -3.5 * PITCH, sz = -14.5 * PITCH;
+    shipGroup.position.set(sx, 0, sz);
+    const hullLower = new THREE.Mesh(
+      new THREE.BoxGeometry(58, 3.8, 15.5),
+      new THREE.MeshStandardMaterial({ color: 0x7c2624, metalness: 0.35, roughness: 0.6 })
+    );
+    hullLower.position.y = 1.9;
+    const hullUpper = new THREE.Mesh(
+      new THREE.BoxGeometry(60, 4.2, 16.0),
+      new THREE.MeshStandardMaterial({ color: 0x1b2638, metalness: 0.45, roughness: 0.48 })
+    );
+    hullUpper.position.y = 5.8;
+    const prow = new THREE.Mesh(
+      new THREE.ConeGeometry(8.6, 12, 4),
+      new THREE.MeshStandardMaterial({ color: 0x1b2638, metalness: 0.45, roughness: 0.48 })
+    );
+    prow.rotation.z = -Math.PI / 2;
+    prow.rotation.x = Math.PI / 4;
+    prow.position.set(34.5, 4.6, 0);
+    const bridgeTower = new THREE.Mesh(
+      new THREE.BoxGeometry(11, 16, 13.5),
+      new THREE.MeshStandardMaterial({ color: 0xd8e2ee, metalness: 0.25, roughness: 0.55 })
+    );
+    bridgeTower.position.set(-21, 15.8, 0);
+    const bridgeWin = new THREE.Mesh(
+      new THREE.BoxGeometry(11.3, 2.2, 11.8),
+      new THREE.MeshBasicMaterial({ color: 0x76e8ff })
+    );
+    bridgeWin.position.set(-21, 21.2, 0);
+    const funnel = new THREE.Mesh(
+      new THREE.BoxGeometry(4.2, 7.5, 4.8),
+      new THREE.MeshStandardMaterial({ color: 0xc4482a, metalness: 0.3, roughness: 0.55 })
+    );
+    funnel.position.set(-23, 26.8, 0);
+    const mastGlow = new THREE.Mesh(new THREE.SphereGeometry(0.7, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffd268 }));
+    mastGlow.position.set(-21, 31.8, 0);
+    shipGroup.add(hullLower, hullUpper, prow, bridgeTower, bridgeWin, funnel, mastGlow);
+
+    // Deck cargo container stacks on the freighter
+    const deckCols = [0x9c3232, 0x2a5c94, 0xc28a2e, 0x267468];
+    for (let r = 0; r < 3; r++) {
+      for (let colI = -1; colI <= 1; colI++) {
+        for (let lv = 0; lv < 2; lv++) {
+          const box = new THREE.Mesh(
+            new THREE.BoxGeometry(10.5, 3.0, 3.4),
+            new THREE.MeshStandardMaterial({ color: deckCols[(r + colI + lv + 4) % deckCols.length], metalness: 0.4, roughness: 0.55 })
+          );
+          box.position.set(-6 + r * 12, 9.4 + lv * 3.1, colI * 4.1);
+          shipGroup.add(box);
+        }
+      }
+    }
+    this.group.add(shipGroup);
+
+    // Sleek Illuminated Mega-Yacht moored cleanly in ocean block (+3.5*PITCH, -14.5*PITCH)
+    const yacht = new THREE.Group();
+    yacht.position.set(3.5 * PITCH, 0, -14.5 * PITCH);
+    const yWhite = new THREE.MeshStandardMaterial({ color: 0xeaf0f8, metalness: 0.45, roughness: 0.25 });
+    const yGlass = new THREE.MeshStandardMaterial({ color: 0x162436, metalness: 0.85, roughness: 0.14 });
+    const yHull = new THREE.Mesh(new THREE.BoxGeometry(36, 3.8, 9.6), yWhite);
+    yHull.position.y = 1.9;
+    const yDeck1 = new THREE.Mesh(new THREE.BoxGeometry(26, 3.2, 8.2), yWhite);
+    yDeck1.position.set(-2, 5.2, 0);
+    const yDeck2 = new THREE.Mesh(new THREE.BoxGeometry(16, 2.8, 6.6), yWhite);
+    yDeck2.position.set(-4, 8.0, 0);
+    const ySalon = new THREE.Mesh(new THREE.BoxGeometry(24, 1.5, 8.4), yGlass);
+    ySalon.position.set(-2, 5.3, 0);
+    const yGlow = new THREE.Mesh(new THREE.BoxGeometry(34, 0.36, 9.9), new THREE.MeshBasicMaterial({ color: 0x26e8ff }));
+    yGlow.position.y = 0.55;
+    const yWarm = new THREE.Mesh(new THREE.BoxGeometry(14, 0.35, 6.8), new THREE.MeshBasicMaterial({ color: 0xffd27a }));
+    yWarm.position.set(-4, 6.85, 0);
+    yacht.add(yHull, yDeck1, yDeck2, ySalon, yGlow, yWarm);
+    this.group.add(yacht);
+
+    // Coastal Ocean Suspension Causeway Arch framing central north ocean road (x=0, z=-13.5*PITCH)
+    const archZ = -13.5 * PITCH;
+    const archOffX = ROAD_HALF + 2.6;
+    const archMat = new THREE.MeshStandardMaterial({ color: 0xd4dfee, metalness: 0.55, roughness: 0.35 });
+    const archCyan = new THREE.MeshBasicMaterial({ color: 0x32e8ff });
+    const archCable = new THREE.MeshBasicMaterial({ color: 0x8cc8e8 });
+    for (const side of [-1, 1]) {
+      const px = side * archOffX;
+      const pylon = new THREE.Mesh(new THREE.BoxGeometry(2.4, 38, 2.4), archMat);
+      pylon.position.set(px, 19, archZ);
+      this.group.add(pylon);
+      const beacon = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.2, 1.4), archCyan);
+      beacon.position.set(px, 38.6, archZ);
+      this.group.add(beacon);
+      this.staticHash.insert({
+        x: px, z: archZ,
+        aabb: { minX: px - 1.4, maxX: px + 1.4, minZ: archZ - 1.4, maxZ: archZ + 1.4 },
+      }, 2.2);
+
+      // Fanning suspension cables along the causeway edge
+      for (const dir of [-1, 1]) {
+        for (const span of [24, 48, 72]) {
+          const cDz = span * dir;
+          const cDy = -34;
+          const cLen = Math.hypot(cDz, cDy);
+          const cAng = Math.atan2(cDy, cDz);
+          const cable = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, cLen), archCable);
+          cable.position.set(px, 36 + cDy * 0.5, archZ + cDz * 0.5);
+          cable.rotation.x = -cAng;
+          this.group.add(cable);
+        }
+      }
+    }
+    const archSpan = new THREE.Mesh(new THREE.BoxGeometry(archOffX * 2 + 2.6, 2.2, 2.2), archMat);
+    archSpan.position.set(0, 34, archZ);
+    const archGlow = new THREE.Mesh(new THREE.BoxGeometry(archOffX * 2 + 1.8, 0.48, 2.5), archCyan);
+    archGlow.position.set(0, 32.6, archZ);
+    this.group.add(archSpan, archGlow);
   }
 
   // ------------------------------------------------------------------
@@ -2167,6 +2867,268 @@ export class City {
     }
   }
 
+  // ------------------------------------------------------------------
+  // LIVE ANIMATED ELEVATED SKY-TRAIN / MONORAIL SYSTEM
+  // Track 1: Downtown Neon Monorail spanning z = 2*PITCH (y = 16.4m, visible from spawn!)
+  // Track 2: Express Skyway Cyber-Train gliding along z = 8*PITCH (y = 11.45m)
+  // ------------------------------------------------------------------
+  private buildSkyTrain(): void {
+    const zMono = 2 * PITCH; // 192m — just past the Twin Cyber-Spires right in player's forward sightline!
+    const yMono = 16.4;
+    const spanLen = 920; // x = -460..+460
+
+    const beamMat = new THREE.MeshStandardMaterial({ color: 0x222b3c, metalness: 0.55, roughness: 0.45 });
+    const pierMat = new THREE.MeshStandardMaterial({ color: 0x2c364a, metalness: 0.4, roughness: 0.68 });
+    const railGlow = new THREE.MeshBasicMaterial({ color: 0x28e8ff });
+    const magGlow = new THREE.MeshBasicMaterial({ color: 0xf038c8 });
+
+    // Elevated streamlined monorail twin-track box guideway
+    const guideway = new THREE.Mesh(new THREE.BoxGeometry(spanLen, 1.35, 6.2), beamMat);
+    guideway.position.set(0, yMono - 0.68, zMono);
+    this.group.add(guideway);
+    for (const s of [-1, 1]) {
+      const sideStrip = new THREE.Mesh(new THREE.BoxGeometry(spanLen, 0.22, 0.16), railGlow);
+      sideStrip.position.set(0, yMono - 0.45, zMono + s * 3.15);
+      this.group.add(sideStrip);
+    }
+
+    // Portal arch piers placed STRICTLY on block centers (x = (k+0.5)*PITCH) & outside the 25m road!
+    const portalOffZ = ROAD_HALF + 2.3;
+    for (let k = -5; k < 5; k++) {
+      const px = (k + 0.5) * PITCH;
+      if (Math.abs(px) > 450) continue;
+      for (const s of [-1, 1]) {
+        const pz = zMono + s * portalOffZ;
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(1.8, yMono - 1.1, 1.8), pierMat);
+        leg.position.set(px, (yMono - 1.1) * 0.5, pz);
+        this.group.add(leg);
+        this.staticHash.insert({
+          x: px, z: pz,
+          aabb: { minX: px - 1.0, maxX: px + 1.0, minZ: pz - 1.0, maxZ: pz + 1.0 },
+        }, 1.8);
+      }
+      const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.4, portalOffZ * 2 + 2.0), pierMat);
+      crossBeam.position.set(px, yMono - 1.5, zMono);
+      this.group.add(crossBeam);
+    }
+
+    // Factory for sleek 5-car articulated Cyber-Express Sky-Train
+    const makeTrain = (accentMat: THREE.Material): THREE.Group => {
+      const tg = new THREE.Group();
+      const bodyMat = new THREE.MeshStandardMaterial({
+        color: 0xc8d4e6, metalness: 0.72, roughness: 0.24, envMapIntensity: 1.15,
+      });
+      const darkTrim = new THREE.MeshStandardMaterial({ color: 0x141b28, metalness: 0.6, roughness: 0.4 });
+      const winMat = new THREE.MeshBasicMaterial({ color: 0x62f2ff });
+      const headMat = new THREE.MeshBasicMaterial({ color: 0xfff4d6 });
+      const tailMat = new THREE.MeshBasicMaterial({ color: 0xff2848 });
+
+      const CARS = 5;
+      const CAR_L = 13.5;
+      const GAP = 1.0;
+      const totalL = CARS * CAR_L + (CARS - 1) * GAP;
+
+      for (let i = 0; i < CARS; i++) {
+        const cx = -totalL * 0.5 + CAR_L * 0.5 + i * (CAR_L + GAP);
+        const car = new THREE.Mesh(new THREE.BoxGeometry(CAR_L, 2.75, 2.75), bodyMat);
+        car.position.set(cx, 1.55, 0);
+        tg.add(car);
+
+        // Dark aerodynamic roof fairing + glowing neon speed stripe
+        const roof = new THREE.Mesh(new THREE.BoxGeometry(CAR_L * 0.94, 0.35, 2.3), darkTrim);
+        roof.position.set(cx, 3.02, 0);
+        tg.add(roof);
+        const roofStripe = new THREE.Mesh(new THREE.BoxGeometry(CAR_L * 0.96, 0.16, 0.38), accentMat);
+        roofStripe.position.set(cx, 3.22, 0);
+        tg.add(roofStripe);
+
+        // Panoramic glowing passenger windows along both flanks
+        for (const s of [-1, 1]) {
+          const win = new THREE.Mesh(new THREE.BoxGeometry(CAR_L * 0.84, 0.82, 0.12), winMat);
+          win.position.set(cx, 1.88, s * 1.38);
+          tg.add(win);
+          const belt = new THREE.Mesh(new THREE.BoxGeometry(CAR_L * 0.92, 0.18, 0.14), accentMat);
+          belt.position.set(cx, 0.92, s * 1.39);
+          tg.add(belt);
+        }
+
+        // Articulated bellows coupler between cars
+        if (i < CARS - 1) {
+          const joint = new THREE.Mesh(new THREE.BoxGeometry(GAP + 0.3, 2.3, 2.2), darkTrim);
+          joint.position.set(cx + CAR_L * 0.5 + GAP * 0.5, 1.48, 0);
+          tg.add(joint);
+        }
+      }
+
+      // Tapered bullet-train nose cones + bright front headlights & rear tailbar
+      for (const dir of [-1, 1]) {
+        const noseX = dir * (totalL * 0.5 + 1.6);
+        const nose = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.15, 2.55), bodyMat);
+        nose.position.set(noseX, 1.25, 0);
+        nose.rotation.z = -dir * 0.24;
+        tg.add(nose);
+
+        const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.42, 2.0), dir > 0 ? headMat : tailMat);
+        lamp.position.set(dir * (totalL * 0.5 + 3.2), 1.12, 0);
+        tg.add(lamp);
+      }
+      return tg;
+    };
+
+    const train1 = makeTrain(railGlow);
+    this.group.add(train1);
+    this.skyTrains.push({
+      group: train1, axis: 'x', fixed: zMono, y: yMono,
+      min: -420, max: 420, speed: 62, phase: 0.28,
+    });
+
+    const train2 = makeTrain(magGlow);
+    this.group.add(train2);
+    this.skyTrains.push({
+      group: train2, axis: 'x', fixed: 8 * PITCH - 5.5, y: 11.45,
+      min: -380, max: 380, speed: -54, phase: 0.72,
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // 5 OVERHEAD ILLUMINATED HIGHWAY DIRECTION GANTRIES
+  // Crisp CanvasTexture highway signs pointing to every open-world biome!
+  // ------------------------------------------------------------------
+  private makeHighwaySignTexture(
+    title: string, subtitle: string, bgHex: string, accentHex: string
+  ): THREE.CanvasTexture {
+    const W = 1024, H = 256;
+    const cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    const g = cv.getContext('2d')!;
+
+    g.fillStyle = bgHex;
+    g.fillRect(0, 0, W, H);
+
+    // Subtle reflective metallic highway sheen
+    const grad = g.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, 'rgba(255,255,255,0.14)');
+    grad.addColorStop(0.5, 'rgba(255,255,255,0.0)');
+    grad.addColorStop(1, 'rgba(0,0,0,0.22)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, W, H);
+
+    // Crisp outer highway sign border
+    g.strokeStyle = '#eef6ff';
+    g.lineWidth = 10;
+    g.strokeRect(12, 12, W - 24, H - 24);
+
+    // Neon top accent bar
+    g.fillStyle = accentHex;
+    g.fillRect(22, 22, W - 44, 14);
+
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillStyle = '#ffffff';
+    g.font = '900 72px Orbitron, Arial Black, sans-serif';
+    g.shadowColor = accentHex;
+    g.shadowBlur = 12;
+    g.fillText(title, W * 0.5, 114);
+
+    g.shadowBlur = 0;
+    g.fillStyle = '#d8ebff';
+    g.font = '700 40px Orbitron, Arial, sans-serif';
+    g.fillText(subtitle, W * 0.5, 192);
+
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    return tex;
+  }
+
+  private buildHighwayGantries(): void {
+    const specs: {
+      x: number; z: number; alongX: boolean;
+      title: string; sub: string; bg: string; accent: string;
+    }[] = [
+      {
+        x: 0, z: 3.5 * PITCH, alongX: false,
+        title: 'STUNT CANYON  ↓', sub: 'MEGA KICKERS  ·  EXPRESS SKYWAY',
+        bg: '#162840', accent: '#ff7043',
+      },
+      {
+        x: 4.5 * PITCH, z: 0, alongX: true,
+        title: 'EMERALD JUNGLE  →', sub: 'ELEVATED SKYWAY  ·  RIVER JUMP',
+        bg: '#0d3b2a', accent: '#2ee88a',
+      },
+      {
+        x: -4.5 * PITCH, z: 0, alongX: true,
+        title: '←  PALM SUBURBS', sub: 'HILLSIDE VILLAS  ·  BOULEVARD RUN',
+        bg: '#1c3329', accent: '#ffb85c',
+      },
+      {
+        x: 0, z: -4.5 * PITCH, alongX: false,
+        title: 'COASTAL HARBOR  ↑', sub: 'OCEAN BRIDGE  ·  LIGHTHOUSE PIER',
+        bg: '#0e2d4f', accent: '#38d8ff',
+      },
+      {
+        x: 4.65 * PITCH, z: 3 * PITCH, alongX: true,
+        title: 'SKYWAY BRIDGE  →', sub: 'RIVER JUMP GAP  ·  FULL NITRO!',
+        bg: '#162444', accent: '#00f0ff',
+      },
+    ];
+
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x263042, metalness: 0.72, roughness: 0.36 });
+    const postOff = ROAD_HALF + 2.4; // cleanly outside the 25m road!
+    const trussW = postOff * 2 + 1.6;
+    const beamY = 11.4;
+
+    for (const sp of specs) {
+      const g = new THREE.Group();
+      g.position.set(sp.x, 0, sp.z);
+      if (sp.alongX) g.rotation.y = Math.PI / 2;
+
+      // Twin heavy steel support legs on sidewalks (collider strictly outside road!)
+      for (const s of [-1, 1]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.95, beamY + 1.2, 0.95), steelMat);
+        leg.position.set(s * postOff, (beamY + 1.2) * 0.5, 0);
+        g.add(leg);
+
+        const wx = sp.alongX ? sp.x : sp.x + s * postOff;
+        const wz = sp.alongX ? sp.z - s * postOff : sp.z;
+        this.staticHash.insert({
+          x: wx, z: wz,
+          aabb: { minX: wx - 0.7, maxX: wx + 0.7, minZ: wz - 0.7, maxZ: wz + 0.7 },
+        }, 1.4);
+      }
+
+      // Upper & lower horizontal gantry box truss chords
+      const topChord = new THREE.Mesh(new THREE.BoxGeometry(trussW, 0.55, 0.85), steelMat);
+      topChord.position.y = beamY + 1.4;
+      const botChord = new THREE.Mesh(new THREE.BoxGeometry(trussW, 0.55, 0.85), steelMat);
+      botChord.position.y = beamY - 1.2;
+      g.add(topChord, botChord);
+
+      // Glowing neon under-truss LED strip
+      const strip = new THREE.Mesh(
+        new THREE.BoxGeometry(trussW - 2.0, 0.16, 0.24),
+        new THREE.MeshBasicMaterial({ color: sp.accent })
+      );
+      strip.position.y = beamY - 1.56;
+      g.add(strip);
+
+      // Dual-sided crisp reflective highway sign board (readable from BOTH approach directions!)
+      const tex = this.makeHighwaySignTexture(sp.title, sp.sub, sp.bg, sp.accent);
+      const signMat = new THREE.MeshBasicMaterial({ map: tex });
+      const signGeo = new THREE.PlaneGeometry(17.5, 4.4);
+      const frontBoard = new THREE.Mesh(signGeo, signMat);
+      frontBoard.position.set(0, beamY + 0.3, -0.58);
+      frontBoard.rotation.y = Math.PI;
+      const backBoard = new THREE.Mesh(signGeo, signMat);
+      backBoard.position.set(0, beamY + 0.3, 0.58);
+      const backing = new THREE.Mesh(new THREE.BoxGeometry(17.7, 4.6, 0.9), steelMat);
+      backing.position.set(0, beamY + 0.3, 0);
+      g.add(backing, frontBoard, backBoard);
+
+      this.group.add(g);
+    }
+  }
+
   private buildArches(): void {
     const cyan = new THREE.MeshBasicMaterial({ color: 0x7bc2e0 });
     const amber = new THREE.MeshBasicMaterial({ color: 0xe2a858 });
@@ -2347,6 +3309,80 @@ export class City {
       chevMesh.frustumCulled = false;
       this.group.add(chevMesh);
     }
+  }
+
+  // ------------------------------------------------------------------
+  // 16 FLOATING NEON STUNT BOOST SKY-RINGS
+  // Hovering mid-air past key Launch Ramps & the Jungle River Bridge Jump!
+  // Fly through a ring -> +25 NITRO, +500 COMBO, shockwave & chime!
+  // ------------------------------------------------------------------
+  private buildSkyRings(): void {
+    const spots: { x: number; y: number; z: number; heading: number; radius: number }[] = [
+      // 1. RIGHT IN FRONT OF PLAYER SPAWN (immediately visible past the first Downtown ramp!)
+      { x: 0, y: 7.4, z: 0.52 * PITCH + 28, heading: 0, radius: 5.4 },
+      // 2-5. Downtown Cross-Boulevard Stunt Rings
+      { x: 5.6, y: 7.4, z: 2.5 * PITCH + 28, heading: 0, radius: 5.4 },
+      { x: -5.6, y: 7.4, z: -1.5 * PITCH - 28, heading: 0, radius: 5.4 },
+      { x: 1.5 * PITCH + 28, y: 7.4, z: 5.6, heading: Math.PI / 2, radius: 5.4 },
+      { x: -1.5 * PITCH - 28, y: 7.4, z: -5.6, heading: Math.PI / 2, radius: 5.4 },
+      // 6. HERO JUNGLE ELEVATED BRIDGE RIVER JUMP SKY-RING!
+      { x: this.jungleRiverX, y: 20.6, z: 3 * PITCH, heading: Math.PI / 2, radius: 6.4 },
+      // 7-8. Ground-Level Jungle River Jump Sky-Rings
+      { x: this.jungleRiverX, y: 8.2, z: 0, heading: Math.PI / 2, radius: 5.8 },
+      { x: this.jungleRiverX, y: 8.2, z: 6 * PITCH, heading: Math.PI / 2, radius: 5.8 },
+      // 9-10. Palm Suburbs Stunt Rings
+      { x: -7.5 * PITCH - 28, y: 7.6, z: -5.6, heading: Math.PI / 2, radius: 5.4 },
+      { x: -8 * PITCH + 5.6, y: 7.6, z: -2.5 * PITCH + 28, heading: 0, radius: 5.4 },
+      // 11-12. Coastal Harbor Ocean Rings
+      { x: 0, y: 8.6, z: -11.5 * PITCH - 30, heading: 0, radius: 5.8 },
+      { x: 4.5 * PITCH + 28, y: 7.6, z: -9 * PITCH + 5.6, heading: Math.PI / 2, radius: 5.4 },
+      // 13-16. Industrial Stunt Canyon Mega Kicker Rings
+      { x: 5.6, y: 9.8, z: 7.5 * PITCH + 34, heading: 0, radius: 6.0 },
+      { x: -5.6, y: 9.8, z: 10.5 * PITCH - 34, heading: 0, radius: 6.0 },
+      { x: -1.5 * PITCH, y: 10.0, z: 7.5 * PITCH + 34, heading: 0, radius: 6.0 },
+      { x: 1.5 * PITCH - 34, y: 10.0, z: 9.5 * PITCH, heading: Math.PI / 2, radius: 6.0 },
+    ];
+
+    const goldMat = new THREE.MeshBasicMaterial({ color: 0xffc438 });
+    const cyanMat = new THREE.MeshBasicMaterial({ color: 0x26f0ff });
+    const haloMat = new THREE.MeshBasicMaterial({
+      color: 0x28e8ff, transparent: true, opacity: 0.22,
+      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+    });
+    const studGeo = new THREE.OctahedronGeometry(0.45, 0);
+
+    for (let i = 0; i < spots.length; i++) {
+      const sp = spots[i];
+      const g = new THREE.Group();
+      g.position.set(sp.x, sp.y, sp.z);
+      g.rotation.y = sp.heading;
+
+      const outerRing = new THREE.Mesh(new THREE.TorusGeometry(sp.radius, 0.28, 10, 32), goldMat);
+      const innerRing = new THREE.Mesh(new THREE.TorusGeometry(sp.radius * 0.84, 0.14, 8, 28), cyanMat);
+      const halo = new THREE.Mesh(new THREE.RingGeometry(sp.radius * 0.62, sp.radius * 0.96, 28), haloMat);
+
+      for (let s = 0; s < 4; s++) {
+        const a = (s / 4) * Math.PI * 2;
+        const stud = new THREE.Mesh(studGeo, cyanMat);
+        stud.position.set(Math.cos(a) * (sp.radius + 0.55), Math.sin(a) * (sp.radius + 0.55), 0);
+        outerRing.add(stud);
+      }
+      g.add(outerRing, innerRing, halo);
+      this.group.add(g);
+      this.skyRingGroups.push(g);
+      this.skyRings.push({
+        x: sp.x, y: sp.y, z: sp.z, heading: sp.heading, radius: sp.radius, cooldown: 0, idx: i,
+      });
+    }
+  }
+
+  sampleSkyRing(x: number, y: number, z: number): SkyRing | null {
+    for (let i = 0; i < this.skyRings.length; i++) {
+      const r = this.skyRings[i];
+      if (r.cooldown > 0) continue;
+      if (Math.hypot(x - r.x, (y + 1.0 - r.y) * 0.85, z - r.z) <= r.radius + 2.2) return r;
+    }
+    return null;
   }
 
   // ------------------------------------------------------------------
@@ -2684,6 +3720,12 @@ export class City {
     }
     if (this.trapStripMesh) this.trapStripMesh.instanceMatrix.needsUpdate = true;
     if (this.trapBarMesh) this.trapBarMesh.instanceMatrix.needsUpdate = true;
+
+    for (let i = 0; i < this.skyRings.length; i++) {
+      this.skyRings[i].cooldown = 0;
+      const g = this.skyRingGroups[i];
+      if (g) { g.visible = true; g.scale.setScalar(1); }
+    }
   }
 
   // ------------------------------------------------------------------
@@ -2832,11 +3874,51 @@ export class City {
 
   // ------------------------------------------------------------------
   update(time: number, dt: number, reducedFlash: boolean, camX = 0, camZ = 0): void {
+    // sky dome, giant super-moon, galaxy & stars follow camera so they stay monumental everywhere!
+    this.skyGroup.position.set(camX, 0, camZ);
+    if (this.starMat) this.starMat.uniforms.uTime.value = time;
     // rain follows the camera
     this.rainMesh.position.set(camX, 0, camZ);
     this.rainMat.uniforms.uTime.value = time;
     // rooftop beacons blink (aviation style)
     if (this.beaconMesh) this.beaconMesh.visible = (time % 1.5) < 0.14;
+    // rotate iconic landmark holographic crown rings
+    for (let i = 0; i < this.landmarkRings.length; i++) {
+      this.landmarkRings[i].rotation.z = time * (i % 2 === 0 ? 0.42 : -0.36);
+    }
+    // sweep rotating Coastal Lighthouse volumetric beacon across the northern ocean!
+    if (this.lighthouseBeam) this.lighthouseBeam.rotation.y = time * 0.62;
+    // animate floating neon Stunt Boost Sky-Rings (spin + bob + cooldown respawn)
+    for (let i = 0; i < this.skyRings.length; i++) {
+      const r = this.skyRings[i];
+      const g = this.skyRingGroups[i];
+      if (!g) continue;
+      if (r.cooldown > 0 && dt > 0) {
+        r.cooldown = Math.max(0, r.cooldown - dt);
+      }
+      if (r.cooldown > 0) {
+        g.visible = false;
+      } else {
+        g.visible = true;
+        g.position.y = r.y + Math.sin(time * 2.6 + i * 0.9) * 0.42;
+        if (g.children[0]) g.children[0].rotation.z = time * 0.95 + i;
+        if (g.children[1]) g.children[1].rotation.z = -time * 1.45 - i;
+      }
+    }
+    // glide live elevated Cyber-Express Sky-Trains smoothly across their skyways!
+    for (let i = 0; i < this.skyTrains.length; i++) {
+      const tr = this.skyTrains[i];
+      const span = tr.max - tr.min;
+      const u = (((tr.phase + (time * tr.speed) / span) % 1) + 1) % 1;
+      const pos = tr.min + u * span;
+      if (tr.axis === 'x') {
+        tr.group.position.set(pos, tr.y, tr.fixed);
+        tr.group.rotation.y = tr.speed >= 0 ? 0 : Math.PI;
+      } else {
+        tr.group.position.set(tr.fixed, tr.y, pos);
+        tr.group.rotation.y = tr.speed >= 0 ? -Math.PI / 2 : Math.PI / 2;
+      }
+    }
     // subtle flicker on a few billboards
     for (let i = 0; i < this.billboardMats.length; i++) {
       if (hash01(i) < 0.3) {

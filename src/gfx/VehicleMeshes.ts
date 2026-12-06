@@ -8,29 +8,29 @@ import { POLICE_TYPES, POLICE_POOL_CAP, type CarDef, type CarProfile } from '../
 import type { PoliceType } from '../types';
 import type { PoliceEnt, DroneState, HeliState, SpikeStrip, TrafficEnt, CheckpointState } from '../types';
 
-const WRECK_COLOR = new THREE.Color(0x181c24);
-// per-class police fleet liveries (realistic dark-metallic / two-tone police fleet)
+const WRECK_COLOR = new THREE.Color(0x282f3c);
+// High-visibility iconic police fleet liveries (crisp Arctic White / Pearl Silver — unmistakable at night!)
 const BODY_COLORS: Record<PoliceType, THREE.Color> = {
-  SEDAN:       new THREE.Color(0x1f2d46), // modern interceptor cruiser navy
-  INTERCEPTOR: new THREE.Color(0x2c1b29), // deep metallic crimson-charcoal hunter
-  SUV:         new THREE.Color(0x2a3546), // armored tactical SWAT navy-slate
-  SUPER:       new THREE.Color(0x2f2b3a), // metallic charcoal-champagne Apex
-  TRUCK:       new THREE.Color(0x343a42), // matte gunmetal Rhino juggernaut
+  SEDAN:       new THREE.Color(0xe4ecf6), // crisp highway-patrol Arctic White cruiser
+  INTERCEPTOR: new THREE.Color(0xcfdaf0), // liquid pearl-silver interceptor
+  SUV:         new THREE.Color(0xc6d3e4), // tactical bright-steel SWAT SUV
+  SUPER:       new THREE.Color(0xf2e2b8), // pearl champagne-gold Apex hyper-interceptor
+  TRUCK:       new THREE.Color(0x9eaec2), // armored titanium-slate Rhino juggernaut
 };
 const BAND_COLORS: Record<PoliceType, THREE.Color> = {
-  SEDAN:       new THREE.Color(0.84, 0.88, 0.94), // crisp silver-white cruiser stripe
-  INTERCEPTOR: new THREE.Color(0.85, 0.26, 0.22),
-  SUV:         new THREE.Color(0.32, 0.58, 0.88),
-  SUPER:       new THREE.Color(0.92, 0.72, 0.28),
-  TRUCK:       new THREE.Color(0.88, 0.54, 0.22),
+  SEDAN:       new THREE.Color(0.14, 0.34, 0.88), // bold highway patrol royal-blue side stripe
+  INTERCEPTOR: new THREE.Color(0.95, 0.22, 0.24), // vivid crimson pursuit stripe
+  SUV:         new THREE.Color(0.18, 0.56, 1.00), // electric tactical blue stripe
+  SUPER:       new THREE.Color(1.00, 0.78, 0.22), // championship gold Apex stripe
+  TRUCK:       new THREE.Color(1.00, 0.58, 0.14), // high-vis hazard amber Rhino stripe
 };
-// eye-comfortable emergency LED colors (no blinding HDR overblow)
-const RED = new THREE.Color(1.15, 0.18, 0.22);
-const BLUE = new THREE.Color(0.20, 0.56, 1.22);
-const GOLD_BAR = new THREE.Color(1.18, 0.85, 0.28);
-const MAG_BAR = new THREE.Color(1.10, 0.25, 0.95);
-const RHINO_BAR = new THREE.Color(1.25, 0.68, 0.20);
-const OFF = new THREE.Color(0.12, 0.14, 0.18);
+// crisp, high-visibility emergency LED colors (bright & readable without harsh blinding flare)
+const RED = new THREE.Color(1.38, 0.20, 0.26);
+const BLUE = new THREE.Color(0.24, 0.70, 1.48);
+const GOLD_BAR = new THREE.Color(1.35, 0.96, 0.30);
+const MAG_BAR = new THREE.Color(1.25, 0.28, 1.05);
+const RHINO_BAR = new THREE.Color(1.42, 0.76, 0.22);
+const OFF = new THREE.Color(0.18, 0.22, 0.28);
 const SCRATCH_BAR_L = new THREE.Color();
 const SCRATCH_BAR_R = new THREE.Color();
 const SCRATCH_SIREN_RED = new THREE.Color(0xff2845);
@@ -126,10 +126,11 @@ export class VehicleMeshes {
   // player car visuals
   playerGroup: THREE.Group;
   private curCarProfile: CarProfile = 'wedge';
-  private customPaintHex = 0x1a2436;
+  private customPaintHex = 0xd8e2ee;
   private customNeonHex = 0x00f0ff;
   private customFlameHex = 0x66e6ff;
-  private pWheels: THREE.Mesh[] = [];
+  private pWheels: THREE.Group[] = [];
+  private pWheelSpinners: THREE.Group[] = [];
   private pHeadSpots: THREE.SpotLight[] = [];
   private pShellMat!: THREE.MeshPhysicalMaterial;
   private pBrakeMat!: THREE.MeshStandardMaterial;
@@ -140,6 +141,8 @@ export class VehicleMeshes {
   private pDiscMat!: THREE.MeshBasicMaterial;
   private pBrakeGlow!: THREE.Sprite;
   private pFlames: THREE.Mesh[] = [];
+  private bmwBadgeTex: THREE.CanvasTexture | null = null;
+  private bmwPlateTex: THREE.CanvasTexture | null = null;
 
   // Gauntlet checkpoint beacon
   private cpGroup!: THREE.Group;
@@ -184,18 +187,19 @@ export class VehicleMeshes {
   private buildPolice(scene: THREE.Scene): void {
     const types: PoliceType[] = ['SEDAN', 'INTERCEPTOR', 'SUV', 'SUPER', 'TRUCK'];
     const bodyMat = new THREE.MeshPhysicalMaterial({
-      color: 0xffffff, metalness: 0.62, roughness: 0.28, clearcoat: 0.72, clearcoatRoughness: 0.18, envMapIntensity: 1.05,
+      color: 0xffffff, metalness: 0.36, roughness: 0.26, clearcoat: 0.88, clearcoatRoughness: 0.14, envMapIntensity: 1.45,
     });
     const cabinMat = new THREE.MeshStandardMaterial({
-      color: 0x0c131d, metalness: 0.9, roughness: 0.12, envMapIntensity: 1.35,
+      color: 0x121d2e, metalness: 0.88, roughness: 0.14, envMapIntensity: 1.5,
     });
     const barMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     const lightMat = new THREE.MeshBasicMaterial({ color: 0xffffff, vertexColors: true });
     const pushMat = new THREE.MeshStandardMaterial({
-      color: 0x161c26, metalness: 0.75, roughness: 0.42,
+      color: 0x263042, metalness: 0.72, roughness: 0.36,
     });
+    // Reflective 3M police livery side stripe (high contrast against white/silver patrol bodies)
     const bandMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff, metalness: 0.35, roughness: 0.4,
+      color: 0xffffff, emissive: 0x1a2438, emissiveIntensity: 0.35, metalness: 0.25, roughness: 0.34,
     });
 
     // sculpted side silhouettes per police class: [bodyPts, cabinPts, roofY, barZ, pushY, hlY]
@@ -260,7 +264,7 @@ export class VehicleMeshes {
       const push = new THREE.InstancedMesh(pushGeo, pushMat, cap);
 
       const bandParts: THREE.BufferGeometry[] = [
-        new THREE.BoxGeometry(def.w + 0.04, 0.12, def.l * 0.50).translate(0, sp.pushY + 0.14, -def.l * 0.06),
+        new THREE.BoxGeometry(def.w + 0.05, 0.20, def.l * 0.74).translate(0, sp.pushY + 0.14, -def.l * 0.02),
       ];
       if (t === 'SUPER') {
         bandParts.push(new THREE.BoxGeometry(def.w * 0.94, 0.06, 0.34).translate(0, sp.roofY + 0.02, -def.l * 0.43));
@@ -273,15 +277,15 @@ export class VehicleMeshes {
       barR.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
       band.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
 
-      // crisp, non-blinding headlights and taillights
-      const hlR = t === 'TRUCK' ? 1.22 : 1.05;
-      const hlG = t === 'TRUCK' ? 0.88 : 0.98;
-      const hlB = t === 'TRUCK' ? 0.38 : 0.86;
+      // crisp, bright, high-visibility headlights and taillights
+      const hlR = t === 'TRUCK' ? 1.38 : 1.24;
+      const hlG = t === 'TRUCK' ? 1.02 : 1.20;
+      const hlB = t === 'TRUCK' ? 0.52 : 1.08;
       const lightGeo = mergeGeometries([
-        cbox(0.40, 0.12, 0.08, -def.w * 0.32, sp.hlY, def.l / 2 + 0.03, hlR, hlG, hlB),
-        cbox(0.40, 0.12, 0.08, def.w * 0.32, sp.hlY, def.l / 2 + 0.03, hlR, hlG, hlB),
-        cbox(0.32, 0.10, 0.06, -def.w * 0.32, sp.hlY + 0.04, -def.l / 2 - 0.02, 1.12, 0.14, 0.16),
-        cbox(0.32, 0.10, 0.06, def.w * 0.32, sp.hlY + 0.04, -def.l / 2 - 0.02, 1.12, 0.14, 0.16),
+        cbox(0.46, 0.14, 0.08, -def.w * 0.31, sp.hlY, def.l / 2 + 0.03, hlR, hlG, hlB),
+        cbox(0.46, 0.14, 0.08, def.w * 0.31, sp.hlY, def.l / 2 + 0.03, hlR, hlG, hlB),
+        cbox(0.42, 0.13, 0.06, -def.w * 0.30, sp.hlY + 0.04, -def.l / 2 - 0.02, 1.32, 0.16, 0.20),
+        cbox(0.42, 0.13, 0.06, def.w * 0.30, sp.hlY + 0.04, -def.l / 2 - 0.02, 1.32, 0.16, 0.20),
       ])!;
       const lights = new THREE.InstancedMesh(lightGeo, lightMat, cap);
       lights.frustumCulled = false;
@@ -309,7 +313,7 @@ export class VehicleMeshes {
     const wGeo = new THREE.CylinderGeometry(1, 1, 1, 10);
     wGeo.rotateZ(Math.PI / 2);
     const wMat = new THREE.MeshStandardMaterial({
-      color: 0x383f4d, metalness: 0.55, roughness: 0.48, envMapIntensity: 0.9,
+      color: 0x707d94, metalness: 0.65, roughness: 0.38, envMapIntensity: 1.25,
     });
     this.wheelsMesh = new THREE.InstancedMesh(wGeo, wMat, 1100);
     this.wheelsMesh.frustumCulled = false;
@@ -726,84 +730,314 @@ export class VehicleMeshes {
     this.pNitroMat.color.setHex(flameHex);
   }
 
+  private getBmwBadgeTexture(): THREE.CanvasTexture {
+    if (this.bmwBadgeTex) return this.bmwBadgeTex;
+    const S = 128;
+    const cv = document.createElement('canvas'); cv.width = cv.height = S;
+    const g = cv.getContext('2d')!;
+    const c = S * 0.5;
+    // Outer chrome ring + glossy black border
+    g.fillStyle = '#dce4f0'; g.beginPath(); g.arc(c, c, 60, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#0c1018'; g.beginPath(); g.arc(c, c, 54, 0, Math.PI * 2); g.fill();
+    // Classic blue & white Bavarian quadrants
+    const r = 36;
+    g.fillStyle = '#1b82e6';
+    g.beginPath(); g.moveTo(c, c); g.arc(c, c, r, Math.PI, Math.PI * 1.5); g.closePath(); g.fill();
+    g.beginPath(); g.moveTo(c, c); g.arc(c, c, r, 0, Math.PI * 0.5); g.closePath(); g.fill();
+    g.fillStyle = '#f5f9ff';
+    g.beginPath(); g.moveTo(c, c); g.arc(c, c, r, Math.PI * 1.5, Math.PI * 2); g.closePath(); g.fill();
+    g.beginPath(); g.moveTo(c, c); g.arc(c, c, r, Math.PI * 0.5, Math.PI); g.closePath(); g.fill();
+    g.strokeStyle = '#dce4f0'; g.lineWidth = 3;
+    g.beginPath(); g.arc(c, c, r, 0, Math.PI * 2); g.stroke();
+    this.bmwBadgeTex = new THREE.CanvasTexture(cv);
+    this.bmwBadgeTex.colorSpace = THREE.SRGBColorSpace;
+    return this.bmwBadgeTex;
+  }
+
+  private getBmwPlateTexture(): THREE.CanvasTexture {
+    if (this.bmwPlateTex) return this.bmwPlateTex;
+    const W = 256, H = 64;
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const g = cv.getContext('2d')!;
+    g.fillStyle = '#eef2f7'; g.fillRect(0, 0, W, H);
+    g.strokeStyle = '#18202c'; g.lineWidth = 5; g.strokeRect(3, 3, W - 6, H - 6);
+    // EU blue left strip
+    g.fillStyle = '#1548a8'; g.fillRect(5, 5, 28, H - 10);
+    g.fillStyle = '#ffd24a'; g.beginPath(); g.arc(19, 22, 7, 0, Math.PI * 2); g.stroke();
+    g.fillStyle = '#ffffff'; g.font = 'bold 14px sans-serif'; g.textAlign = 'center'; g.fillText('D', 19, 50);
+    // Bold plate text
+    g.fillStyle = '#121822';
+    g.font = '900 34px Orbitron, Arial Black, sans-serif';
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('M3  GTR', 146, 35);
+    this.bmwPlateTex = new THREE.CanvasTexture(cv);
+    this.bmwPlateTex.colorSpace = THREE.SRGBColorSpace;
+    return this.bmwPlateTex;
+  }
+
+  private makeFenderArchGeo(innerR: number, outerR: number, depth: number): THREE.ExtrudeGeometry {
+    const sh = new THREE.Shape();
+    const segs = 14;
+    for (let i = 0; i <= segs; i++) {
+      const a = (i / segs) * Math.PI;
+      const x = Math.cos(a) * outerR;
+      const y = Math.sin(a) * outerR;
+      if (i === 0) sh.moveTo(x, y); else sh.lineTo(x, y);
+    }
+    for (let i = segs; i >= 0; i--) {
+      const a = (i / segs) * Math.PI;
+      sh.lineTo(Math.cos(a) * innerR, Math.sin(a) * innerR);
+    }
+    sh.closePath();
+    const geo = new THREE.ExtrudeGeometry(sh, {
+      depth, bevelEnabled: true, bevelThickness: 0.035, bevelSize: 0.025, bevelSegments: 2,
+    });
+    geo.rotateY(Math.PI / 2);
+    geo.translate(-depth * 0.5, 0, 0);
+    return geo;
+  }
+
   private populatePlayerGroup(g: THREE.Group, profile: CarProfile): void {
     g.clear();
     this.pWheels.length = 0;
+    this.pWheelSpinners.length = 0;
     this.pHeadSpots.length = 0;
     this.pFlames.length = 0;
 
     this.pStripMat = new THREE.MeshBasicMaterial({ color: this.customNeonHex });
     this.pShellMat = new THREE.MeshPhysicalMaterial({
-      color: this.customPaintHex, metalness: 0.68, roughness: 0.20,
-      clearcoat: 0.95, clearcoatRoughness: 0.08, envMapIntensity: 1.55,
+      color: this.customPaintHex, metalness: 0.66, roughness: 0.16,
+      clearcoat: 1.0, clearcoatRoughness: 0.04, envMapIntensity: 2.0,
     });
     const shellMat = this.pShellMat;
     const carbonMat = new THREE.MeshStandardMaterial({
-      color: 0x10141c, metalness: 0.55, roughness: 0.48,
+      color: 0x151b26, metalness: 0.60, roughness: 0.34, envMapIntensity: 1.25,
+    });
+    const chromeMat = new THREE.MeshStandardMaterial({
+      color: 0xe6eef8, metalness: 0.96, roughness: 0.12, envMapIntensity: 1.9,
+    });
+    const titaniumBlueMat = new THREE.MeshStandardMaterial({
+      color: 0x5c96e8, emissive: 0x162e66, emissiveIntensity: 0.35, metalness: 0.96, roughness: 0.14,
     });
     const glassMat = new THREE.MeshPhysicalMaterial({
-      color: 0x09111b, metalness: 0.9, roughness: 0.08, clearcoat: 1.0, clearcoatRoughness: 0.06, envMapIntensity: 1.6,
+      color: 0x0a1628, metalness: 0.85, roughness: 0.05, clearcoat: 1.0, clearcoatRoughness: 0.04,
+      envMapIntensity: 2.0, transparent: true, opacity: 0.64,
+    });
+    const opaqueGlassMat = new THREE.MeshPhysicalMaterial({
+      color: 0x0b1424, metalness: 0.9, roughness: 0.06, clearcoat: 1.0, envMapIntensity: 1.8,
+    });
+    const mBlueMat = new THREE.MeshPhysicalMaterial({
+      color: 0x1a58d4, metalness: 0.58, roughness: 0.20, clearcoat: 0.98, envMapIntensity: 1.65,
+    });
+    const mDarkBlueMat = new THREE.MeshPhysicalMaterial({
+      color: 0x12266e, metalness: 0.55, roughness: 0.24, clearcoat: 0.92, envMapIntensity: 1.4,
+    });
+    const mRedMat = new THREE.MeshPhysicalMaterial({
+      color: 0xd82034, metalness: 0.45, roughness: 0.26, clearcoat: 0.9,
+    });
+    const wheelWellMat = new THREE.MeshStandardMaterial({
+      color: 0x0a0d14, metalness: 0.2, roughness: 0.92,
     });
 
     const isWide = profile === 'widebody';
     const isMuscle = profile === 'muscle';
     const isHyper = profile === 'hyper';
     const isStealth = profile === 'stealth';
-    const halfW = isWide ? 1.24 : isMuscle ? 1.18 : 1.1;
-    const noseZ = isHyper ? 2.75 : isStealth ? 2.68 : 2.5;
+    const isBmwCoupe = !isMuscle && !isHyper && !isStealth;
+    const halfW = isWide ? 1.24 : isMuscle ? 1.18 : 1.14;
+    const noseZ = isHyper ? 2.75 : isStealth ? 2.68 : 2.58;
 
-    // ---- extruded beveled side-profile body ----
+    // ---- Sculpted 3-box BMW M3 GTR / M4 GT3 body silhouette (lower body narrower at top!) ----
     let pts: [number, number][];
     let cabPts: [number, number][];
     if (isMuscle) {
-      pts = [[-2.55, 0.22], [2.45, 0.22], [2.55, 0.68], [1.0, 0.78], [0.45, 1.18], [-0.95, 1.18], [-1.85, 0.92], [-2.55, 0.90]];
-      cabPts = [[-1.65, 0.94], [0.95, 0.82], [0.42, 1.17], [-0.90, 1.17]];
+      pts = [[-2.55, 0.22], [2.45, 0.22], [2.55, 0.68], [1.0, 0.78], [0.45, 1.22], [-0.95, 1.22], [-1.85, 0.94], [-2.55, 0.90]];
+      cabPts = [[-1.65, 0.96], [0.95, 0.82], [0.42, 1.20], [-0.90, 1.20]];
     } else if (isHyper) {
-      pts = [[-2.55, 0.14], [2.45, 0.14], [2.75, 0.22], [1.3, 0.46], [0.45, 0.90], [-0.7, 0.95], [-2.0, 0.78], [-2.55, 0.76]];
-      cabPts = [[-1.55, 0.82], [1.18, 0.50], [0.42, 0.89], [-0.66, 0.94]];
+      pts = [[-2.55, 0.16], [2.45, 0.16], [2.75, 0.28], [1.3, 0.52], [0.45, 0.96], [-0.7, 1.00], [-2.0, 0.82], [-2.55, 0.78]];
+      cabPts = [[-1.55, 0.84], [1.18, 0.55], [0.42, 0.94], [-0.66, 0.98]];
     } else if (isStealth) {
-      pts = [[-2.55, 0.16], [2.4, 0.16], [2.68, 0.28], [1.2, 0.52], [0.45, 0.96], [-0.65, 1.02], [-2.15, 0.84], [-2.55, 0.74]];
-      cabPts = [[-1.60, 0.88], [1.10, 0.56], [0.42, 0.95], [-0.60, 1.01]];
+      pts = [[-2.55, 0.18], [2.42, 0.18], [2.68, 0.34], [1.2, 0.58], [0.45, 1.02], [-0.65, 1.08], [-2.15, 0.88], [-2.55, 0.78]];
+      cabPts = [[-1.60, 0.90], [1.10, 0.60], [0.42, 1.00], [-0.60, 1.06]];
     } else {
-      pts = [[-2.5, 0.16], [2.3, 0.16], [2.5, 0.26], [1.2, 0.55], [0.5, 0.98], [-0.6, 1.06], [-1.8, 0.9], [-2.5, 0.84]];
-      cabPts = [[-1.55, 0.92], [1.12, 0.58], [0.46, 0.97], [-0.56, 1.05]];
+      // Lower sleek BMW M3 GTR chassis tub (beltline only — tapered cabin sits separately on top!)
+      pts = [
+        [-2.52, 0.20], [2.48, 0.20], [2.58, 0.42], [2.46, 0.72],
+        [1.10, 0.84], [-1.70, 0.94], [-2.48, 0.94], [-2.54, 0.72],
+      ];
+      cabPts = [[-1.72, 0.92], [1.06, 0.82], [0.36, 1.32], [-0.88, 1.32]];
     }
-    const bodyGeo = extrudeProfile(pts, halfW * 2, true);
+    const bodyGeo = extrudeProfile(pts, halfW * 1.94, true);
     g.add(new THREE.Mesh(bodyGeo, shellMat));
 
-    const glassGeo = extrudeProfile(cabPts, halfW * 1.62, true);
-    g.add(new THREE.Mesh(glassGeo, glassMat));
+    // Tapered sculptural coupe greenhouse (narrower than hips = real supercar proportions!)
+    const cabW = isBmwCoupe ? halfW * 1.54 : halfW * 1.66;
+    const glassGeo = extrudeProfile(cabPts, cabW, true);
+    g.add(new THREE.Mesh(glassGeo, isBmwCoupe ? glassMat : opaqueGlassMat));
 
-    // ---- aero & profile-specific hardware ----
-    const splitter = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2.02, 0.08, 0.56), carbonMat);
-    splitter.position.set(0, 0.16, noseZ - 0.15);
+    // ---- VISIBLE GT3 COCKPIT INTERIOR + ROLL CAGE + GLOWING DASH (visible through tinted glass!) ----
+    if (isBmwCoupe) {
+      const seatMat = new THREE.MeshStandardMaterial({ color: 0x161922, roughness: 0.75 });
+      const cageMat = new THREE.MeshStandardMaterial({ color: 0xc8d4e6, metalness: 0.9, roughness: 0.22 });
+      const dashGlow = new THREE.MeshBasicMaterial({ color: 0x38e4ff });
+      // Twin racing bucket seats + red shoulder bolsters
+      for (const sx of [-0.36, 0.36]) {
+        const seatBack = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.52, 0.14), seatMat);
+        seatBack.position.set(sx, 0.98, -0.52);
+        seatBack.rotation.x = -0.18;
+        g.add(seatBack);
+        const headrest = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.18, 0.12), mRedMat);
+        headrest.position.set(sx, 1.20, -0.58);
+        g.add(headrest);
+      }
+      // Silver GT3 Tubular Roll Cage (clearly visible through the rear glass in Chase Cam!)
+      for (const sx of [-0.58, 0.58]) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.56, 6), cageMat);
+        post.position.set(sx, 1.02, -0.78);
+        g.add(post);
+        const rearStay = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.82, 6), cageMat);
+        rearStay.position.set(sx * 0.92, 1.04, -1.16);
+        rearStay.rotation.x = 0.88;
+        g.add(rearStay);
+      }
+      const crossBar = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 1.18, 6), cageMat);
+      crossBar.rotation.z = Math.PI / 2;
+      crossBar.position.set(0, 1.24, -0.78);
+      g.add(crossBar);
+      const diagBar = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 1.24, 6), cageMat);
+      diagBar.rotation.z = 1.15;
+      diagBar.position.set(0, 1.04, -0.78);
+      g.add(diagBar);
+      // Glowing BMW Live Cockpit gauge cluster + steering wheel
+      const dashScreen = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.11, 0.04), dashGlow);
+      dashScreen.position.set(-0.22, 0.94, 0.42);
+      g.add(dashScreen);
+      const wheelRing = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.022, 6, 14), carbonMat);
+      wheelRing.position.set(-0.34, 0.94, 0.24);
+      g.add(wheelRing);
+
+      // Glossy Carbon Roof Cap + Sculpted A/C-Pillar Framing + BMW Shark-Fin Antenna
+      const roofCarbon = new THREE.Mesh(new THREE.BoxGeometry(cabW * 0.96, 0.055, 1.26), carbonMat);
+      roofCarbon.position.set(0, 1.325, -0.26);
+      g.add(roofCarbon);
+      // Painted sleek roof rails flanking carbon roof
+      for (const s of [-1, 1]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.06, 1.34), shellMat);
+        rail.position.set(s * (cabW * 0.48), 1.32, -0.26);
+        g.add(rail);
+        // Sculpted C-pillar body haunches (signature BMW Hofmeister Kink!)
+        const cPillar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.42, 0.42), shellMat);
+        cPillar.position.set(s * (cabW * 0.47), 1.08, -1.16);
+        cPillar.rotation.x = 0.56;
+        g.add(cPillar);
+      }
+      const sharkFin = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.11, 0.28), carbonMat);
+      sharkFin.position.set(0, 1.39, -0.78);
+      sharkFin.rotation.x = 0.24;
+      g.add(sharkFin);
+
+      // Sculpted Hood Power-Dome + Twin Slatted M3 GTR Louver Vents + Iconic M-Motorsport Swoop Stripes
+      const dome = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.085, 1.32), shellMat);
+      dome.position.set(0, 0.815, 1.66);
+      dome.rotation.x = 0.08;
+      g.add(dome);
+      for (const s of [-1, 1]) {
+        const ventRecess = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.03, 0.50), carbonMat);
+        ventRecess.position.set(s * 0.58, 0.79, 1.56);
+        ventRecess.rotation.x = 0.08;
+        g.add(ventRecess);
+        for (let lv = 0; lv < 4; lv++) {
+          const louver = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.018, 0.06), shellMat);
+          louver.position.set(s * 0.58, 0.805 - lv * 0.01, 1.38 + lv * 0.11);
+          louver.rotation.x = 0.35;
+          g.add(louver);
+        }
+        // Iconic NFS Most Wanted M3 GTR layered Royal-Blue + Navy + M-Red motorsport stripes!
+        const mStripeMain = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.18, 3.92), mBlueMat);
+        mStripeMain.position.set(s * (halfW * 0.98 + 0.01), 0.56, -0.06);
+        g.add(mStripeMain);
+        const mStripeTrim = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.05, 3.85), mDarkBlueMat);
+        mStripeTrim.position.set(s * (halfW * 0.98 + 0.012), 0.67, -0.06);
+        g.add(mStripeTrim);
+        const mStripeRed = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.028, 1.65), mRedMat);
+        mStripeRed.position.set(s * (halfW * 0.98 + 0.014), 0.71, -1.10);
+        g.add(mStripeRed);
+        // Matching hood shoulder swoosh
+        const hoodStripe = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.022, 1.34), mBlueMat);
+        hoodStripe.position.set(s * 0.52, 0.815, 1.72);
+        hoodStripe.rotation.x = 0.08;
+        g.add(hoodStripe);
+      }
+    }
+
+    // ---- Carbon Aero Splitter, Bumper Canards, Curved Widebody Fender Arches, Side M-Gills & Diffuser ----
+    const splitter = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2.08, 0.065, 0.56), carbonMat);
+    splitter.position.set(0, 0.165, noseZ - 0.14);
     g.add(splitter);
-    const diffuser = new THREE.Mesh(new THREE.BoxGeometry(halfW * 1.84, 0.22, 0.5), carbonMat);
-    diffuser.position.set(0, 0.22, -2.32);
+
+    const diffuser = new THREE.Mesh(new THREE.BoxGeometry(halfW * 1.94, 0.24, 0.48), carbonMat);
+    diffuser.position.set(0, 0.24, -2.38);
     g.add(diffuser);
-    for (const s of [-1, 0, 1]) {
-      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.18, 0.48), carbonMat);
-      fin.position.set(s * 0.55, 0.22, -2.32);
+    for (const fx of [-0.78, -0.34, 0, 0.34, 0.78]) {
+      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.22, 0.46), carbonMat);
+      fin.position.set(fx, 0.23, -2.44);
       g.add(fin);
     }
 
+    // Curved Widebody Wheel-Arch Overfenders + Dark Recessed Wheel-Well Liners!
+    const archGeo = this.makeFenderArchGeo(0.49, 0.64, isWide ? 0.24 : 0.18);
+    const wellGeo = new THREE.CylinderGeometry(0.51, 0.51, 0.46, 16);
+    wellGeo.rotateZ(Math.PI / 2);
+
     for (const s of [-1, 1]) {
-      const skirt = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 3.15), carbonMat);
-      skirt.position.set(s * (halfW + 0.04), 0.17, -0.05);
+      // Carbon side skirts + sleek slim neon under-skirt accent hairline (NFS Heat glow!)
+      const skirt = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.11, 2.75), carbonMat);
+      skirt.position.set(s * (halfW + 0.04), 0.19, 0.02);
       g.add(skirt);
-      const led = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 2.95), this.pStripMat);
-      led.position.set(s * (halfW + 0.08), 0.20, -0.05);
-      g.add(led);
-      const haunch = new THREE.Mesh(new THREE.BoxGeometry(isWide ? 0.34 : 0.24, 0.18, 1.25), shellMat);
-      haunch.position.set(s * (halfW + (isWide ? 0.05 : -0.02)), 0.62, -1.6);
-      g.add(haunch);
-      const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.08, 0.12), carbonMat);
-      mirror.position.set(s * (halfW + 0.12), isMuscle ? 0.96 : 0.86, 0.55);
-      g.add(mirror);
+      const skirtNeon = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.032, 2.55), this.pStripMat);
+      skirtNeon.position.set(s * (halfW + 0.10), 0.16, 0.02);
+      g.add(skirtNeon);
+
+      // Front bumper carbon aero dive-plane canards
+      const canard = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.03, 0.34), carbonMat);
+      canard.position.set(s * (halfW + 0.03), 0.34, noseZ - 0.22);
+      canard.rotation.z = s * 0.22;
+      g.add(canard);
+
+      // Front & Rear Curved Sculpted Widebody Wheel Arches + Recessed Wheel-Well Liners
+      for (const wz of [1.66, -1.62]) {
+        const well = new THREE.Mesh(wellGeo, wheelWellMat);
+        well.position.set(s * (halfW - 0.18), 0.46, wz);
+        g.add(well);
+        const arch = new THREE.Mesh(archGeo, shellMat);
+        arch.position.set(s * (halfW + 0.03), 0.44, wz);
+        g.add(arch);
+      }
+
+      // Muscular widebody rear quarter hip blister blending rear arch into tail
+      const rearHip = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.28, 1.05), shellMat);
+      rearHip.position.set(s * (halfW + 0.01), 0.72, -1.94);
+      g.add(rearHip);
+
+      // Signature BMW M Side Fender Gills behind front wheel
+      const gill = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.14, 0.46), carbonMat);
+      gill.position.set(s * (halfW + 0.02), 0.68, 0.84);
+      g.add(gill);
+      const gillChrome = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.026, 0.40), chromeMat);
+      gillChrome.position.set(s * (halfW + 0.026), 0.69, 0.84);
+      g.add(gillChrome);
+
+      // Twin-stalk BMW M aerodynamic wing mirrors
+      const stalk = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.045, 0.08), carbonMat);
+      stalk.position.set(s * (halfW * 0.88 + 0.06), isBmwCoupe ? 0.96 : 0.86, 0.56);
+      g.add(stalk);
+      const mirrorCap = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.10, 0.16), shellMat);
+      mirrorCap.position.set(s * (halfW * 0.88 + 0.16), isBmwCoupe ? 1.00 : 0.89, 0.54);
+      g.add(mirrorCap);
     }
 
+    // ---- Rear Spoiler / Curved Airfoil Swan-Neck Carbon GT Wing ----
     if (isMuscle) {
-      // supercharger blower + heavy armored front bullbar
       const blower = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.24, 0.92), carbonMat);
       blower.position.set(0, 0.88, 1.28);
       g.add(blower);
@@ -815,7 +1049,6 @@ export class VehicleMeshes {
       ducktail.rotation.x = 0.25;
       g.add(ducktail);
     } else if (isStealth) {
-      // twin angled stealth vertical tail fins + plasma spine
       for (const s of [-1, 1]) {
         const tailFin = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.54, 0.85), carbonMat);
         tailFin.position.set(s * 0.78, 1.02, -2.1);
@@ -827,165 +1060,324 @@ export class VehicleMeshes {
         g.add(edge);
       }
     } else {
-      // hood scoop + GT / swan-neck wing
-      const scoop = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.08, 0.88), carbonMat);
-      scoop.position.set(0, isHyper ? 0.46 : 0.52, 1.35);
-      g.add(scoop);
-      if (isHyper) {
-        const dorsal = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.22, 1.45), carbonMat);
-        dorsal.position.set(0, 0.96, -1.5);
-        g.add(dorsal);
-      }
-      const wingY = isWide ? 1.24 : 1.04;
-      const strutH = isWide ? 0.52 : 0.3;
+      const wingY = isWide ? 1.40 : 1.34;
+      const strutH = isWide ? 0.44 : 0.38;
+      // Integrated trunk carbon ducktail lip
+      const trunkLip = new THREE.Mesh(new THREE.BoxGeometry(halfW * 1.76, 0.075, 0.20), carbonMat);
+      trunkLip.position.set(0, 0.97, -2.44);
+      trunkLip.rotation.x = 0.26;
+      g.add(trunkLip);
+      // Curved Airfoil Carbon GT Wing (true extruded airfoil cross-section!)
+      const afShape = new THREE.Shape();
+      afShape.moveTo(-0.24, 0.03);
+      afShape.quadraticCurveTo(0, 0.075, 0.24, -0.02);
+      afShape.quadraticCurveTo(0, 0.005, -0.24, 0.03);
+      const wingGeo = new THREE.ExtrudeGeometry(afShape, {
+        depth: halfW * 1.98, bevelEnabled: true, bevelThickness: 0.015, bevelSize: 0.01, bevelSegments: 1,
+      });
+      wingGeo.rotateY(-Math.PI / 2);
+      wingGeo.translate(halfW * 0.99, 0, 0);
+      const wingMesh = new THREE.Mesh(wingGeo, carbonMat);
+      wingMesh.position.set(0, wingY, -2.30);
+      g.add(wingMesh);
       for (const s of [-1, 1]) {
-        const strut = new THREE.Mesh(new THREE.BoxGeometry(0.08, strutH, 0.16), carbonMat);
-        strut.position.set(s * 0.72, wingY - strutH * 0.5, -2.12);
+        const strut = new THREE.Mesh(new THREE.BoxGeometry(0.065, strutH, 0.22), carbonMat);
+        strut.position.set(s * 0.58, wingY - strutH * 0.5, -2.26);
+        strut.rotation.x = -0.18;
         g.add(strut);
-        const plate = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.20, 0.54), carbonMat);
-        plate.position.set(s * (halfW * 0.96), wingY, -2.12);
+        const plate = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.26, 0.56), carbonMat);
+        plate.position.set(s * (halfW * 1.0), wingY - 0.01, -2.30);
         g.add(plate);
+        const plateTrim = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.04, 0.52), mBlueMat);
+        plateTrim.position.set(s * (halfW * 1.0), wingY + 0.06, -2.30);
+        g.add(plateTrim);
       }
-      const wing = new THREE.Mesh(new THREE.BoxGeometry(halfW * 1.98, 0.06, 0.46), carbonMat);
-      wing.position.set(0, wingY, -2.12);
-      wing.rotation.x = -0.14;
-      g.add(wing);
     }
 
-    // ---- neon strips + headlights + taillights ----
-    for (const s of [-1, 1]) {
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.09, 4.45), this.pStripMat);
-      strip.position.set(s * (halfW + 0.02), 0.44, 0);
-      g.add(strip);
-    }
-    const frontStrip = new THREE.Mesh(new THREE.BoxGeometry(halfW * 1.82, 0.07, 0.06), this.pStripMat);
-    frontStrip.position.set(0, 0.4, noseZ);
-    g.add(frontStrip);
-
+    // ---- ICONIC BMW FRONT FASCIA: Illuminated "Iconic Glow" Kidney Grilles, M Bars & Quad Angel Eyes ----
     this.pHeadMat = new THREE.MeshStandardMaterial({
-      color: 0x22262e, emissive: 0xfff3de, emissiveIntensity: 1.15,
+      color: 0xeef6ff, emissive: 0xe6f4ff, emissiveIntensity: 1.45,
     });
-    const grille = new THREE.Mesh(new THREE.BoxGeometry(halfW * 1.12, 0.16, 0.08), carbonMat);
-    grille.position.set(0, 0.30, noseZ - 0.02);
-    g.add(grille);
+    const iconicGlowMat = new THREE.MeshBasicMaterial({ color: 0xd8f0ff });
+    const laserBlueMat = new THREE.MeshBasicMaterial({ color: 0x32b8ff });
+    // Lower M-Sport front intercooler mesh + left/right brake air ducts
+    const lowerIntake = new THREE.Mesh(new THREE.BoxGeometry(halfW * 1.06, 0.16, 0.08), carbonMat);
+    lowerIntake.position.set(0, 0.30, noseZ - 0.01);
+    g.add(lowerIntake);
     for (const s of [-1, 1]) {
-      const hl = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.09, 0.06), this.pHeadMat);
-      hl.position.set(s * (halfW * 0.67), 0.5, noseZ - 0.01);
-      g.add(hl);
-      const drl = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.035, 0.07), this.pStripMat);
-      drl.position.set(s * (halfW * 0.67), 0.43, noseZ);
-      g.add(drl);
+      const duct = new THREE.Mesh(new THREE.BoxGeometry(0.40, 0.14, 0.08), carbonMat);
+      duct.position.set(s * (halfW * 0.74), 0.30, noseZ - 0.03);
+      g.add(duct);
     }
 
+    // Twin Sculpted BMW Kidney Grilles + Illuminated Iconic Glow Perimeter + Slats + M Tri-Color!
+    for (const s of [-1, 1]) {
+      const kx = s * 0.26;
+      const ky = 0.54;
+      const kz = noseZ - 0.01;
+      const kGlow = new THREE.Mesh(new THREE.BoxGeometry(0.47, 0.26, 0.052), iconicGlowMat);
+      kGlow.position.set(kx, ky, kz - 0.004);
+      g.add(kGlow);
+      const kBezel = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.235, 0.064), chromeMat);
+      kBezel.position.set(kx, ky, kz);
+      g.add(kBezel);
+      const kMesh = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.185, 0.076), carbonMat);
+      kMesh.position.set(kx, ky, kz + 0.008);
+      g.add(kMesh);
+      for (const sx of [-0.12, -0.04, 0.04, 0.12]) {
+        const slat = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.175, 0.084), chromeMat);
+        slat.position.set(kx + sx, ky, kz + 0.01);
+        g.add(slat);
+      }
+    }
+    const mCols = [0x38a8ff, 0x1642b0, 0xe82438];
+    for (let mi = 0; mi < 3; mi++) {
+      const mBar = new THREE.Mesh(
+        new THREE.BoxGeometry(0.026, 0.18, 0.092),
+        new THREE.MeshBasicMaterial({ color: mCols[mi] })
+      );
+      mBar.position.set(0.31 + mi * 0.032, 0.54, noseZ + 0.004);
+      g.add(mBar);
+    }
+
+    // Quad BMW Hexagonal "Angel Eyes" Laserlight Headlights
+    const ringGeo = new THREE.RingGeometry(0.054, 0.082, 6);
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0xf0f8ff, side: THREE.DoubleSide });
+    for (const s of [-1, 1]) {
+      const hHousing = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.17, 0.07), opaqueGlassMat);
+      hHousing.position.set(s * (halfW * 0.72), 0.58, noseZ - 0.02);
+      g.add(hHousing);
+      for (const roff of [-0.115, 0.115]) {
+        const eye = new THREE.Mesh(ringGeo, ringMat);
+        eye.position.set(s * (halfW * 0.72) + roff, 0.58, noseZ + 0.022);
+        g.add(eye);
+        const proj = new THREE.Mesh(new THREE.CircleGeometry(0.036, 12), this.pHeadMat);
+        proj.position.set(s * (halfW * 0.72) + roff, 0.58, noseZ + 0.019);
+        g.add(proj);
+      }
+      // BMW Laserlight signature blue inner bar + crisp white DRL eyebrow
+      const laserDot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.022, 0.08), laserBlueMat);
+      laserDot.position.set(s * (halfW * 0.72), 0.58, noseZ - 0.008);
+      g.add(laserDot);
+      const brow = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.026, 0.075), ringMat);
+      brow.position.set(s * (halfW * 0.72), 0.655, noseZ - 0.01);
+      g.add(brow);
+    }
+
+    // BMW Roundel Emblems (front hood nose + rear trunk center)
+    const badgeMat = new THREE.MeshBasicMaterial({ map: this.getBmwBadgeTexture(), transparent: true });
+    const frontBadge = new THREE.Mesh(new THREE.CircleGeometry(0.115, 20), badgeMat);
+    frontBadge.rotation.x = -Math.PI / 2 + 0.16;
+    frontBadge.position.set(0, 0.76, noseZ - 0.22);
+    g.add(frontBadge);
+    const rearBadge = new THREE.Mesh(new THREE.CircleGeometry(0.10, 20), badgeMat);
+    rearBadge.rotation.y = Math.PI;
+    rearBadge.position.set(0, 0.86, -2.55);
+    g.add(rearBadge);
+
+    // ---- 3D LAYERED SMOKED CSL LASER OLED TAILLIGHTS + 3RD BRAKE LIGHT + M3 GTR PLATE ----
     this.pBrakeMat = new THREE.MeshStandardMaterial({
-      color: 0x28080c, emissive: 0xff2b3a, emissiveIntensity: 0.55,
+      color: 0x4a0810, emissive: 0xff2238, emissiveIntensity: 1.35,
     });
-    const tailBar = new THREE.Mesh(new THREE.BoxGeometry(halfW * 1.88, 0.11, 0.07), this.pBrakeMat);
-    tailBar.position.set(0, 0.62, -2.55);
-    g.add(tailBar);
+    const revLightMat = new THREE.MeshBasicMaterial({ color: 0xeef6ff });
     for (const s of [-1, 1]) {
-      const tailSide = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.09, 0.9), this.pBrakeMat);
-      tailSide.position.set(s * (halfW + 0.02), 0.56, -2.0);
-      g.add(tailSide);
+      const tx = s * (halfW * 0.65);
+      const tHouse = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.22, 0.08), opaqueGlassMat);
+      tHouse.position.set(tx, 0.78, -2.52);
+      g.add(tHouse);
+      // 3D Layered CSL Laser-Wire OLED blades (3 floating glowing tiers!)
+      const lBot = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.048, 0.092), this.pBrakeMat);
+      lBot.position.set(tx, 0.71, -2.535);
+      g.add(lBot);
+      const lMid = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.026, 0.094), this.pBrakeMat);
+      lMid.position.set(tx + s * 0.08, 0.765, -2.54);
+      g.add(lMid);
+      const lOut = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.18, 0.094), this.pBrakeMat);
+      lOut.position.set(tx + s * 0.27, 0.79, -2.535);
+      g.add(lOut);
+      const lTop = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.032, 0.090), this.pBrakeMat);
+      lTop.position.set(tx + s * 0.04, 0.855, -2.532);
+      g.add(lTop);
+      const revBar = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.032, 0.092), revLightMat);
+      revBar.position.set(tx - s * 0.18, 0.79, -2.536);
+      g.add(revBar);
+      const wrapSide = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.13, 0.42), this.pBrakeMat);
+      wrapSide.position.set(s * (halfW * 0.99), 0.77, -2.32);
+      g.add(wrapSide);
     }
+    // High-mounted 3rd LED Brake Light Strip across top of rear windshield
+    const brake3rd = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.032, 0.05), this.pBrakeMat);
+    brake3rd.position.set(0, 1.27, -0.96);
+    g.add(brake3rd);
 
+    // Crisp Rear License Plate ("M3 GTR")
+    const plate = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.58, 0.155),
+      new THREE.MeshBasicMaterial({ map: this.getBmwPlateTexture() })
+    );
+    plate.rotation.y = Math.PI;
+    plate.position.set(0, 0.56, -2.552);
+    g.add(plate);
+
+    // Soft brake glow sprite behind rear OLED lights
     {
       const c = document.createElement('canvas');
       c.width = c.height = 64;
       const ctx = c.getContext('2d')!;
       const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
-      grad.addColorStop(0, 'rgba(255,90,110,0.9)');
-      grad.addColorStop(1, 'rgba(255,20,60,0)');
+      grad.addColorStop(0, 'rgba(255,60,86,0.9)');
+      grad.addColorStop(1, 'rgba(255,20,50,0)');
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, 64, 64);
       const tex = new THREE.CanvasTexture(c);
       this.pBrakeGlow = new THREE.Sprite(new THREE.SpriteMaterial({
         map: tex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0,
       }));
-      this.pBrakeGlow.position.set(0, 0.6, -2.7);
-      this.pBrakeGlow.scale.set(3.2, 1.4, 1);
+      this.pBrakeGlow.position.set(0, 0.76, -2.74);
+      this.pBrakeGlow.scale.set(3.6, 1.35, 1);
       g.add(this.pBrakeGlow);
     }
 
+    // Sleek NFS Heat neon underglow puddle under the BMW chassis
     this.pUnderMat = new THREE.MeshBasicMaterial({
-      color: this.customNeonHex, transparent: true, opacity: 0.22, depthWrite: false, blending: THREE.AdditiveBlending,
+      color: this.customNeonHex, transparent: true, opacity: 0.28, depthWrite: false, blending: THREE.AdditiveBlending,
     });
-    const under = new THREE.Mesh(new THREE.PlaneGeometry(halfW * 2.65, 5.7), this.pUnderMat);
+    const under = new THREE.Mesh(new THREE.PlaneGeometry(halfW * 2.55, 5.6), this.pUnderMat);
     under.rotation.x = -Math.PI / 2;
-    under.position.y = 0.07;
+    under.position.y = 0.06;
     g.add(under);
 
-    // ---- wheels ----
+    // ---- 3D 10-SPOKE CONCAVE FORGED BMW M-COMPETITION WHEELS + STATIONARY RED M-CALIPERS ----
     const wRad = isMuscle ? 0.50 : 0.46;
-    const wWidth = isWide || isMuscle ? 0.40 : 0.34;
-    const wheelGeo = new THREE.CylinderGeometry(wRad, wRad, wWidth, 14);
-    wheelGeo.rotateZ(Math.PI / 2);
-    const wheelMat = new THREE.MeshStandardMaterial({ color: 0x2b303c, metalness: 0.4, roughness: 0.7, envMapIntensity: 1.1 });
-    const rimMat = new THREE.MeshStandardMaterial({
-      color: 0x6d7a92, metalness: 0.95, roughness: 0.25, envMapIntensity: 1.5,
+    const wWidth = isWide || isMuscle ? 0.42 : 0.38;
+    const tireGeo = new THREE.CylinderGeometry(wRad, wRad, wWidth * 0.84, 20);
+    tireGeo.rotateZ(Math.PI / 2);
+    const sidewallGeo = new THREE.TorusGeometry(wRad * 0.86, wRad * 0.145, 8, 20);
+    sidewallGeo.rotateY(Math.PI / 2);
+    const tireMat = new THREE.MeshStandardMaterial({ color: 0x181c24, metalness: 0.22, roughness: 0.78, envMapIntensity: 0.9 });
+    const barrelGeo = new THREE.CylinderGeometry(wRad * 0.72, wRad * 0.72, wWidth * 0.82, 18);
+    barrelGeo.rotateZ(Math.PI / 2);
+    const barrelMat = new THREE.MeshStandardMaterial({ color: 0x1e2430, metalness: 0.65, roughness: 0.36 });
+    const alloyMat = new THREE.MeshStandardMaterial({
+      color: 0xe0e8f4, metalness: 0.95, roughness: 0.14, envMapIntensity: 1.85,
     });
-    this.pDiscMat = new THREE.MeshBasicMaterial({ color: 0x26120c });
-    const hubMat = new THREE.MeshBasicMaterial({ color: this.customNeonHex });
-    const wxOff = halfW - 0.02;
-    const wp: [number, number][] = [[-wxOff, 1.72], [wxOff, 1.72], [-wxOff, -1.66], [wxOff, -1.66]];
+    const lipGeo = new THREE.TorusGeometry(wRad * 0.70, 0.032, 8, 22);
+    lipGeo.rotateY(Math.PI / 2);
+    const spokeGeo = new THREE.BoxGeometry(0.036, wRad * 0.68, 0.038);
+    const caliperMat = new THREE.MeshStandardMaterial({ color: 0xe61e32, metalness: 0.42, roughness: 0.28, emissive: 0x3a060c, emissiveIntensity: 0.35 });
+    this.pDiscMat = new THREE.MeshBasicMaterial({ color: 0x402a20 });
+    const hubMat = new THREE.MeshBasicMaterial({ map: this.getBmwBadgeTexture() });
+
+    const wxOff = halfW - 0.03;
+    const wp: [number, number][] = [[-wxOff, 1.66], [wxOff, 1.66], [-wxOff, -1.62], [wxOff, -1.62]];
     for (const [wx, wz] of wp) {
-      const w = new THREE.Mesh(wheelGeo, wheelMat);
-      w.position.set(wx, wRad, wz);
-      const rim = new THREE.Mesh(new THREE.CylinderGeometry(wRad * 0.65, wRad * 0.65, wWidth + 0.1, 10), rimMat);
-      rim.rotation.z = Math.PI / 2;
-      w.add(rim);
-      const disc = new THREE.Mesh(new THREE.CylinderGeometry(wRad * 0.46, wRad * 0.46, wWidth + 0.14, 10), this.pDiscMat);
+      const side = Math.sign(wx);
+      // Outer steering knuckle (steers left/right, holds NON-SPINNING red M-Sport brake caliper!)
+      const knuckle = new THREE.Group();
+      knuckle.position.set(wx, wRad, wz);
+      const cal = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.24, 0.15), caliperMat);
+      cal.position.set(side * (wWidth * 0.28), 0.06, wz > 0 ? -0.18 : 0.18);
+      knuckle.add(cal);
+
+      // Inner spinning wheel hub (rotates cleanly around X axle!)
+      const spinner = new THREE.Group();
+      spinner.add(new THREE.Mesh(tireGeo, tireMat));
+      // Rounded tire sidewalls on both edges (meaty Michelin Pilot Sport profile!)
+      for (const es of [-1, 1]) {
+        const sw = new THREE.Mesh(sidewallGeo, tireMat);
+        sw.position.x = es * (wWidth * 0.36);
+        spinner.add(sw);
+      }
+      spinner.add(new THREE.Mesh(barrelGeo, barrelMat));
+
+      const lip = new THREE.Mesh(lipGeo, alloyMat);
+      lip.position.x = side * (wWidth * 0.44);
+      spinner.add(lip);
+
+      // 10-Spoke Y-Split Forged Concave BMW M-Competition Rim (5 paired V-spokes!)
+      for (let sp = 0; sp < 5; sp++) {
+        const baseAng = (sp / 5) * Math.PI * 2;
+        for (const vOff of [-0.17, 0.17]) {
+          const ang = baseAng + vOff;
+          const spoke = new THREE.Mesh(spokeGeo, alloyMat);
+          const midR = wRad * 0.36;
+          spoke.position.set(
+            side * (wWidth * 0.42),
+            Math.cos(ang) * midR,
+            Math.sin(ang) * midR
+          );
+          spoke.rotation.x = ang;
+          spinner.add(spoke);
+        }
+      }
+
+      // Drilled metallic brake rotor disc (glows cherry-orange hot when braking!)
+      const disc = new THREE.Mesh(new THREE.CylinderGeometry(wRad * 0.54, wRad * 0.54, 0.05, 16), this.pDiscMat);
       disc.rotation.z = Math.PI / 2;
-      w.add(disc);
-      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, wWidth + 0.22, 8), hubMat);
-      hub.rotation.z = Math.PI / 2;
-      w.add(hub);
-      g.add(w);
-      this.pWheels.push(w);
+      disc.position.x = side * (wWidth * 0.24);
+      spinner.add(disc);
+
+      // BMW Center Roundel Cap
+      const cap = new THREE.Mesh(new THREE.CircleGeometry(0.09, 14), hubMat);
+      cap.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+      cap.position.x = side * (wWidth * 0.47);
+      spinner.add(cap);
+
+      knuckle.add(spinner);
+      g.add(knuckle);
+      this.pWheels.push(knuckle);
+      this.pWheelSpinners.push(spinner);
     }
 
-    // ---- chrome exhaust tips + nitro flames ----
-    const exMat = new THREE.MeshStandardMaterial({
-      color: 0x9aa4b4, emissive: 0xff7020, emissiveIntensity: 0.35, metalness: 0.95, roughness: 0.18,
-    });
-    const exX = isHyper ? 0.24 : 0.58;
-    for (const s of [-1, 1]) {
-      const ex = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 0.3, 10), exMat);
+    // ---- QUAD HEAT-BLUED TITANIUM BMW M-EXHAUST TAILPIPES + 4 NITRO FLAMES ----
+    const exInnerMat = new THREE.MeshBasicMaterial({ color: 0x26120c });
+    const exPositions = isHyper ? [-0.30, -0.12, 0.12, 0.30] : [-0.72, -0.50, 0.50, 0.72];
+    const exY = isHyper ? 0.40 : 0.27;
+    for (const exX of exPositions) {
+      const ex = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.076, 0.26, 12), chromeMat);
       ex.rotation.x = Math.PI / 2;
-      ex.position.set(s * exX, isHyper ? 0.42 : 0.28, -2.52);
+      ex.position.set(exX, exY, -2.53);
       g.add(ex);
+      // Burnt titanium blue outer rim ring
+      const tipRim = new THREE.Mesh(new THREE.TorusGeometry(0.068, 0.012, 6, 14), titaniumBlueMat);
+      tipRim.position.set(exX, exY, -2.66);
+      g.add(tipRim);
+      const exHole = new THREE.Mesh(new THREE.CircleGeometry(0.056, 10), exInnerMat);
+      exHole.rotation.y = Math.PI;
+      exHole.position.set(exX, exY, -2.662);
+      g.add(exHole);
     }
 
-    // ---- real headlight spotlights (comfortable warm-white beams illuminating the road ahead) ----
+    // ---- Bright Warm-White BMW Laser Headlight Spotlights illuminating the road ahead ----
     for (const s of [-1, 1]) {
-      const spot = new THREE.SpotLight(0xfff4e0, 36, 78, 0.48, 0.8, 1.4);
-      spot.position.set(s * 0.55, 0.52, noseZ - 0.15);
+      const spot = new THREE.SpotLight(0xf6f9ff, 62, 115, 0.52, 0.75, 1.3);
+      spot.position.set(s * 0.65, 0.58, noseZ - 0.10);
       const tgt = new THREE.Object3D();
-      tgt.position.set(s * 0.9, 0.05, 26);
+      tgt.position.set(s * 1.1, 0.05, 36);
       g.add(tgt);
       spot.target = tgt;
       g.add(spot);
       this.pHeadSpots.push(spot);
-      const beamGeo = new THREE.CylinderGeometry(0.22, 2.5, 16, 10, 1, true);
+      const beamGeo = new THREE.CylinderGeometry(0.22, 2.8, 18, 10, 1, true);
       beamGeo.rotateX(-Math.PI / 2);
-      beamGeo.translate(0, 0, 8);
+      beamGeo.translate(0, 0, 9);
       const beam = new THREE.Mesh(beamGeo, new THREE.MeshBasicMaterial({
-        color: 0xffeed2, transparent: true, opacity: 0.022, blending: THREE.AdditiveBlending,
+        color: 0xe6f2ff, transparent: true, opacity: 0.028, blending: THREE.AdditiveBlending,
         depthWrite: false, side: THREE.DoubleSide,
       }));
-      beam.position.set(s * 0.55, 0.52, noseZ - 0.25);
+      beam.position.set(s * 0.65, 0.58, noseZ - 0.20);
       g.add(beam);
     }
 
     this.pNitroMat = new THREE.MeshBasicMaterial({
-      color: this.customFlameHex, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false,
+      color: this.customFlameHex, transparent: true, opacity: 0.94, blending: THREE.AdditiveBlending, depthWrite: false,
     });
-    const flameGeo = new THREE.ConeGeometry(0.2, 1.7, 8);
+    const flameGeo = new THREE.ConeGeometry(0.135, 1.65, 8);
     flameGeo.rotateX(Math.PI / 2);
-    flameGeo.translate(0, 0, 0.95);
-    for (const s of [-1, 1]) {
+    flameGeo.translate(0, 0, 0.88);
+    for (const exX of exPositions) {
       const flame = new THREE.Mesh(flameGeo, this.pNitroMat);
-      flame.position.set(s * exX, isHyper ? 0.42 : 0.28, -2.57);
+      flame.position.set(exX, exY, -2.64);
       flame.rotation.y = Math.PI;
       flame.visible = false;
       g.add(flame);
@@ -1008,16 +1400,14 @@ export class VehicleMeshes {
     this.tmpQ.multiply(this.tmpQ2);
     this.playerGroup.quaternion.copy(this.tmpQ);
 
-    // wheels: front pair steers, all spin
+    // wheels: front steering knuckles turn left/right while inner 10-spoke spinners spin (M-caliper stays fixed!)
     for (let i = 0; i < this.pWheels.length; i++) {
-      const w = this.pWheels[i];
-      w.rotation.order = 'YXZ';
-      w.rotation.y = i < 2 ? steerAngle : 0;
-      w.rotation.x = wheelSpin;
+      this.pWheels[i].rotation.y = i < 2 ? steerAngle : 0;
+      if (this.pWheelSpinners[i]) this.pWheelSpinners[i].rotation.x = wheelSpin;
     }
-    // hot brake rotor disc glow + brake lights
-    this.pDiscMat.color.setRGB(braking ? 1.15 : 0.14, braking ? 0.38 : 0.07, braking ? 0.12 : 0.05);
-    this.pBrakeMat.emissiveIntensity = braking ? 1.5 : 0.55;
+    // hot brake rotor disc glow + rich CSL OLED taillights
+    this.pDiscMat.color.setRGB(braking ? 1.35 : 0.20, braking ? 0.42 : 0.14, braking ? 0.12 : 0.10);
+    this.pBrakeMat.emissiveIntensity = braking ? 2.25 : 1.15;
     const glowMat = this.pBrakeGlow.material as THREE.SpriteMaterial;
     const glowT = braking ? 0.20 : 0;
     glowMat.opacity += (glowT - glowMat.opacity) * 0.35;
@@ -1035,8 +1425,8 @@ export class VehicleMeshes {
       this.pUnderMat.color.setRGB(1.0, 0.72, 0.25);
     } else {
       this.pStripMat.color.setHex(this.customNeonHex);
-      const pulse = 0.10 + 0.02 * Math.sin(time * 4) + drift * 0.04;
-      this.pUnderMat.opacity = Math.min(0.16, pulse);
+      const pulse = 0.24 + 0.05 * Math.sin(time * 4) + drift * 0.08;
+      this.pUnderMat.opacity = Math.min(0.36, pulse);
       this.pUnderMat.color.setHex(this.customNeonHex).lerp(RED, drift * 0.35);
     }
     // nitro / overdrive / drift-slingshot / gear-shift backfire flames

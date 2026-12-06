@@ -328,10 +328,10 @@ export class Effects {
       }
     }
 
-    const tlX = x - fx * 2.52 + lxAxis * halfW, tlZ = z - fz * 2.52 + lzAxis * halfW, tlY = y + 0.60;
-    const trX = x - fx * 2.52 - lxAxis * halfW, trZ = z - fz * 2.52 - lzAxis * halfW, trY = y + 0.60;
-    const nlX = x - fx * 2.56 + lxAxis * 0.56, nlZ = z - fz * 2.56 + lzAxis * 0.56, nlY = y + 0.32;
-    const nrX = x - fx * 2.56 - lxAxis * 0.56, nrZ = z - fz * 2.56 - lzAxis * 0.56, nrY = y + 0.32;
+    const tlX = x - fx * 2.54 + lxAxis * (halfW * 0.92), tlZ = z - fz * 2.54 + lzAxis * (halfW * 0.92), tlY = y + 0.76;
+    const trX = x - fx * 2.54 - lxAxis * (halfW * 0.92), trZ = z - fz * 2.54 - lzAxis * (halfW * 0.92), trY = y + 0.76;
+    const nlX = x - fx * 2.58 + lxAxis * 0.59, nlZ = z - fz * 2.58 + lzAxis * 0.59, nlY = y + 0.27;
+    const nrX = x - fx * 2.58 - lxAxis * 0.59, nrZ = z - fz * 2.58 - lzAxis * 0.59, nrY = y + 0.27;
 
     const tailAlpha = braking ? 0.62 : (speed > 36 ? Math.min(0.42, (speed - 36) / 65 * 0.42) : 0);
     const nitroOn = nitro || overdrive || driftBoost;

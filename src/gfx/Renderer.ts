@@ -74,8 +74,8 @@ const NeonGradeShader = {
         col = mix(col, bcol / 3.0, clamp(r2 * 1.3 * uBoost, 0.0, 0.4));
       }
 
-      // gentle vignette (clear open frame, never darkens roads)
-      float vig = 1.0 - r2 * (0.42 - uOverdrive * 0.10);
+      // balanced cinematic night vignette
+      float vig = 1.0 - r2 * (0.36 - uOverdrive * 0.10);
       col *= clamp(vig, 0.0, 1.0);
 
       // overdrive subtle warm-cyan rim aura
@@ -121,26 +121,26 @@ export class Renderer {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.04;
+    this.renderer.toneMappingExposure = 1.14;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0b1224);
-    // crisp atmospheric night haze with clear boulevard sightlines
-    this.scene.fog = new THREE.FogExp2(0x0e172c, 0.0025);
+    this.scene.background = new THREE.Color(0x090e1f);
+    // crisp midnight neon haze: deep night atmosphere with long clear sightlines
+    this.scene.fog = new THREE.FogExp2(0x0c1328, 0.00135);
 
-    this.camera = new THREE.PerspectiveCamera(62, 1, 0.3, 2200);
+    this.camera = new THREE.PerspectiveCamera(62, 1, 0.3, 4500);
     this.camera.position.set(0, 6, -12);
 
-    // balanced 3-point midnight city lighting (moonlight + warm urban fill)
-    const hemi = new THREE.HemisphereLight(0x5b7ec2, 0x1d2230, 1.35);
+    // balanced midnight neon + moonlight lighting (rich night mood while keeping every road & car readable!)
+    const hemi = new THREE.HemisphereLight(0x5278cc, 0x1a2033, 1.28);
     this.scene.add(hemi);
-    const ambient = new THREE.AmbientLight(0x2a354d, 0.72);
+    const ambient = new THREE.AmbientLight(0x283654, 0.62);
     this.scene.add(ambient);
-    const moon = new THREE.DirectionalLight(0xbad4ff, 1.4);
-    moon.position.set(110, 185, 95);
+    const moon = new THREE.DirectionalLight(0xc4dcff, 1.75);
+    moon.position.set(180, 290, 260);
     this.scene.add(moon);
-    const fill = new THREE.DirectionalLight(0xffbd80, 0.48);
-    fill.position.set(-95, 55, -110);
+    const fill = new THREE.DirectionalLight(0xa864ff, 0.65);
+    fill.position.set(-190, 110, -220);
     this.scene.add(fill);
 
     const msaaTarget = new THREE.WebGLRenderTarget(1, 1, {
@@ -149,7 +149,7 @@ export class Renderer {
     });
     this.composer = new EffectComposer(this.renderer, msaaTarget);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.34, 0.32, 0.92);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.42, 0.38, 0.82);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     this.grade = new ShaderPass(NeonGradeShader);
@@ -163,10 +163,10 @@ export class Renderer {
     this.renderScale = p.scale;
     this.bloomOn = p.bloom;
     this.bloom.enabled = p.bloom;
-    // soft, eye-comfortable bloom only on genuine bright highlights
-    this.bloom.strength = q === 0 ? 0 : q === 1 ? 0.24 : q === 2 ? 0.34 : 0.42;
-    this.bloom.radius = 0.32;
-    this.bloom.threshold = 0.92;
+    // silky neon-night bloom on headlights, taillights, underglow & skyline crowns (never blinding)
+    this.bloom.strength = q === 0 ? 0 : q === 1 ? 0.30 : q === 2 ? 0.42 : 0.50;
+    this.bloom.radius = 0.38;
+    this.bloom.threshold = 0.82;
     const gradeAmt = q === 0 ? 0.6 : q === 3 ? 1.0 : 0.85;
     this.grade.uniforms.uAmount.value = gradeAmt;
     this.resize(this.w, this.h);
