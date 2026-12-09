@@ -109,10 +109,11 @@ export class Physics {
             fx.spawnSpark((player.x + p.x) / 2, 0.7, (player.z + p.z) / 2, 28, 4, 9);
           }
 
-          // damage player (scaled by the police vehicle mass; ramming units hit harder)
-          if (impact > 6 && p.hitCd <= 0) {
-            player.applyDamage((impact - 6) * 0.85 * massFac * (rearHit ? 0.62 : tough ? 1.25 : 1));
-            p.hitCd = rammer ? 0.9 : 0.6;
+          // damage player from police collisions (heavy rams & repeated police slams can wreck the car!)
+          if (impact > 3.5 && p.hitCd <= 0) {
+            const rawDmg = (impact - 3.5) * 1.38 * massFac * (rearHit ? 0.65 : tough ? 1.35 : 1);
+            player.applyDamage(Math.min(28, rawDmg));
+            p.hitCd = rammer ? 0.55 : 0.45;
             if (rammer) {
               // the charge carries extra shove along the contact normal
               const ddx = p.x - player.x, ddz = p.z - player.z;

@@ -46,12 +46,13 @@
 
         <div class="mode-block">
           <div class="mode-selector" id="mode-selector">
-            <button class="on" data-mode="endless">HEAT &infin;</button>
+            <button class="on" data-mode="endless">ESCAPE</button>
+            <button data-mode="rivals">RIVALS</button>
             <button data-mode="rampage">RAMPAGE</button>
             <button data-mode="gauntlet">GAUNTLET</button>
-            <button data-mode="daily">DAILY RUN</button>
+            <button data-mode="daily">DAILY</button>
           </div>
-          <div class="mode-desc" id="mode-desc">Endless survival. No finish line. Survive as long as possible.</div>
+          <div class="mode-desc" id="mode-desc">Outrun Shanghai Police &amp; breach Sector 09 Escape Gate &mdash; or survive forever.</div>
         </div>
 
         <nav class="menu-nav" id="menu-nav">
@@ -70,6 +71,9 @@
           <button class="menu-item" data-action="settings">
             <span class="mi-index">05</span><span class="mi-label">SETTINGS</span><span class="mi-arrow">&gt;&gt;</span>
           </button>
+          <button class="menu-item hidden" id="btn-quit-desktop" data-action="quit-desktop">
+            <span class="mi-index">06</span><span class="mi-label">QUIT TO DESKTOP</span><span class="mi-arrow">&gt;&gt;</span>
+          </button>
         </nav>
 
         <div class="menu-footer">
@@ -83,6 +87,8 @@
       <div class="side-panel hidden" id="panel-garage">
         <div class="sp-head"><span>GARAGE</span><span class="garage-rep" id="garage-rep">0 REP</span><button class="sp-close" data-close>&times;</button></div>
         <div class="sp-body">
+          <div class="gar-sec-lbl">PERFORMANCE TUNING SHOP</div>
+          <div class="gar-tuning" id="garage-tuning"></div>
           <div class="gar-sec-lbl">FLEET ROSTER</div>
           <div class="gar-cars" id="garage-cars"></div>
           <div class="gar-sec-lbl">BODY PAINT</div>
@@ -116,6 +122,9 @@
             <tr><td class="ck">SHIFT</td><td>Nitro boost</td></tr>
             <tr><td class="ck">E / 2x SHIFT</td><td>Overdrive hyper-boost (at 100%)</td></tr>
             <tr><td class="ck">Q</td><td>EMP shockwave pulse</td></tr>
+            <tr><td class="ck">G</td><td>Toggle 3D glowing GPS ribbon</td></tr>
+            <tr><td class="ck">M</td><td>Toggle full-city Shanghai map</td></tr>
+            <tr><td class="ck">F11 / ALT+ENTER</td><td>Toggle PC fullscreen</td></tr>
             <tr><td class="ck">V</td><td>Look back</td></tr>
             <tr><td class="ck">C</td><td>Change camera</td></tr>
             <tr><td class="ck">R</td><td>Reset vehicle (+3.0s penalty)</td></tr>
@@ -163,6 +172,7 @@
           <div class="set-row"><label>Minimap</label><div class="seg" id="set-minimap"><button data-v="1">ON</button><button data-v="0">OFF</button></div></div>
           <div class="set-row"><label>Minimap orientation</label><div class="seg" id="set-maprot"><button data-v="1">HEADING-UP</button><button data-v="0">NORTH-UP</button></div></div>
           <div class="set-row"><label>Show FPS</label><div class="seg" id="set-fps"><button data-v="1">ON</button><button data-v="0">OFF</button></div></div>
+          <div class="set-row"><label>PC Fullscreen [F11]</label><div class="seg"><button data-action="toggle-fullscreen">TOGGLE FULLSCREEN</button></div></div>
         </div>
         <div class="sp-note">FULL pursuit density simulates up to 200 active pursuers. Lower it on slower machines.</div>
       </div>
@@ -175,6 +185,8 @@
         <div class="hud-sub"><span class="lbl">BEST</span><span id="hud-best">0.00</span></div>
         <div class="hud-sub"><span class="lbl">SCORE</span><span id="hud-score">0</span><span class="combo-mini hidden" id="hud-combo-mini">x1</span></div>
         <div class="hud-sub"><span class="lbl">DIST</span><span id="hud-dist">0 m</span></div>
+        <div class="hud-sub"><span class="lbl">GATE</span><span id="hud-gate-dist">5.86 km</span></div>
+        <div class="hud-sub hidden" id="hud-pos-row"><span class="lbl">RACE</span><span id="hud-pos">1 / 5</span></div>
         <div class="hud-contracts" id="hud-contracts"></div>
       </div>
 
@@ -211,7 +223,7 @@
           </div>
         </div>
         <div class="bars">
-          <div class="bar-row"><span class="bar-lbl">HULL</span><div class="bar hull"><div class="bar-fill" id="bar-health"></div></div></div>
+          <div class="bar-row"><span class="bar-lbl">HP <b id="hud-hp-pct">100%</b></span><div class="bar hull"><div class="bar-fill" id="bar-health"></div></div></div>
           <div class="bar-row"><span class="bar-lbl">NITRO</span><div class="bar nitro"><div class="bar-fill" id="bar-nitro"></div></div></div>
           <div class="bar-row"><span class="bar-lbl">OVRDRV</span><div class="bar overdrive"><div class="bar-fill" id="bar-overdrive"></div><span class="bar-tag hidden" id="overdrive-tag">[E] READY</span></div></div>
           <div class="bar-row"><span class="bar-lbl">REVIVE</span><div class="revival-pips" id="hud-revivals"><span class="rp on"></span><span class="rp on"></span><span class="rp on"></span></div></div>
@@ -269,15 +281,23 @@
       </div>
     </div>
 
-    <!-- ============ GAME OVER ============ -->
+    <!-- ============ GAME OVER / ESCAPED VICTORY ============ -->
     <div id="gameover" class="screen hidden">
       <div class="go-box">
-        <div class="go-reason" id="go-reason">WRECKED</div>
-        <div class="go-sub" id="go-sub">THE CITY CLAIMED ANOTHER CAR.</div>
+        <div class="go-head-row">
+          <div>
+            <div class="go-reason" id="go-reason">WRECKED</div>
+            <div class="go-sub" id="go-sub">THE CITY CLAIMED ANOTHER CAR.</div>
+          </div>
+          <div class="go-rank hidden" id="go-rank">S</div>
+        </div>
         <div class="go-newbest hidden" id="go-newbest">NEW PERSONAL RECORD</div>
         <div class="go-rep" id="go-rep">+0 REP EARNED</div>
         <div class="go-time" id="go-time">0.00s</div>
-        <div class="go-grid" id="go-grid"></div>
+        <div class="go-body">
+          <canvas id="go-route-map" class="go-route-map" width="220" height="220"></canvas>
+          <div class="go-grid" id="go-grid"></div>
+        </div>
         <div class="go-actions">
           <button class="btn-primary" id="go-retry">TRY AGAIN</button>
           <button class="btn-ghost" id="go-menu">MAIN MENU</button>

@@ -136,6 +136,15 @@ function boot(): void {
         spd: Math.round(p.speed * 3.6), pit: p.pitPhase,
       }));
     },
+    toggleDevMap: (force?: boolean) => game.toggleDevMap(force),
+    cityStats: () => game.city.getStats(),
+    teleport: (x: number, z: number, heading = 0) => {
+      game.player.x = x;
+      game.player.z = z;
+      game.player.y = game.city.groundHeightAt(x, z, 0);
+      game.player.heading = heading;
+      game.city.streamer.warmup(x, z);
+    },
   };
 
   // main loop

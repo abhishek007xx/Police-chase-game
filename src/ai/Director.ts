@@ -302,6 +302,39 @@ export class Director {
   }
 
   // ------------------------------------------------------------------
+  // Final Lockdown Escape Gate Defense Squad (spawned when player approaches Sector 09!)
+  // ------------------------------------------------------------------
+  spawnLockdownGuardSquad(city: City, player: PlayerCar): number {
+    const gx = city.destination.x;
+    const gz = city.destination.z;
+    const guards: { type: PoliceType; dx: number; dz: number; role: PoliceEnt['role'] }[] = [
+      { type: 'TRUCK', dx: -44, dz: -18, role: 'RHINO' },
+      { type: 'TRUCK', dx: -18, dz: -44, role: 'RHINO' },
+      { type: 'SUPER', dx: -68, dz: 0,   role: 'INTERCEPT' },
+      { type: 'SUPER', dx: 0,   dz: -68, role: 'INTERCEPT' },
+      { type: 'SUV',   dx: -38, dz: 34,  role: 'RAM' },
+      { type: 'SUV',   dx: 34,  dz: -38, role: 'RAM' },
+    ];
+    let spawned = 0;
+    for (const g of guards) {
+      const snap = city.graph.snap(gx + g.dx, gz + g.dz);
+      const hd = headingOf(player.x - snap.x, player.z - snap.z);
+      const ent = this.acquire(g.type, snap.x, snap.z, hd, g.role, false);
+      if (ent) {
+        ent.state = 'DRIVE';
+        ent.stateT = 0;
+        spawned++;
+      }
+    }
+    if (this.helis.filter(h => h.active).length < 1) {
+      this.spawnHeli(player);
+    }
+    this.events.push({ t: 'warn' });
+    this.chatter('SECTOR 09 LOCKDOWN ACTIVE — ARMORED RHINOS AND APEX UNITS GUARDING ESCAPE GATE!');
+    return spawned;
+  }
+
+  // ------------------------------------------------------------------
   update(dt: number, player: PlayerCar, time: number, city: City, densityCap: number, running: boolean): void {
     this.thinkFrame++;
     const prevHeat = this.heat;
@@ -395,8 +428,16 @@ export class Director {
     }
 
     if (running) {
+      // District-specific tactical cadence multipliers (preserves core pursuit AI while giving every district distinct danger!)
+      const distId = city.biomeAt(player.x, player.z);
+      const rbMul    = distId === 'lockdown' ? 1.65 : distId === 'industrial' ? 1.35 : 1.0;
+      const ambMul   = distId === 'downtown' ? 1.48 : distId === 'lockdown' ? 1.35 : 1.0;
+      const rollMul  = distId === 'expressway' ? 1.55 : distId === 'lockdown' ? 1.50 : 1.0;
+      const rhinoMul = distId === 'lockdown' ? 1.75 : distId === 'industrial' ? 1.40 : 1.0;
+      const heliMinHeat = distId === 'waterfront' || distId === 'lockdown' ? 2 : 3;
+
       // ---- spawn scheduling ----
-      this.trickleT -= dt;
+      this.trickleT -= dt * (distId === 'financial' || distId === 'lockdown' ? 1.2 : 1.0);
       if (this.trickleT <= 0 && this.stats.activeCount < Math.min(this.targetCount, densityCap)) {
         this.trickleT = Math.max(0.25, 1.4 - this.aggro * 0.5 - this.heat * 0.08);
         const deficit = Math.min(this.targetCount, densityCap) - this.stats.activeCount;
@@ -425,7 +466,7 @@ export class Director {
 
       // ---- roadblocks (paused while the eye is blind) ----
       if (this.heat >= 2 && !this.blind) {
-        this.roadblockT -= dt;
+        this.roadblockT -= dt * rbMul;
         if (this.roadblockT <= 0) {
           this.roadblockT = rand(20, 32) - this.aggro * 8 - this.heat;
           this.spawnRoadblock(player, city);
@@ -434,7 +475,7 @@ export class Director {
 
       // ---- ambushes ----
       if (this.heat >= 3 && !this.blind) {
-        this.ambushT -= dt;
+        this.ambushT -= dt * ambMul;
         if (this.ambushT <= 0) {
           this.ambushT = rand(16, 26);
           this.spawnAmbush(player, city);
@@ -443,16 +484,16 @@ export class Director {
 
       // ---- rolling roadblocks: a moving wall on the runner's habitual line ----
       if (this.heat >= ROLLBLOCK.deployHeat && !this.blind) {
-        this.rollingT -= dt;
+        this.rollingT -= dt * rollMul;
         if (this.rollingT <= 0) {
           this.rollingT = rand(ROLLBLOCK.interval[0], ROLLBLOCK.interval[1]) - this.heat;
           this.deployRollingBlock(player, city);
         }
       }
 
-      // ---- Heat 4+ Rhino head-on armored charge ----
-      if (this.heat >= RHINO.deployHeat && !this.blind) {
-        this.rhinoT -= dt;
+      // ---- Heat 4+ Rhino head-on armored charge (or Lockdown Zone!) ----
+      if ((this.heat >= RHINO.deployHeat || distId === 'lockdown') && !this.blind) {
+        this.rhinoT -= dt * rhinoMul;
         if (this.rhinoT <= 0) {
           this.rhinoT = rand(RHINO.interval[0], RHINO.interval[1]);
           this.deployRhinoCharge(player, city);
@@ -475,9 +516,9 @@ export class Director {
       }
       this.updateStrikes(dt, player);
 
-      // ---- helicopter (with Heat 3+ low-pass rotor-wash & air-dropped spikes!) ----
+      // ---- helicopter (Waterfront & Lockdown deploy air support earlier!) ----
       this.updateHelis(dt, player, time, city);
-      if (this.heat >= 3 && this.helis.filter(h => h.active).length < (this.heat >= 5 ? 2 : 1)) {
+      if (this.heat >= heliMinHeat && this.helis.filter(h => h.active).length < (this.heat >= 5 || distId === 'lockdown' ? 2 : 1)) {
         this.spawnHeli(player);
         this.events.push({ t: 'heli' });
       }
@@ -750,57 +791,64 @@ export class Director {
     mem[dirIdx] = Math.min(24, mem[dirIdx] + 1);
   }
 
-  // walk the player's probable path: velocity direction biased by their
-  // own recorded habits at each intersection
+  // walk the player's probable path along the real persistent road graph,
+  // biased by velocity direction and recorded habits at each intersection
   private predictNode(player: PlayerCar, city: City, minD: number, maxD: number): { x: number; z: number; axis: number } {
     const g = city.graph;
-    let k = Math.round(player.x / PITCH);
-    let m = Math.round(player.z / PITCH);
+    let curId = g.nearestNode(player.x, player.z);
     let vx = player.vx, vz = player.vz;
     if (Math.hypot(vx, vz) < 3) { vx = Math.sin(player.heading); vz = Math.cos(player.heading); }
-    let axis = Math.abs(vx) > Math.abs(vz) ? 0 : 1; // 0: travel along x, 1: along z
-    let sign = axis === 0 ? (vx >= 0 ? 1 : -1) : (vz >= 0 ? 1 : -1);
+    const vLen = Math.hypot(vx, vz) || 1;
+    let dirX = vx / vLen, dirZ = vz / vLen;
     let walked = 0;
     let learned = false;
-    while (walked < minD && walked < 20 * PITCH) {
-      // options: hold the line, or turn onto the cross road
-      const opts: { dk: number; dm: number; score: number; axis: number; sign: number; memW: number }[] = [];
-      if (axis === 0) {
-        opts.push({ dk: sign, dm: 0, score: 0.22 + Math.abs(vx) * 0.006, axis: 0, sign, memW: 0 });
-        opts.push({ dk: 0, dm: 1, score: 0.02, axis: 1, sign: 1, memW: 0 });
-        opts.push({ dk: 0, dm: -1, score: 0.02, axis: 1, sign: -1, memW: 0 });
-      } else {
-        opts.push({ dk: 0, dm: sign, score: 0.22 + Math.abs(vz) * 0.006, axis: 1, sign, memW: 0 });
-        opts.push({ dk: 1, dm: 0, score: 0.02, axis: 0, sign: 1, memW: 0 });
-        opts.push({ dk: -1, dm: 0, score: 0.02, axis: 0, sign: -1, memW: 0 });
-      }
-      const node = g.nodeIdx(k, m);
-      const mem = this.routeMem.get(node);
-      for (const o of opts) {
-        const dirIdx = o.dk === 1 ? 0 : o.dk === -1 ? 1 : o.dm === 1 ? 2 : 3;
+    let lastDx = dirX, lastDz = dirZ;
+
+    for (let step = 0; step < 8 && walked < minD; step++) {
+      const nd = g.nodes[curId];
+      if (!nd || nd.neighbors.length === 0) break;
+      const mem = this.routeMem.get(curId);
+      let bestId = -1;
+      let bestScore = -Infinity;
+      let bestLearned = false;
+      let bestDx = dirX, bestDz = dirZ;
+
+      for (let i = 0; i < nd.neighbors.length; i++) {
+        const nbId = nd.neighbors[i];
+        const nb = g.nodes[nbId];
+        const dx = nb.x - nd.x, dz = nb.z - nd.z;
+        const d = Math.hypot(dx, dz) || 1;
+        const ux = dx / d, uz = dz / d;
+        const align = ux * dirX + uz * dirZ;
+        if (align < -0.35) continue; // don't turn backward
+        let score = align * 1.4 + Math.random() * 0.22;
+        let memW = 0;
         if (mem) {
-          const w = mem[dirIdx] / 4;
-          o.score += ROUTE_MEM.weight * w;
-          o.memW = mem[dirIdx];
+          const dirIdx = Math.abs(ux) > Math.abs(uz) ? (ux > 0 ? 0 : 1) : (uz > 0 ? 2 : 3);
+          memW = mem[dirIdx];
+          score += ROUTE_MEM.weight * (memW / 4);
         }
-        o.score += Math.random() * 0.25;
-        // keep inside the grid
-        const nk = clamp(k + o.dk, -g.half, g.half);
-        const nm = clamp(m + o.dm, -g.half, g.half);
-        if (nk === k && nm === m) o.score = -1;
+        if (score > bestScore) {
+          bestScore = score;
+          bestId = nbId;
+          bestLearned = memW >= 2 && align < 0.5;
+          bestDx = ux; bestDz = uz;
+        }
       }
-      let best = opts[0];
-      for (const o of opts) if (o.score > best.score) best = o;
-      if (best.memW >= 2 && best.axis !== axis) learned = true; // habit beat the straight line
-      k = clamp(k + best.dk, -g.half, g.half);
-      m = clamp(m + best.dm, -g.half, g.half);
-      axis = best.axis;
-      sign = best.sign;
-      walked += PITCH;
+      if (bestId === -1) break;
+      const nextNd = g.nodes[bestId];
+      walked += Math.hypot(nextNd.x - nd.x, nextNd.z - nd.z);
+      curId = bestId;
+      dirX = bestDx; dirZ = bestDz;
+      lastDx = bestDx; lastDz = bestDz;
+      if (bestLearned) learned = true;
     }
+
     if (learned) this.stats.routesLearned++;
     void maxD;
-    return { x: k * PITCH, z: m * PITCH, axis };
+    const out = g.nodes[curId] ?? { x: player.x, z: player.z };
+    const axis = Math.abs(lastDx) >= Math.abs(lastDz) ? 0 : 1;
+    return { x: out.x, z: out.z, axis };
   }
 
   // ------------------------------------------------------------------
@@ -938,7 +986,7 @@ export class Director {
   private deployApexSquad(player: PlayerCar, city: City): void {
     const pv = Math.abs(player.speed) > 4 ? headingOf(player.vx, player.vz) : player.heading;
     for (const side of [-0.45, 0.45]) {
-      const node = this.nodeAround(player.x, player.z, pv + side, 160, 220, 0.25);
+      const node = this.nodeAround(player.x, player.z, pv + side, 160, 240, 0.28, city);
       const head = headingOf(player.x - node.x, player.z - node.z);
       const p = this.acquire('SUPER', clampWorld(node.x), clampWorld(node.z), head, 'INTERCEPT');
       if (p) {
@@ -950,7 +998,6 @@ export class Director {
         p.vz = Math.cos(head) * 46;
       }
     }
-    void city;
     this.events.push({ t: 'apex' });
     this.chatter('APEX HYPER-INTERCEPTORS AUTHORIZED. NO ONE OUTRUNS THEM.');
   }
@@ -1031,12 +1078,15 @@ export class Director {
   // ------------------------------------------------------------------
   private pickType(): PoliceType {
     const h = this.heat;
+    // Rich visual police variety right from Heat 1: Patrol Cruisers + Tactical SUVs + High-Speed Police Bikes!
+    // Escalating into Sports Interceptors, Armored 6x6 SWAT Trucks & Apex Hyper-Supercars!
     const weights: [PoliceType, number][] = [
-      ['SEDAN', 1.0],
-      ['INTERCEPTOR', h >= 2 ? 0.7 : 0],
-      ['SUV', h >= 2 ? 0.45 : 0],
-      ['SUPER', h >= 4 ? 0.35 : 0],
-      ['TRUCK', h >= 5 ? 0.18 : 0],
+      ['SEDAN',       0.95],
+      ['SUV',         h >= 2 ? 0.65 : 0.42],
+      ['BIKE',        h >= 3 ? 0.42 : 0.48],
+      ['INTERCEPTOR', h >= 2 ? 0.68 : 0.25],
+      ['TRUCK',       h >= 3 ? 0.26 : (h >= 2 ? 0.14 : 0.08)],
+      ['SUPER',       h >= 4 ? 0.36 : 0],
     ];
     let total = 0;
     for (const [, w] of weights) total += w;
@@ -1153,9 +1203,12 @@ export class Director {
   }
 
   // ------------------------------------------------------------------
-  // Sample a road node around a point by direction + distance (deterministic,
-  // unlike uniform random node picks which rarely land in the target annulus).
-  private nodeAround(px: number, pz: number, ang: number, minD: number, maxD: number, spread = 0.6): { x: number; z: number } {
+  // Sample a valid drivable road point around a target using the real interconnected road graph
+  // (guarantees police never spawn inside buildings or water across the 6x6 km city).
+  private nodeAround(px: number, pz: number, ang: number, minD: number, maxD: number, spread = 0.6, city?: City): { x: number; z: number; heading?: number } {
+    if (city) {
+      return city.graph.roadPointAround(px, pz, ang, minD, maxD, spread);
+    }
     const a = ang + rand(-spread, spread);
     const d = rand(minD, maxD);
     let x = px + Math.sin(a) * d;
@@ -1175,8 +1228,6 @@ export class Director {
       let ang: number;
       let minD: number, maxD: number;
       if (roll < 0.45) {
-        // intercept: ahead of the player's predicted route, biased toward
-        // the direction the player has been favouring
         mode = 'ahead';
         ang = (Math.random() < 0.55 ? pv : biasedDir);
         minD = 200; maxD = 420;
@@ -1189,19 +1240,23 @@ export class Director {
         ang = pv + (Math.random() < 0.5 ? 1 : -1) * Math.PI / 2;
         minD = 160; maxD = 320;
       }
-      const node = this.nodeAround(player.x, player.z, ang, minD, maxD, mode === 'ahead' ? 0.5 : 0.8);
+      const node = this.nodeAround(player.x, player.z, ang, minD, maxD, mode === 'ahead' ? 0.5 : 0.8, city);
       const nx = node.x, nz = node.z;
-      if (dist(nx, nz, player.x, player.z) < 130) continue; // too close: skip (no teleport feel)
+      if (dist(nx, nz, player.x, player.z) < 130) continue;
 
-      const roadH = city.graph.roadHeadingAt(nx, nz);
-      const head = roadH === 0 ? (Math.random() < 0.5 ? 0 : Math.PI) : (Math.random() < 0.5 ? Math.PI / 2 : -Math.PI / 2);
+      const roadH = node.heading !== undefined ? node.heading : city.graph.roadHeadingAt(nx, nz);
+      // Orient convoy toward the player along the road tangent
+      const toPx = player.x - nx, toPz = player.z - nz;
+      const dotF = Math.sin(roadH) * toPx + Math.cos(roadH) * toPz;
+      const head = dotF >= 0 ? roadH : roadH + Math.PI;
       const convoy = Math.min(randInt(3, 5), n - spawned);
       for (let i = 0; i < convoy; i++) {
         const off = -i * 9;
-        const ox = nx - Math.sin(head) * off + (roadH === 0 ? rand(-3.5, 3.5) : 0);
-        const oz = nz - Math.cos(head) * off + (roadH === 0 ? 0 : rand(-3.5, 3.5));
+        const rawX = nx + Math.sin(head) * off;
+        const rawZ = nz + Math.cos(head) * off;
+        const snapped = city.graph.snap(clampWorld(rawX), clampWorld(rawZ));
         const role: PoliceEnt['role'] = mode === 'ahead' ? 'INTERCEPT' : 'CHASE';
-        const px = clampWorld(ox), pz = clampWorld(oz);
+        const px = clampWorld(snapped.x), pz = clampWorld(snapped.z);
         const unit = this.acquire(this.pickType(), px, pz, head, role);
         if (unit) unit.y = city.groundHeightAt(px, pz);
         spawned++;

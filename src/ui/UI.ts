@@ -2,11 +2,13 @@
 // settings wiring, pause & game-over screens.
 
 import {
-  CAM_MODES, CAR_DEFS, PAINT_PRESETS, NEON_PRESETS, FLAME_PRESETS, GAME_MODES,
+  CAM_MODES, CAR_DEFS, PAINT_PRESETS, NEON_PRESETS, FLAME_PRESETS, GAME_MODES, EXTENT,
+  TUNING_PARTS, TUNING_COSTS, TUNING_MAX_LEVEL,
   type Settings, type GameModeId,
 } from '../core/Config';
+import { CITY_START, CITY_DESTINATION, DISTRICTS, riverCenterX, riverHalfWidth } from '../world/Districts';
 import { fmtTime, clamp01 } from '../utils/math';
-import type { Records, ActiveContract, RunRecord } from '../types';
+import type { Records, ActiveContract, RunRecord, TuningPartId } from '../types';
 
 export interface GoStats {
   time: number; maxPursuers: number; kills: number; nearMiss: number;
@@ -16,6 +18,8 @@ export interface GoStats {
   evades: number; breakers: number;
   score: number; bestCombo: number; counterPits: number; empCount: number;
   repEarned: number; totalRep: number; carName: string; modeName: string;
+  healthPct?: number;
+  routeTrail?: { x: number; z: number }[];
 }
 
 export class UI {
@@ -34,26 +38,27 @@ export class UI {
   onModeChange: ((mode: GameModeId) => void) | null = null;
   onSelectCar: ((id: string) => void) | null = null;
   onUnlockCar: ((id: string) => void) | null = null;
+  onUpgradePart: ((part: TuningPartId) => void) | null = null;
   onCustomChange: ((kind: 'paint' | 'neon' | 'flame', idx: number) => void) | null = null;
 
   constructor() {
     const ids = [
       'loading', 'loading-fill', 'loading-text',
       'menu', 'menu-best', 'menu-rep', 'menu-nav', 'mode-selector', 'mode-desc',
-      'panel-garage', 'garage-rep', 'garage-cars', 'garage-paints', 'garage-neons', 'garage-flames',
+      'panel-garage', 'garage-rep', 'garage-tuning', 'garage-cars', 'garage-paints', 'garage-neons', 'garage-flames',
       'panel-records', 'panel-controls', 'panel-settings', 'records-body', 'records-history',
-      'hud', 'hud-time', 'hud-best', 'hud-score', 'hud-combo-mini', 'hud-dist', 'hud-contracts', 'hud-mode-badge',
+      'hud', 'hud-time', 'hud-best', 'hud-score', 'hud-combo-mini', 'hud-dist', 'hud-gate-dist', 'hud-pos-row', 'hud-pos', 'hud-contracts', 'hud-mode-badge',
       'hud-count', 'hud-kills', 'hud-nearmiss',
       'hud-heat-stars', 'hud-heat-name', 'hud-speed', 'hud-gear', 'speedo', 'rpm-fill', 'hud-slipstream',
       'hud-drift', 'hud-drift-val', 'hud-drift-fill', 'drift-boost-lbl', 'drift-boost-fill',
-      'bar-health', 'bar-nitro', 'bar-overdrive', 'overdrive-tag', 'hud-revivals', 'hud-emp', 'hud-shred',
+      'bar-health', 'hud-hp-pct', 'bar-nitro', 'bar-overdrive', 'overdrive-tag', 'hud-revivals', 'hud-emp', 'hud-shred',
       'hud-combo', 'combo-mult', 'combo-pts', 'combo-action', 'combo-fill',
       'hud-district', 'district-name',
       'minimap', 'fps', 'busted', 'busted-arc',
       'evade-row', 'bar-evade',
       'warnings', 'toasts', 'hud-hint', 'dispatch', 'dispatch-text',
       'pause', 'pause-time',
-      'gameover', 'go-reason', 'go-sub', 'go-newbest', 'go-rep', 'go-time', 'go-grid', 'go-retry', 'go-menu',
+      'gameover', 'go-reason', 'go-sub', 'go-rank', 'go-route-map', 'go-newbest', 'go-rep', 'go-time', 'go-grid', 'go-retry', 'go-menu',
       'fatal', 'fatal-msg',
       'fx-flash', 'fx-damage', 'fx-slowmo',
       'set-quality', 'set-adaptive', 'set-density', 'set-shake', 'set-flash',
@@ -253,8 +258,61 @@ export class UI {
 
   renderGarage(r: Records): void {
     this.el['garage-rep'].textContent = `${Math.round(r.rep).toLocaleString()} REP`;
+
+    // ---- Performance Tuning Shop (5 real parts, Lv 0..5) ----
+    const tuneBox = this.el['garage-tuning'];
+    if (tuneBox) {
+      tuneBox.innerHTML = '';
+      for (const part of TUNING_PARTS) {
+        const lv = r.tuning[part.id];
+        const maxed = lv >= TUNING_MAX_LEVEL;
+        const cost = maxed ? 0 : TUNING_COSTS[lv];
+        const canBuy = !maxed && r.rep >= cost;
+
+        const card = document.createElement('div');
+        card.className = 'tune-card';
+        card.innerHTML = `<div class="tune-top"><span class="tune-name">${part.name}</span><span class="tune-lv">${maxed ? 'MAX STAGE' : `STAGE ${lv}/${TUNING_MAX_LEVEL}`}</span></div>`
+          + `<div class="tune-desc">${part.desc}</div>`;
+
+        const bot = document.createElement('div');
+        bot.className = 'tune-bot';
+        const pips = document.createElement('div');
+        pips.className = 'tune-pips';
+        for (let i = 0; i < TUNING_MAX_LEVEL; i++) {
+          const pip = document.createElement('div');
+          pip.className = 'tune-pip' + (i < lv ? ' on' : '');
+          pips.appendChild(pip);
+        }
+        bot.appendChild(pips);
+
+        const btn = document.createElement('button');
+        if (maxed) {
+          btn.className = 'gar-btn eq';
+          btn.textContent = 'MAXED';
+        } else {
+          btn.className = canBuy ? 'gar-btn locked' : 'gar-btn cant';
+          btn.textContent = `${cost.toLocaleString()} REP`;
+          if (canBuy) {
+            btn.addEventListener('click', () => {
+              this.uiSelect();
+              if (this.onUpgradePart) this.onUpgradePart(part.id);
+            });
+          }
+        }
+        bot.appendChild(btn);
+        card.appendChild(bot);
+        tuneBox.appendChild(card);
+      }
+    }
+
     const carsBox = this.el['garage-cars'];
     carsBox.innerHTML = '';
+    const tBonus = [
+      r.tuning.engine * 3 + r.tuning.turbo * 2,
+      r.tuning.engine * 2 + r.tuning.turbo * 3 + r.tuning.nitro * 2,
+      r.tuning.tires * 4,
+      r.tuning.armor * 5,
+    ];
     for (const c of CAR_DEFS) {
       const unlocked = r.unlockedCars.includes(c.id);
       const equipped = r.selectedCar === c.id;
@@ -270,9 +328,10 @@ export class UI {
       stats.className = 'gar-stats';
       const labels = ['SPD', 'ACC', 'DRF', 'ARM'];
       for (let i = 0; i < 4; i++) {
+        const val = Math.min(100, c.stats[i] + (unlocked ? tBonus[i] : 0));
         const st = document.createElement('div');
         st.className = 'gar-stat';
-        st.innerHTML = `<span>${labels[i]}</span><div class="gbar"><i style="width:${c.stats[i]}%"></i></div>`;
+        st.innerHTML = `<span>${labels[i]}</span><div class="gbar"><i style="width:${val}%"></i></div>`;
         stats.appendChild(st);
       }
       card.appendChild(stats);
@@ -398,7 +457,7 @@ export class UI {
     speed: number; gear: number; rpm: number; health: number; nitro: number;
     evade: number; adrenaline: number; overdriveActive: boolean; overdriveFrac: number;
     empCd: number; tireShredT: number; slipstreaming: boolean; driftBoostActive: boolean;
-    revivals: number; comboMult: number;
+    revivals: number; comboMult: number; gateDist?: number; racePos?: number; raceTotal?: number;
   }): void {
     this.el['hud-time'].textContent = fmtTime(s.time);
     this.el['hud-best'].textContent = fmtTime(s.best);
@@ -411,6 +470,24 @@ export class UI {
       cm.classList.add('hidden');
     }
     this.el['hud-dist'].textContent = s.dist >= 1000 ? (s.dist / 1000).toFixed(2) + ' km' : Math.round(s.dist) + ' m';
+    const gdEl = this.el['hud-gate-dist'];
+    if (gdEl && s.gateDist !== undefined) {
+      const gd = Math.max(0, s.gateDist);
+      gdEl.textContent = gd >= 1000 ? (gd / 1000).toFixed(2) + ' km' : Math.round(gd) + ' m';
+      gdEl.style.color = gd < 480 ? '#ffd24a' : '#62ffda';
+    }
+    const posRow = this.el['hud-pos-row'];
+    const posEl = this.el['hud-pos'];
+    if (posRow && posEl) {
+      if (s.racePos !== undefined && s.raceTotal !== undefined && s.raceTotal > 1) {
+        posRow.classList.remove('hidden');
+        const suf = s.racePos === 1 ? 'ST' : s.racePos === 2 ? 'ND' : s.racePos === 3 ? 'RD' : 'TH';
+        posEl.textContent = `${s.racePos}${suf} / ${s.raceTotal}`;
+        posEl.style.color = s.racePos === 1 ? '#ffd24a' : s.racePos <= 2 ? '#5effd8' : '#ff6a78';
+      } else {
+        posRow.classList.add('hidden');
+      }
+    }
     this.el['hud-count'].textContent = String(s.count);
     this.el['hud-kills'].textContent = String(s.kills);
     this.el['hud-nearmiss'].textContent = String(s.nearMiss);
@@ -431,8 +508,14 @@ export class UI {
     this.el['hud-slipstream'].classList.toggle('hidden', !s.slipstreaming);
 
     const hf = this.el['bar-health'] as HTMLElement;
-    hf.style.transform = `scaleX(${s.health / 100})`;
-    hf.classList.toggle('low', s.health < 35);
+    const hpPct = Math.max(0, Math.round(s.health));
+    hf.style.transform = `scaleX(${clamp01(s.health / 100)})`;
+    hf.classList.toggle('low', hpPct < 35);
+    const hpTxt = this.el['hud-hp-pct'];
+    if (hpTxt) {
+      hpTxt.textContent = `${hpPct}%`;
+      hpTxt.style.color = hpPct < 30 ? '#ff3b52' : hpPct < 60 ? '#ffb84d' : '#58f29c';
+    }
     (this.el['bar-nitro'] as HTMLElement).style.transform = `scaleX(${s.nitro / 100})`;
 
     // overdrive gauge + ready/active tag
@@ -608,12 +691,33 @@ export class UI {
     go.classList.remove('hidden');
     this.el['go-reason'].textContent = reason;
     this.el['go-sub'].textContent = reason === 'ESCAPED!'
-      ? `${stats.carName} BROKE THE LOCKDOWN IN ${stats.modeName}.`
+      ? `${stats.carName} BREACHED SECTOR 09 LOCKDOWN GATE!`
       : reason === 'RAMPAGE COMPLETE'
       ? `BLITZ COMPLETE IN ${stats.carName} — ${stats.kills} UNITS WRECKED.`
       : reason === 'WRECKED'
-      ? 'THE CITY CLAIMED ANOTHER CAR.'
+      ? 'YOUR CAR WAS DESTROYED BY POLICE PURSUIT.'
       : 'THEY TOOK YOU ALIVE. THERE WAS NO WAY OUT.';
+
+    // Escape Rank Badge (S / A / B / C) on victory!
+    const rankEl = this.el['go-rank'];
+    if (rankEl) {
+      if (reason === 'ESCAPED!') {
+        const hp = stats.healthPct ?? 50;
+        const pts = (stats.time < 180 ? 45 : stats.time < 300 ? 30 : 18)
+          + Math.min(35, hp * 0.4) + Math.min(25, stats.kills * 2.5);
+        const rank = pts >= 82 ? 'S' : pts >= 62 ? 'A' : pts >= 44 ? 'B' : 'C';
+        rankEl.textContent = rank;
+        rankEl.style.borderColor = rank === 'S' ? '#ffd24a' : rank === 'A' ? '#00f0ff' : '#80ffb8';
+        rankEl.style.color = rank === 'S' ? '#ffe680' : rank === 'A' ? '#8ef8ff' : '#96ffc6';
+        rankEl.classList.remove('hidden');
+      } else {
+        rankEl.classList.add('hidden');
+      }
+    }
+
+    // Draw actual driven route replay trace across the 6x6 km Shanghai city!
+    this.drawRouteReplay(stats.routeTrail ?? [], reason === 'ESCAPED!');
+
     this.el['go-rep'].textContent = `+${Math.round(stats.repEarned).toLocaleString()} REP EARNED  ·  TOTAL: ${Math.round(stats.totalRep).toLocaleString()} REP`;
     this.el['go-time'].textContent = fmtTime(stats.finalTime) + 's';
     const isNew = stats.finalTime > stats.bestTime && stats.finalTime > 0;
@@ -654,6 +758,80 @@ export class UI {
       cell.appendChild(kEl);
       grid.appendChild(cell);
     }
+  }
+
+  private drawRouteReplay(trail: { x: number; z: number }[], escaped: boolean): void {
+    const canvas = this.el['go-route-map'] as HTMLCanvasElement | undefined;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const S = canvas.width;
+    const span = EXTENT * 2;
+    const scale = S / span;
+    const mx = (wx: number) => (wx + EXTENT) * scale;
+    const mz = (wz: number) => (EXTENT - wz) * scale;
+
+    ctx.clearRect(0, 0, S, S);
+    ctx.fillStyle = '#050812';
+    ctx.fillRect(0, 0, S, S);
+
+    // Subtle district quadrants
+    const drawRect = (x0: number, x1: number, z0: number, z1: number, fill: string) => {
+      ctx.fillStyle = fill;
+      ctx.fillRect(mx(x0), mz(z1), (x1 - x0) * scale, (z1 - z0) * scale);
+    };
+    drawRect(-EXTENT, -720, 600, EXTENT, DISTRICTS.waterfront.mapFill);
+    drawRect(-720, 1080, 1080, EXTENT, DISTRICTS.expressway.mapFill);
+    drawRect(1080, EXTENT, 1080, EXTENT, DISTRICTS.lockdown.mapFill);
+    drawRect(-540, 1080, -960, 1080, DISTRICTS.financial.mapFill);
+    drawRect(1080, EXTENT, -EXTENT, 1080, DISTRICTS.industrial.mapFill);
+    drawRect(-EXTENT, -540, -EXTENT, 600, DISTRICTS.downtown.mapFill);
+
+    // Ocean + Huangpu river
+    drawRect(-EXTENT, -2640, -EXTENT, EXTENT, 'rgba(18, 92, 160, 0.55)');
+    ctx.fillStyle = 'rgba(20, 110, 175, 0.55)';
+    ctx.beginPath();
+    for (let i = 0; i <= 24; i++) {
+      const z = -EXTENT + span * (i / 24);
+      const x = riverCenterX(z) - riverHalfWidth(z);
+      if (i === 0) ctx.moveTo(mx(x), mz(z)); else ctx.lineTo(mx(x), mz(z));
+    }
+    for (let i = 24; i >= 0; i--) {
+      const z = -EXTENT + span * (i / 24);
+      const x = riverCenterX(z) + riverHalfWidth(z);
+      ctx.lineTo(mx(x), mz(z));
+    }
+    ctx.closePath();
+    ctx.fill();
+
+    // Actual driven route trace!
+    if (trail.length >= 2) {
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = escaped ? 'rgba(0, 255, 195, 0.35)' : 'rgba(255, 80, 100, 0.32)';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(mx(trail[0].x), mz(trail[0].z));
+      for (let i = 1; i < trail.length; i++) ctx.lineTo(mx(trail[i].x), mz(trail[i].z));
+      ctx.stroke();
+
+      ctx.strokeStyle = escaped ? '#5effd8' : '#ff5874';
+      ctx.lineWidth = 2.0;
+      ctx.stroke();
+    }
+
+    // Start & Escape Gate markers
+    ctx.fillStyle = '#00ff9c';
+    ctx.beginPath(); ctx.arc(mx(CITY_START.x), mz(CITY_START.z), 4, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = escaped ? '#ffd24a' : '#ff2b4a';
+    ctx.beginPath(); ctx.arc(mx(CITY_DESTINATION.x), mz(CITY_DESTINATION.z), 4.5, 0, Math.PI * 2); ctx.fill();
+
+    // Header tag
+    ctx.fillStyle = 'rgba(4, 8, 18, 0.78)';
+    ctx.fillRect(0, 0, S, 18);
+    ctx.fillStyle = '#9be8ff';
+    ctx.font = '10px Share Tech Mono, monospace';
+    ctx.fillText(escaped ? 'ESCAPE ROUTE REPLAY' : 'PURSUIT ROUTE TRACE', 8, 12);
   }
 
   fatal(msg: string): void {

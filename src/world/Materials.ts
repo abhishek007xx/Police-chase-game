@@ -1,0 +1,652 @@
+// Shared PBR material & procedural texture library for realistic Shanghai night metropolis.
+// Realistic architectural contrast: smoked curtain-wall glass, Puxi granite/limestone,
+// weathered steel, golden sandy beach, coastal pier timber, wet asphalt, and animated ocean surf.
+
+import * as THREE from 'three';
+import { hash01 } from '../utils/math';
+import type { DistrictId } from '../types';
+
+export class EnvironmentMaterials {
+  // Ground, Beach, Piers & Roads
+  readonly cityBaseMat: THREE.MeshStandardMaterial;
+  readonly plazaPaverMat: THREE.MeshStandardMaterial;
+  readonly wetAsphaltMat: THREE.MeshStandardMaterial;
+  readonly bridgeDeckMat: THREE.MeshStandardMaterial;
+  readonly sidewalkMat: THREE.MeshStandardMaterial;
+  readonly curbMat: THREE.MeshStandardMaterial;
+  readonly barrierConcreteMat: THREE.MeshStandardMaterial;
+  readonly roadMarkingsMat: THREE.MeshBasicMaterial;
+  readonly poleSteelMat: THREE.MeshStandardMaterial;
+  readonly lampHeadMat: THREE.MeshBasicMaterial;
+  readonly darkSteelMat: THREE.MeshStandardMaterial;
+  readonly roofMat: THREE.MeshStandardMaterial;
+  readonly tunnelWallMat: THREE.MeshStandardMaterial;
+  readonly concreteMat: THREE.MeshStandardMaterial;
+  readonly sandMat: THREE.MeshStandardMaterial;
+  readonly woodMat: THREE.MeshStandardMaterial;
+  readonly railSteelMat: THREE.MeshStandardMaterial;
+
+  // Animated Shanghai River & Open Ocean Water Shaders
+  readonly waterMat: THREE.ShaderMaterial;
+  readonly oceanMat: THREE.ShaderMaterial;
+
+  // Per-District Realistic Architectural Facades + Heritage Stone + Residential Houses/Villas!
+  readonly facadeMats: Record<DistrictId, THREE.MeshStandardMaterial>;
+  readonly heritageStoneMat: THREE.MeshStandardMaterial;
+  readonly houseBrickMat: THREE.MeshStandardMaterial;
+  readonly housePlasterMat: THREE.MeshStandardMaterial;
+  readonly terracottaRoofMat: THREE.MeshStandardMaterial;
+  readonly glassSkyMat: THREE.MeshStandardMaterial;
+  readonly neonBillboardMats: THREE.MeshBasicMaterial[] = [];
+
+  // Controlled Architectural Accent Materials
+  readonly neonCyan: THREE.MeshBasicMaterial;
+  readonly neonBlue: THREE.MeshBasicMaterial;
+  readonly neonMagenta: THREE.MeshBasicMaterial;
+  readonly neonPurple: THREE.MeshBasicMaterial;
+  readonly neonAmber: THREE.MeshBasicMaterial;
+  readonly neonCrimson: THREE.MeshBasicMaterial;
+  readonly neonGold: THREE.MeshBasicMaterial;
+  readonly neonWhite: THREE.MeshBasicMaterial;
+
+  // District & Street-Life Props
+  readonly containerMat: THREE.MeshStandardMaterial;
+  readonly siloMat: THREE.MeshStandardMaterial;
+  readonly foliageMat: THREE.MeshStandardMaterial;
+  readonly trunkMat: THREE.MeshStandardMaterial;
+
+  private disposables: (THREE.Material | THREE.Texture)[] = [];
+
+  constructor() {
+    // Helper: safely load CC0 Poly Haven photographic textures in browser/Electron (no-op fallback in Node tests!)
+    const canLoadImages = typeof window !== 'undefined' && typeof Image !== 'undefined';
+    const texLoader = canLoadImages ? new THREE.TextureLoader() : null;
+    const loadPhotoTex = (path: string, repX = 1, repY = 1, srgb = true): THREE.Texture | null => {
+      if (!texLoader) return null;
+      const t = this.track(texLoader.load(path));
+      if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.repeat.set(repX, repY);
+      t.anisotropy = 8;
+      return t;
+    };
+
+    // 1. Base ground & realistic Poly Haven photographed stone paving sidewalks
+    this.cityBaseMat = this.track(new THREE.MeshStandardMaterial({
+      color: 0x151a24, metalness: 0.12, roughness: 0.86, envMapIntensity: 0.36,
+    }));
+
+    const photoPaving = loadPhotoTex('./textures/paving_diff.jpg', 2, 2, true);
+    const swTex = photoPaving ?? this.makeSidewalkTexture();
+    this.sidewalkMat = this.track(new THREE.MeshStandardMaterial({
+      color: 0x9aa4b4, map: swTex, metalness: 0.06, roughness: 0.84, envMapIntensity: 0.34,
+    }));
+    this.plazaPaverMat = this.track(new THREE.MeshStandardMaterial({
+      color: 0x626c7c, map: swTex, metalness: 0.10, roughness: 0.80, envMapIntensity: 0.40,
+    }));
+
+    // 2. Real Poly Haven Photographed Asphalt Road Surface (Albedo + Normal + Roughness!)
+    const asphalt = this.makeWetAsphaltTextures();
+    const photoAspDiff = loadPhotoTex('./textures/asphalt_diff.jpg', 3, 3, true);
+    const photoAspRough = loadPhotoTex('./textures/asphalt_rough.jpg', 3, 3, false);
+    const photoAspNorm = loadPhotoTex('./textures/asphalt_norm.jpg', 3, 3, false);
+    this.wetAsphaltMat = this.track(new THREE.MeshStandardMaterial({
+      color: photoAspDiff ? 0xa4b0c2 : 0xffffff,
+      map: photoAspDiff ?? asphalt.map,
+      roughnessMap: photoAspRough ?? asphalt.roughnessMap,
+      normalMap: photoAspNorm ?? undefined,
+      normalScale: new THREE.Vector2(1.05, 1.05),
+      metalness: 0.16,
+      roughness: 0.80,
+      envMapIntensity: 0.90,
+    }));
+    this.bridgeDeckMat = this.track(new THREE.MeshStandardMaterial({
+      color: photoAspDiff ? 0xaab6c8 : 0xd0d8e4,
+      map: photoAspDiff ?? asphalt.map,
+      roughnessMap: photoAspRough ?? asphalt.roughnessMap,
+      normalMap: photoAspNorm ?? undefined,
+      normalScale: new THREE.Vector2(0.95, 0.95),
+      metalness: 0.18,
+      roughness: 0.82,
+      envMapIntensity: 0.85,
+    }));
+
+    this.curbMat = this.track(new THREE.MeshStandardMaterial({
+      color: 0x4b5566, metalness: 0.16, roughness: 0.74,
+    }));
+    this.concreteMat = this.track(new THREE.MeshStandardMaterial({
+      color: 0x3b4352, metalness: 0.15, roughness: 0.82, envMapIntensity: 0.42,
+    }));
+    this.barrierConcreteMat = this.track(new THREE.MeshStandardMaterial({
+      color: 0x333c4c, metalness: 0.28, roughness: 0.62, envMapIntensity: 0.55,
+    }));
+    this.roadMarkingsMat = this.track(new THREE.MeshBasicMaterial({
+      vertexColors: true, side: THREE.DoubleSide,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+    }));
+    this.poleSteelMat = this.track(new THREE.MeshStandardMaterial({
+      color: 0x2e3748, metalness: 0.74, roughness: 0.35, envMapIntensity: 0.85,
+    }));
+    this.railSteelMat = this.track(new THREE.MeshStandardMaterial({
+      color: 0x5c687a, metalness: 0.84, roughness: 0.28, envMapIntensity: 1.1,
+    }));
+    this.lampHeadMat = this.track(new THREE.MeshBasicMaterial({ vertexColors: true }));
+    this.darkSteelMat = this.track(new THREE.MeshStandardMaterial({
+      color: 0x1d2534, metalness: 0.72, roughness: 0.32, envMapIntensity: 1.05,
+    }));
+    this.roofMat = this.track(new THREE.MeshStandardMaterial({
+      color: 0x222938, metalness: 0.24, roughness: 0.86, envMapIntensity: 0.36,
+    }));
+    this.tunnelWallMat = this.track(new THREE.MeshStandardMaterial({
+      color: 0x262e3e, metalness: 0.22, roughness: 0.72,
+    }));
+    this.glassSkyMat = this.track(new THREE.MeshStandardMaterial({
+      color: 0x22466e, emissive: 0x0d2846, emissiveIntensity: 0.50,
+      metalness: 0.86, roughness: 0.14, envMapIntensity: 1.35,
+    }));
+
+    // 3. Coastal Golden Sand Beach & Weathered Pier Timber
+    this.sandMat = this.track(new THREE.MeshStandardMaterial({
+      color: 0xc9b48a, map: this.makeSandTexture(), metalness: 0.04, roughness: 0.92, envMapIntensity: 0.32,
+    }));
+    this.woodMat = this.track(new THREE.MeshStandardMaterial({
+      color: 0x6b4e38, metalness: 0.06, roughness: 0.88, envMapIntensity: 0.28,
+    }));
+
+    // 4. Shared Architectural Accent Materials
+    this.neonCyan    = this.track(new THREE.MeshBasicMaterial({ color: 0x1cf0ff }));
+    this.neonBlue    = this.track(new THREE.MeshBasicMaterial({ color: 0x3888ff }));
+    this.neonMagenta = this.track(new THREE.MeshBasicMaterial({ color: 0xf432d8 }));
+    this.neonPurple  = this.track(new THREE.MeshBasicMaterial({ color: 0xa44cff }));
+    this.neonAmber   = this.track(new THREE.MeshBasicMaterial({ color: 0xffa634 }));
+    this.neonCrimson = this.track(new THREE.MeshBasicMaterial({ color: 0xff2842 }));
+    this.neonGold    = this.track(new THREE.MeshBasicMaterial({ color: 0xffcf58 }));
+    this.neonWhite   = this.track(new THREE.MeshBasicMaterial({ color: 0xeaf6ff }));
+
+    // 5. District & Street-Life Prop Materials
+    this.containerMat = this.track(new THREE.MeshStandardMaterial({
+      color: 0xffffff, metalness: 0.44, roughness: 0.58, envMapIntensity: 0.55,
+    }));
+    this.siloMat = this.track(new THREE.MeshStandardMaterial({
+      color: 0x6a7688, metalness: 0.72, roughness: 0.34, envMapIntensity: 1.0,
+    }));
+    this.foliageMat = this.track(new THREE.MeshStandardMaterial({
+      color: 0x347a52, emissive: 0x0d2616, emissiveIntensity: 0.42,
+      metalness: 0.04, roughness: 0.84, envMapIntensity: 0.36,
+    }));
+    this.trunkMat = this.track(new THREE.MeshStandardMaterial({
+      color: 0x5c4635, emissive: 0x120d08, emissiveIntensity: 0.25, metalness: 0.04, roughness: 0.90,
+    }));
+
+    // 6. Realistic Shanghai Architectural Facades + Real Photographed Residential Houses & Villas!
+    this.heritageStoneMat = this.makeHeritageStoneMat();
+    const photoBrick = loadPhotoTex('./textures/brick_diff.jpg', 1.5, 1.5, true);
+    const photoPlaster = loadPhotoTex('./textures/plaster_diff.jpg', 1.5, 1.5, true);
+    const photoRoof = loadPhotoTex('./textures/roof_diff.jpg', 2.5, 2.5, true);
+    this.houseBrickMat = this.track(new THREE.MeshStandardMaterial({
+      color: 0xe6c0ac, map: photoBrick ?? this.makeSidewalkTexture(),
+      emissive: 0x241610, emissiveIntensity: 0.36,
+      metalness: 0.05, roughness: 0.84, envMapIntensity: 0.36,
+    }));
+    this.housePlasterMat = this.track(new THREE.MeshStandardMaterial({
+      color: 0xf4ead8, map: photoPlaster ?? this.makeSidewalkTexture(),
+      emissive: 0x262018, emissiveIntensity: 0.36,
+      metalness: 0.04, roughness: 0.82, envMapIntensity: 0.38,
+    }));
+    this.terracottaRoofMat = this.track(new THREE.MeshStandardMaterial({
+      color: 0xd86e4c, map: photoRoof ?? undefined,
+      emissive: 0x2c120a, emissiveIntensity: 0.42,
+      metalness: 0.08, roughness: 0.78, envMapIntensity: 0.42,
+    }));
+    this.facadeMats = {
+      financial:  this.makeFacadeMat('financial'),
+      downtown:   this.makeFacadeMat('downtown'),
+      industrial: this.makeFacadeMat('industrial'),
+      expressway: this.makeFacadeMat('expressway'),
+      waterfront: this.makeFacadeMat('waterfront'),
+      lockdown:   this.makeFacadeMat('lockdown'),
+    };
+
+    // 7. Selective Shanghai Billboards
+    this.buildBillboardMaterials();
+
+    // 8. Animated Huangpu River Water Shader (neon skyline reflections)
+    this.waterMat = this.track(new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uFogColor: { value: new THREE.Color(0x0a142a) },
+        uFogDensity: { value: 0.00095 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }`,
+      fragmentShader: /* glsl */ `
+        uniform float uTime; uniform vec3 uFogColor; uniform float uFogDensity;
+        varying vec3 vWorldPos;
+        void main() {
+          vec2 p = vWorldPos.xz;
+          float w1 = sin(p.x * 0.075 + uTime * 1.5 + sin(p.y * 0.038)) * 0.5 + 0.5;
+          float w2 = sin(p.y * 0.06 - uTime * 1.15 + cos(p.x * 0.048)) * 0.5 + 0.5;
+          float ripple = w1 * 0.55 + w2 * 0.45;
+          vec3 base = mix(vec3(0.022, 0.058, 0.125), vec3(0.052, 0.125, 0.225), ripple);
+          float band = sin(p.y * 0.022 + sin(p.x * 0.055 + uTime * 2.0) * 1.3);
+          float cyanRef = smoothstep(0.58, 0.96, band) * smoothstep(0.38, 0.95, w1);
+          float goldRef = smoothstep(0.68, 0.98, sin(p.y * 0.029 - 1.3 + sin(p.x * 0.08 + uTime * 2.2))) * w2;
+          float magRef  = smoothstep(0.68, 0.98, sin(p.y * 0.018 + 2.1 + cos(p.x * 0.05 - uTime * 1.7))) * w1;
+          vec3 col = base + vec3(0.07, 0.36, 0.54) * cyanRef * 0.62
+                          + vec3(0.55, 0.40, 0.18) * goldRef * 0.48
+                          + vec3(0.42, 0.12, 0.40) * magRef * 0.38
+                          + vec3(0.68, 0.84, 1.0) * pow(ripple, 7.0) * 0.32;
+          float dist = length(cameraPosition - vWorldPos);
+          float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
+          col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
+          gl_FragColor = vec4(col, 1.0);
+        }`,
+    }));
+
+    // 9. Vast Open Ocean Shader with Animated Shoreline Surf Foam along West & North Beaches!
+    this.oceanMat = this.track(new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uFogColor: { value: new THREE.Color(0x0a142a) },
+        uFogDensity: { value: 0.00085 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }`,
+      fragmentShader: /* glsl */ `
+        uniform float uTime; uniform vec3 uFogColor; uniform float uFogDensity;
+        varying vec3 vWorldPos;
+        void main() {
+          vec2 p = vWorldPos.xz;
+          float swell1 = sin(p.x * 0.028 + uTime * 1.4 + sin(p.y * 0.014) * 2.0) * 0.5 + 0.5;
+          float swell2 = sin(p.y * 0.025 - uTime * 1.2 + cos(p.x * 0.016) * 2.0) * 0.5 + 0.5;
+          float chop = sin(p.x * 0.12 - p.y * 0.09 + uTime * 2.6) * 0.5 + 0.5;
+          float wave = swell1 * 0.45 + swell2 * 0.35 + chop * 0.20;
+
+          // Deep turquoise-to-midnight ocean gradient near sandy beach shores!
+          float distWestShore = max(0.0, (-2700.0 - p.x));
+          float distNorthShore = max(0.0, (p.y - 2520.0));
+          float nearShore = 1.0 - smoothstep(0.0, 260.0, min(distWestShore + step(p.y, 2520.0) * 0.0, 9999.0));
+          float shoreDist = (p.x < -2700.0 && p.y > 2520.0)
+            ? min(distWestShore, distNorthShore)
+            : (p.x < -2700.0 ? distWestShore : distNorthShore);
+          float shallow = 1.0 - smoothstep(0.0, 220.0, shoreDist);
+
+          vec3 deepCol = mix(vec3(0.018, 0.050, 0.115), vec3(0.042, 0.105, 0.205), wave);
+          vec3 shallowCol = mix(vec3(0.055, 0.185, 0.265), vec3(0.11, 0.28, 0.36), wave);
+          vec3 col = mix(deepCol, shallowCol, shallow * 0.85);
+
+          // Animated frothy white surf lines rolling onto the sandy beach!
+          float foamWave = sin(shoreDist * 0.18 - uTime * 2.4 + sin(p.y * 0.03 + p.x * 0.03) * 1.8);
+          float foam = smoothstep(0.68, 0.95, foamWave) * smoothstep(95.0, 0.0, shoreDist);
+          float edgeFoam = smoothstep(18.0, 0.0, shoreDist) * (0.65 + 0.35 * chop);
+          col = mix(col, vec3(0.76, 0.88, 0.96), clamp(foam * 0.72 + edgeFoam * 0.85, 0.0, 0.92));
+
+          // Moonlight reflection shimmer path across the open sea
+          col += vec3(0.72, 0.86, 1.0) * pow(wave, 8.0) * 0.38;
+
+          float dist = length(cameraPosition - vWorldPos);
+          float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
+          col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
+          gl_FragColor = vec4(col, 1.0);
+        }`,
+    }));
+  }
+
+  private track<T extends THREE.Material | THREE.Texture>(item: T): T {
+    this.disposables.push(item);
+    return item;
+  }
+
+  private makeSandTexture(): THREE.CanvasTexture {
+    const S = 256;
+    const cv = document.createElement('canvas'); cv.width = cv.height = S;
+    const g = cv.getContext('2d')!;
+    g.fillStyle = '#bca782';
+    g.fillRect(0, 0, S, S);
+    for (let i = 0; i < 2400; i++) {
+      const sh = 158 + Math.floor(hash01(i * 5.7) * 44);
+      g.fillStyle = `rgb(${sh},${Math.floor(sh * 0.88)},${Math.floor(sh * 0.68)})`;
+      g.fillRect(hash01(i * 11.3) * S, hash01(i * 19.1) * S, 2, 2);
+    }
+    // Gentle wind-blown sand ripples
+    g.strokeStyle = 'rgba(110,92,66,0.16)';
+    g.lineWidth = 3;
+    for (let y = 8; y < S; y += 22) {
+      g.beginPath(); g.moveTo(0, y); g.lineTo(S, y + 6); g.stroke();
+    }
+    const tex = this.track(new THREE.CanvasTexture(cv));
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(14, 60);
+    return tex;
+  }
+
+  private makeWetAsphaltTextures(): { map: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } {
+    const S = 512;
+    const alb = document.createElement('canvas'); alb.width = alb.height = S;
+    const ag = alb.getContext('2d')!;
+    ag.fillStyle = '#1b202b'; ag.fillRect(0, 0, S, S);
+
+    const rough = document.createElement('canvas'); rough.width = rough.height = S;
+    const rg = rough.getContext('2d')!;
+    rg.fillStyle = '#a8a8a8'; rg.fillRect(0, 0, S, S);
+
+    const aImg = ag.getImageData(0, 0, S, S);
+    const rImg = rg.getImageData(0, 0, S, S);
+    const ad = aImg.data, rd = rImg.data;
+    for (let i = 0; i < S * S; i++) {
+      const x = i % S;
+      const n = (hash01(i * 1.173 + 23) - 0.5) * 18;
+      const tireTrack = Math.sin((x / S) * Math.PI * 6) * 0.5 + 0.5;
+      const o = i * 4;
+      ad[o]     = Math.max(16, Math.min(58, 28 + n - tireTrack * 4));
+      ad[o + 1] = Math.max(19, Math.min(64, 34 + n - tireTrack * 3));
+      ad[o + 2] = Math.max(26, Math.min(82, 46 + n - tireTrack * 2));
+      const rv = Math.max(112, Math.min(214, 172 - tireTrack * 24 + n * 1.1));
+      rd[o] = rd[o + 1] = rd[o + 2] = rv;
+    }
+    ag.putImageData(aImg, 0, 0);
+    rg.putImageData(rImg, 0, 0);
+
+    for (let i = 0; i < 24; i++) {
+      const px = hash01(i * 19.3) * S, py = hash01(i * 41.7) * S;
+      const rad = 30 + hash01(i * 7.1) * 64;
+      for (const ox of [-S, 0, S]) {
+        for (const oy of [-S, 0, S]) {
+          // Deep low-roughness wet puddle core so skyline & streetlights mirror cleanly on asphalt!
+          const gr = rg.createRadialGradient(px + ox, py + oy, 4, px + ox, py + oy, rad);
+          gr.addColorStop(0, 'rgba(18,18,18,0.92)');
+          gr.addColorStop(0.55, 'rgba(42,42,42,0.68)');
+          gr.addColorStop(1, 'rgba(182,182,182,0)');
+          rg.fillStyle = gr;
+          rg.beginPath(); rg.arc(px + ox, py + oy, rad, 0, Math.PI * 2); rg.fill();
+
+          // Subtle darker damp tint inside puddle footprint on albedo map
+          const ga = ag.createRadialGradient(px + ox, py + oy, 4, px + ox, py + oy, rad);
+          ga.addColorStop(0, 'rgba(12,20,34,0.34)');
+          ga.addColorStop(1, 'rgba(12,20,34,0)');
+          ag.fillStyle = ga;
+          ag.beginPath(); ag.arc(px + ox, py + oy, rad, 0, Math.PI * 2); ag.fill();
+        }
+      }
+    }
+
+    const map = this.track(new THREE.CanvasTexture(alb));
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = map.wrapT = THREE.RepeatWrapping;
+    map.anisotropy = 8;
+    const roughnessMap = this.track(new THREE.CanvasTexture(rough));
+    roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
+    roughnessMap.anisotropy = 8;
+    return { map, roughnessMap };
+  }
+
+  private makeSidewalkTexture(): THREE.CanvasTexture {
+    const S = 256;
+    const cv = document.createElement('canvas'); cv.width = cv.height = S;
+    const g = cv.getContext('2d')!;
+    g.fillStyle = '#343c4c'; g.fillRect(0, 0, S, S);
+    for (let i = 0; i < 900; i++) {
+      const sh = 44 + Math.floor(hash01(i * 3.7) * 20);
+      g.fillStyle = `rgb(${sh},${sh + 5},${sh + 12})`;
+      g.fillRect(hash01(i * 7.1) * S, hash01(i * 11.3) * S, 3, 3);
+    }
+    g.strokeStyle = '#222834'; g.lineWidth = 2;
+    for (let k = 0; k < S; k += 64) {
+      g.beginPath(); g.moveTo(k, 0); g.lineTo(k, S); g.stroke();
+      g.beginPath(); g.moveTo(0, k); g.lineTo(S, k); g.stroke();
+    }
+    const tex = this.track(new THREE.CanvasTexture(cv));
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.anisotropy = 4;
+    return tex;
+  }
+
+  // Realistic Shanghai Bund / Puxi Heritage Limestone & Granite Masonry Facade (warm classical windows, zero neon!)
+  private makeHeritageStoneMat(): THREE.MeshStandardMaterial {
+    const W = 512, H = 512;
+    const acv = document.createElement('canvas'); acv.width = W; acv.height = H;
+    const ag = acv.getContext('2d')!;
+    const ecv = document.createElement('canvas'); ecv.width = W; ecv.height = H;
+    const eg = ecv.getContext('2d')!;
+
+    ag.fillStyle = '#3a3632'; ag.fillRect(0, 0, W, H);
+    eg.fillStyle = '#000000'; eg.fillRect(0, 0, W, H);
+
+    // Subtle granite stone ashlar courses
+    ag.fillStyle = 'rgba(20,18,16,0.22)';
+    for (let y = 0; y < H; y += 32) ag.fillRect(0, y, W, 2);
+
+    const cols = 10, rows = 12;
+    const cw = W / cols, ch = H / rows;
+    for (let r = 0; r < rows; r++) {
+      const isGround = r === rows - 1;
+      for (let c = 0; c < cols; c++) {
+        const x = c * cw + 8, y = r * ch + 7, ww = cw - 16, wh = ch - 13;
+        ag.fillStyle = '#262320'; ag.fillRect(x - 2, y - 2, ww + 4, wh + 4);
+        const lit = isGround ? hash01(c * 17 + 3) < 0.68 : hash01(r * 31 + c * 19) < 0.28;
+        if (lit) {
+          const col = isGround ? '#ffd592' : hash01(r + c * 7) < 0.75 ? '#f2c886' : '#dce8f6';
+          ag.fillStyle = col; ag.fillRect(x, y, ww, wh);
+          eg.fillStyle = col; eg.fillRect(x, y, ww, wh);
+          // Subtle window mullion crossbars so heritage windows look genuinely detailed!
+          ag.fillStyle = '#24201c';
+          ag.fillRect(x + ww * 0.48, y, 2, wh);
+          ag.fillRect(x, y + wh * 0.45, ww, 2);
+          eg.fillStyle = '#000000';
+          eg.fillRect(x + ww * 0.48, y, 2, wh);
+          eg.fillRect(x, y + wh * 0.45, ww, 2);
+        } else {
+          ag.fillStyle = '#1b2029'; ag.fillRect(x, y, ww, wh);
+        }
+      }
+      // Classical stone cornice ledge every 4 floors
+      if (r === 3 || r === 7 || r === 10) {
+        ag.fillStyle = '#564f46'; ag.fillRect(0, r * ch, W, 5);
+      }
+    }
+
+    const map = this.track(new THREE.CanvasTexture(acv));
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = map.wrapT = THREE.RepeatWrapping;
+    const emissiveMap = this.track(new THREE.CanvasTexture(ecv));
+    emissiveMap.colorSpace = THREE.SRGBColorSpace;
+    emissiveMap.wrapS = emissiveMap.wrapT = THREE.RepeatWrapping;
+
+    return this.track(new THREE.MeshStandardMaterial({
+      color: 0xd8cfc4, map, emissiveMap, emissive: 0xffffff, emissiveIntensity: 0.72,
+      metalness: 0.14, roughness: 0.78, envMapIntensity: 0.42,
+    }));
+  }
+
+  // Realistic Architectural Curtain-Wall Glass & Nighttime Window Suite Clustering
+  // (Real Shanghai skyscrapers have dark smoked glass + clustered warm/cool lit office floors, NOT random neon checkers!)
+  private makeFacadeMat(district: DistrictId): THREE.MeshStandardMaterial {
+    const W = 512, H = 1024;
+    const acv = document.createElement('canvas'); acv.width = W; acv.height = H;
+    const ag = acv.getContext('2d')!;
+    const ecv = document.createElement('canvas'); ecv.width = W; ecv.height = H;
+    const eg = ecv.getContext('2d')!;
+
+    const baseColors: Record<DistrictId, string> = {
+      financial:  '#152132',
+      downtown:   '#24232c',
+      industrial: '#22252b',
+      expressway: '#1b2432',
+      waterfront: '#1e2836',
+      lockdown:   '#14151b',
+    };
+    ag.fillStyle = baseColors[district]; ag.fillRect(0, 0, W, H);
+    eg.fillStyle = '#000000'; eg.fillRect(0, 0, W, H);
+
+    const cols = district === 'financial' ? 8 : district === 'downtown' ? 7 : district === 'industrial' ? 5 : 7;
+    const rows = district === 'financial' ? 24 : district === 'downtown' ? 20 : district === 'industrial' ? 10 : 18;
+    const cw = W / cols, ch = H / rows;
+    const padX = district === 'financial' ? 4 : district === 'industrial' ? 12 : 7;
+    const padY = district === 'financial' ? 6 : 8;
+
+    // Subtle vertical anodized aluminum curtain-wall mullions
+    ag.fillStyle = 'rgba(130, 155, 190, 0.14)';
+    for (let c = 0; c <= cols; c++) ag.fillRect(c * cw - 1, 0, 2, H);
+
+    for (let r = 0; r < rows; r++) {
+      // Dark architectural structural/mechanical spandrel floor bands
+      if ((district === 'financial' || district === 'waterfront') && (r === 7 || r === 15)) {
+        ag.fillStyle = '#0d1422';
+        ag.fillRect(0, r * ch, W, ch);
+        continue;
+      }
+      const isLobby = r >= rows - 2;
+      // Suite clustering: whole office suites or apartment sections tend to be lit or dark together!
+      const floorActivity = hash01(r * 23.7 + district.charCodeAt(0) * 11);
+      for (let c = 0; c < cols; c++) {
+        const x = c * cw + padX, y = r * ch + padY;
+        const ww = cw - padX * 2, wh = ch - padY * 2;
+
+        // Smoked reflective dark architectural glass pane
+        ag.fillStyle = district === 'financial' ? '#1c314c' : district === 'waterfront' ? '#203248' : '#1b222e';
+        ag.fillRect(x, y, ww, wh);
+
+        const suiteSeed = hash01(r * 41.3 + Math.floor(c / 2) * 19.7 + district.length * 67);
+        const paneSeed = hash01(r * 17.1 + c * 31.3 + district.charCodeAt(1));
+        const combined = suiteSeed * 0.65 + paneSeed * 0.35;
+
+        const litThreshold = isLobby
+          ? (district === 'lockdown' ? 0.45 : 0.78)
+          : district === 'financial' ? (0.18 + floorActivity * 0.18)
+          : district === 'downtown'  ? (0.20 + floorActivity * 0.20)
+          : district === 'waterfront'? (0.20 + floorActivity * 0.16)
+          : district === 'industrial'? 0.18
+          : district === 'lockdown'  ? 0.15
+          : 0.22;
+
+        if (combined < litThreshold) {
+          const tint = hash01(r * 13.7 + c * 29.1 + district.charCodeAt(0));
+          // Realistic interior architectural lighting (warm tungsten, soft daylight office white, subtle cool blue)
+          let colStr = '#dce8f6';
+          if (district === 'financial') {
+            colStr = isLobby ? '#f5dca8' : tint < 0.48 ? '#d6e7fa' : tint < 0.80 ? '#f0d8aa' : '#9ed4f2';
+          } else if (district === 'downtown') {
+            colStr = isLobby ? '#ffd898' : tint < 0.64 ? '#f2cc8c' : tint < 0.88 ? '#dce6f4' : '#e6b8f2';
+          } else if (district === 'industrial') {
+            colStr = tint < 0.78 ? '#f2aa52' : '#e67844';
+          } else if (district === 'waterfront') {
+            colStr = tint < 0.68 ? '#f6d698' : '#cde4f8';
+          } else if (district === 'lockdown') {
+            colStr = tint < 0.68 ? '#e83648' : '#c8d6e8';
+          } else {
+            colStr = tint < 0.58 ? '#d4e4f4' : '#f2cf94';
+          }
+          ag.fillStyle = colStr; ag.fillRect(x + 1, y + 1, ww - 2, wh - 2);
+          eg.fillStyle = colStr; eg.fillRect(x + 1, y + 1, ww - 2, wh - 2);
+
+          // Interior room depth / upper ceiling shadow bar
+          if (!isLobby) {
+            const bh = wh * (0.26 + hash01(r * 7 + c * 11) * 0.30);
+            ag.fillStyle = 'rgba(14,18,28,0.58)'; ag.fillRect(x + 1, y + 1, ww - 2, bh);
+            eg.fillStyle = 'rgba(0,0,0,0.68)'; eg.fillRect(x + 1, y + 1, ww - 2, bh);
+          }
+        }
+      }
+      // Crisp horizontal concrete/metal floor slab spandrel
+      ag.fillStyle = 'rgba(8,10,16,0.58)';
+      ag.fillRect(0, r * ch, W, 3);
+    }
+
+    const map = this.track(new THREE.CanvasTexture(acv));
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = map.wrapT = THREE.RepeatWrapping;
+    map.anisotropy = 4;
+
+    const emissiveMap = this.track(new THREE.CanvasTexture(ecv));
+    emissiveMap.colorSpace = THREE.SRGBColorSpace;
+    emissiveMap.wrapS = emissiveMap.wrapT = THREE.RepeatWrapping;
+    emissiveMap.anisotropy = 4;
+
+    const isGlass = district === 'financial' || district === 'waterfront' || district === 'expressway';
+    return this.track(new THREE.MeshStandardMaterial({
+      color: 0xd8e0ec,
+      map,
+      emissiveMap,
+      emissive: 0xffffff,
+      emissiveIntensity: district === 'lockdown' ? 0.84 : 0.72,
+      metalness: isGlass ? 0.68 : district === 'industrial' ? 0.42 : 0.28,
+      roughness: isGlass ? 0.22 : district === 'industrial' ? 0.62 : 0.54,
+      envMapIntensity: isGlass ? 1.18 : 0.52,
+    }));
+  }
+
+  private buildBillboardMaterials(): void {
+    const entries: [string, string, string, string][] = [
+      ['LUJIAZUI APEX', 'SHANGHAI FINANCIAL', '#071426', '#1ce8ff'],
+      ['NANJING PLAZA', 'PUXI CENTRAL', '#1a0c24', '#ff52c8'],
+      ['THE BUND PORT', 'COASTAL PROMENADE', '#081a2a', '#ffd166'],
+      ['SHANGHAI METRO', 'MAGLEV EXPRESS', '#0c182c', '#38d8ff'],
+      ['ORIENTAL TECH', 'CLOUD EXCHANGE', '#11162c', '#88a8ff'],
+      ['EAST DOCKYARD', 'LOGISTICS SECTOR', '#20130a', '#ff9838'],
+      ['SECTOR 09', 'LOCKDOWN PROTOCOL', '#24070c', '#ff2842'],
+    ];
+    for (const [title, sub, bg, accent] of entries) {
+      const c = document.createElement('canvas'); c.width = 512; c.height = 160;
+      const g = c.getContext('2d')!;
+      g.fillStyle = bg; g.fillRect(0, 0, 512, 160);
+      g.strokeStyle = accent; g.lineWidth = 5; g.strokeRect(5, 5, 502, 150);
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillStyle = '#ffffff'; g.font = '900 50px Orbitron, Arial Black, sans-serif';
+      g.shadowColor = accent; g.shadowBlur = 10;
+      g.fillText(title, 256, 72);
+      g.shadowBlur = 0; g.fillStyle = accent; g.font = '700 22px Orbitron, Arial, sans-serif';
+      g.fillText(sub, 256, 124);
+      const tex = this.track(new THREE.CanvasTexture(c));
+      tex.colorSpace = THREE.SRGBColorSpace;
+      this.neonBillboardMats.push(this.track(new THREE.MeshBasicMaterial({ map: tex })));
+    }
+  }
+
+  makeHighwaySignTexture(title: string, sub: string, bgHex: string, accentHex: string): THREE.CanvasTexture {
+    const W = 1024, H = 256;
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const g = cv.getContext('2d')!;
+    g.fillStyle = bgHex; g.fillRect(0, 0, W, H);
+    const grad = g.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, 'rgba(255,255,255,0.12)'); grad.addColorStop(1, 'rgba(0,0,0,0.24)');
+    g.fillStyle = grad; g.fillRect(0, 0, W, H);
+    g.strokeStyle = '#eef6ff'; g.lineWidth = 10; g.strokeRect(12, 12, W - 24, H - 24);
+    g.fillStyle = accentHex; g.fillRect(22, 22, W - 44, 14);
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = '#ffffff'; g.font = '900 66px Orbitron, Arial Black, sans-serif';
+    g.shadowColor = accentHex; g.shadowBlur = 10;
+    g.fillText(title, W * 0.5, 114);
+    g.shadowBlur = 0; g.fillStyle = '#d8ebff'; g.font = '700 36px Orbitron, Arial, sans-serif';
+    g.fillText(sub, W * 0.5, 192);
+    const tex = this.track(new THREE.CanvasTexture(cv));
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    return tex;
+  }
+
+  update(time: number, fogColor?: THREE.Color): void {
+    this.waterMat.uniforms.uTime.value = time;
+    this.oceanMat.uniforms.uTime.value = time;
+    if (fogColor) {
+      this.waterMat.uniforms.uFogColor.value.copy(fogColor);
+      this.oceanMat.uniforms.uFogColor.value.copy(fogColor);
+    }
+  }
+
+  dispose(): void {
+    for (const d of this.disposables) d.dispose();
+    this.disposables.length = 0;
+  }
+}

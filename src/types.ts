@@ -1,6 +1,6 @@
 // NO ESCAPE: HEAT INFINITY - shared types
 
-export type PoliceType = 'SEDAN' | 'INTERCEPTOR' | 'SUV' | 'SUPER' | 'TRUCK';
+export type PoliceType = 'SEDAN' | 'INTERCEPTOR' | 'SUV' | 'SUPER' | 'TRUCK' | 'BIKE';
 export type TakedownKind = 'SLAM' | 'COUNTER_PIT' | 'WALL_SHUNT' | 'ROADBLOCK' | 'OVERDRIVE' | 'DOMINO';
 export type PoliceRole =
   | 'CHASE'      // trail the player in a pursuit lane, hold formation gap
@@ -76,7 +76,112 @@ export interface PoliceEnt {
   empLockCd: number;      // cooldown before cruiser can lock EMP again
 }
 
-export type BiomeId = 'downtown' | 'jungle' | 'suburbs' | 'waterfront' | 'industrial';
+export type DistrictId =
+  | 'financial'
+  | 'downtown'
+  | 'industrial'
+  | 'expressway'
+  | 'waterfront'
+  | 'lockdown';
+
+export type BiomeId = DistrictId;
+
+export interface DistrictInfo {
+  id: DistrictId;
+  name: string;
+  shortName: string;
+  color: string;
+  accentHex: number;
+  secondaryHex: number;
+  lampHex: number;
+  fogHex: number;
+  mapFill: string;
+}
+
+export type RoadCategory =
+  | 'expressway'
+  | 'boulevard'
+  | 'coastal'
+  | 'avenue'
+  | 'street'
+  | 'alley'
+  | 'bridge'
+  | 'tunnel'
+  | 'security';
+
+export type RoadNodeKind =
+  | '4way'
+  | 't'
+  | 'curve'
+  | 'interchange'
+  | 'bridge_head'
+  | 'tunnel_portal'
+  | 'start'
+  | 'gate';
+
+export interface RoadPoint {
+  x: number;
+  z: number;
+  y: number;
+}
+
+export interface RoadNode {
+  id: number;
+  x: number;
+  z: number;
+  y: number;
+  kind: RoadNodeKind;
+  district: DistrictId;
+  neighbors: number[];
+  segmentIds: number[];
+}
+
+export interface RoadSegment {
+  id: number;
+  startNode: number;
+  endNode: number;
+  connectedSegments: number[];
+  points: RoadPoint[];
+  length: number;
+  lanes: number;
+  width: number;
+  category: RoadCategory;
+  oneWay: boolean;
+  elevation: number;
+  district: DistrictId;
+  isBridge: boolean;
+  isTunnel: boolean;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export interface CityLandmark {
+  id: string;
+  name: string;
+  district: DistrictId;
+  x: number;
+  z: number;
+  height: number;
+  color: string;
+}
+
+export interface CityStats {
+  cityWidthKm: number;
+  cityDepthKm: number;
+  totalRoadKm: number;
+  segmentCount: number;
+  nodeCount: number;
+  intersectionCount: number;
+  districtCount: number;
+  totalChunks: number;
+  activeVisualChunks: number;
+  activeCollisionChunks: number;
+  cachedColliders: number;
+  pendingChunkBuilds: number;
+  disposedChunks: number;
+}
 
 export interface BridgeDef {
   x0: number; x1: number;     // world X start/end including approach/exit ramps
@@ -254,6 +359,49 @@ export interface CheckpointState {
   radius: number;
 }
 
+export type TuningPartId = 'engine' | 'turbo' | 'nitro' | 'armor' | 'tires';
+export interface TuningState {
+  engine: number;
+  turbo: number;
+  nitro: number;
+  armor: number;
+  tires: number;
+}
+
+export interface RivalEnt {
+  id: number;
+  name: string;
+  tag: string;
+  colorHex: number;
+  neonHex: number;
+  active: boolean;
+  finished: boolean;
+  wrecked: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vz: number;
+  heading: number;
+  speed: number;
+  topSpeed: number;
+  accel: number;
+  health: number;
+  maxHealth: number;
+  r: number;
+  mass: number;
+  nitro: number;
+  nitroActive: boolean;
+  hitCd: number;
+  spinT: number;
+  route: { x: number; z: number }[];
+  wpIdx: number;
+  remainingDist: number;
+  laneOff: number;
+  wheelSpin: number;
+  braking: boolean;
+}
+
 export interface Records {
   bestTime: number;
   bestMaxPursuers: number;
@@ -269,6 +417,7 @@ export interface Records {
   paintIdx: number;
   neonIdx: number;
   flameIdx: number;
+  tuning: TuningState;
   heat6Unlocked: boolean;
   history: RunRecord[];
   runs: number;

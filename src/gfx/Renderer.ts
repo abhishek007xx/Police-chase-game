@@ -111,6 +111,9 @@ export class Renderer {
   adaptiveOn = true;
   private bloomOn = true;
   private w = 1; private h = 1;
+  private slowStreak = 0;
+  private fastStreak = 0;
+  private scaleCooldown = 0;
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({
@@ -128,7 +131,7 @@ export class Renderer {
     // crisp midnight neon haze: deep night atmosphere with long clear sightlines
     this.scene.fog = new THREE.FogExp2(0x0c1328, 0.00135);
 
-    this.camera = new THREE.PerspectiveCamera(62, 1, 0.3, 4500);
+    this.camera = new THREE.PerspectiveCamera(62, 1, 0.3, 4800);
     this.camera.position.set(0, 6, -12);
 
     // balanced midnight neon + moonlight lighting (rich night mood while keeping every road & car readable!)
@@ -192,19 +195,46 @@ export class Renderer {
     this.camera.updateProjectionMatrix();
   }
 
-  // adaptive resolution monitor: called once per second with avg frame ms
+  // adaptive resolution monitor: called once per second with avg frame ms.
+  // Uses streak hysteresis + 5s cooldown so render targets NEVER thrash/reallocate mid-chase!
   autoScale(avgMs: number): 'down' | 'up' | null {
     if (!this.adaptiveOn) return null;
-    if (avgMs > 20 && this.renderScale > 0.55) {
-      this.renderScale = Math.max(0.55, this.renderScale - 0.08);
-      this.resize(this.w, this.h);
-      return 'down';
+    if (this.scaleCooldown > 0) {
+      this.scaleCooldown--;
+      return null;
     }
-    if (avgMs < 13.5 && this.renderScale < this.targetScale) {
-      this.renderScale = Math.min(this.targetScale, this.renderScale + 0.04);
-      this.resize(this.w, this.h);
-      return 'up';
+    if (avgMs > 24 && this.renderScale > 0.60) {
+      this.slowStreak++;
+      this.fastStreak = 0;
+      if (this.slowStreak >= 3) {
+        this.slowStreak = 0;
+        const next = Math.max(0.60, +(this.renderScale - 0.08).toFixed(2));
+        if (Math.abs(next - this.renderScale) >= 0.01) {
+          this.renderScale = next;
+          this.scaleCooldown = 5;
+          this.resize(this.w, this.h);
+          return 'down';
+        }
+      }
+      return null;
     }
+    if (avgMs < 12.5 && this.renderScale < this.targetScale) {
+      this.fastStreak++;
+      this.slowStreak = 0;
+      if (this.fastStreak >= 4) {
+        this.fastStreak = 0;
+        const next = Math.min(this.targetScale, +(this.renderScale + 0.05).toFixed(2));
+        if (Math.abs(next - this.renderScale) >= 0.01) {
+          this.renderScale = next;
+          this.scaleCooldown = 6;
+          this.resize(this.w, this.h);
+          return 'up';
+        }
+      }
+      return null;
+    }
+    this.slowStreak = 0;
+    this.fastStreak = 0;
     return null;
   }
 

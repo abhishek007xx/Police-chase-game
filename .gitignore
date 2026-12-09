@@ -19,6 +19,10 @@ node_modules
 
 # production
 /build
+!/build/icon.ico
+!/build/icon.png
+/dist
+/release
 
 # misc
 .DS_Store

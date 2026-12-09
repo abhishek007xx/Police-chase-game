@@ -8,8 +8,12 @@ import { City } from './world/City';
 import { Effects } from './gfx/Effects';
 import { VehicleMeshes } from './gfx/VehicleMeshes';
 import { Minimap } from './gfx/Minimap';
+import { DevCityMap } from './gfx/DevCityMap';
+import { GpsNavigation } from './gfx/GpsNavigation';
+import { EscapeGate } from './world/EscapeGate';
 import { PlayerCar } from './entities/PlayerCar';
 import { Director } from './ai/Director';
+import { RivalRacers } from './ai/RivalRacers';
 import { Physics } from './physics/Physics';
 import { Traffic } from './world/Traffic';
 import { AudioEngine } from './audio/AudioEngine';
@@ -21,6 +25,7 @@ import {
   BUST_TIME, BUST_RADIUS, BUST_CARS, BUST_SPEED, RESET_PENALTY, PIT, REVIVAL,
   BREAKER, EVADE, OVERDRIVE, EMP, COMBO, REPAIR, STRIKE, SPEED_TRAP,
   CAR_DEFS, PAINT_PRESETS, NEON_PRESETS, FLAME_PRESETS, GAME_MODES, CONTRACT_POOL,
+  TUNING_COSTS, TUNING_MAX_LEVEL,
   type Settings, type GameModeId, type CarDef,
 } from './core/Config';
 import { clamp, clamp01, damp, rand, fmtTime, dist, wrapAngle, makeRng } from './utils/math';
@@ -34,8 +39,13 @@ export class Game {
   effects: Effects;
   meshes: VehicleMeshes;
   minimap: Minimap;
+  devMap: DevCityMap;
+  gps: GpsNavigation;
+  escapeGate: EscapeGate;
+  routeTrail: { x: number; z: number }[] = [];
   player = new PlayerCar();
   director: Director;
+  rivals = new RivalRacers();
   physics = new Physics();
   traffic = new Traffic();
   audio = new AudioEngine();
@@ -132,6 +142,7 @@ export class Game {
 
     this.city = new City();
     this.city.build(this.renderer.scene, this.renderer.renderer);
+    this.city.setQuality(this.settings.quality);
     this.effects = new Effects(this.renderer.scene);
     const qp = QUALITY_PRESETS[clamp(this.settings.quality, 0, 3)];
     this.effects.budget = qp.particles;
@@ -140,13 +151,31 @@ export class Game {
     this.meshes.sirenLightsEnabled = this.settings.quality >= 1;
     this.director = new Director(this.meshes, this.effects);
     this.minimap = new Minimap(document.getElementById('minimap') as HTMLCanvasElement);
+    this.devMap = new DevCityMap();
+    this.gps = new GpsNavigation(this.renderer.scene);
+    this.escapeGate = new EscapeGate(this.renderer.scene);
+
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'KeyM' && !e.repeat && this.mode !== 'boot') {
+        this.toggleDevMap();
+      }
+      if (e.code === 'KeyG' && !e.repeat && this.mode === 'playing') {
+        this.gps.setEnabled(!this.gps.enabled);
+        this.audio.uiSelect();
+      }
+    });
 
     this.wireUI();
+    // Show native PC "QUIT TO DESKTOP" menu button when running inside standalone Windows .exe!
+    const dApi = (window as unknown as { desktopAPI?: { isDesktop?: boolean } }).desktopAPI;
+    if (dApi?.isDesktop) {
+      document.getElementById('btn-quit-desktop')?.classList.remove('hidden');
+    }
     this.input.attach();
     this.input.onAnyInput = () => this.audio.init();
 
-    // place the hero car at the central intersection (zero civilian traffic)
-    this.player.reset(0, 0, 0);
+    // place the hero car at the canonical Shanghai start gateway (zero civilian traffic)
+    this.player.reset(this.city.startPoint.x, this.city.startPoint.z, this.city.startPoint.heading);
     this.meshes.syncTraffic([], 0, 0, 0.016);
 
     this.audio.volumes = {
@@ -187,6 +216,23 @@ export class Game {
         case 'restart': this.audio.uiSelect(); this.startRun(); break;
         case 'pause-settings': this.ui.showPauseSettings(); break;
         case 'quit': this.audio.uiBack(); this.toMenu(); break;
+        case 'toggle-fullscreen': {
+          this.audio.uiSelect();
+          const api = (window as unknown as { desktopAPI?: { toggleFullscreen?: () => Promise<boolean> } }).desktopAPI;
+          if (api?.toggleFullscreen) {
+            api.toggleFullscreen();
+          } else if (document.fullscreenElement) {
+            document.exitFullscreen?.();
+          } else {
+            document.documentElement.requestFullscreen?.();
+          }
+          break;
+        }
+        case 'quit-desktop': {
+          const api = (window as unknown as { desktopAPI?: { quit?: () => Promise<void> } }).desktopAPI;
+          api?.quit?.();
+          break;
+        }
       }
     };
 
@@ -216,6 +262,20 @@ export class Game {
       this.audio.checkpointChime();
     };
 
+    this.ui.onUpgradePart = (part) => {
+      const lv = this.records.tuning[part];
+      if (lv >= TUNING_MAX_LEVEL) return;
+      const cost = TUNING_COSTS[lv];
+      if (this.records.rep < cost) return;
+      this.records.rep -= cost;
+      this.records.tuning[part] = lv + 1;
+      saveRecords(this.records);
+      this.applySelectedCar();
+      this.ui.renderGarage(this.records);
+      this.ui.setMenuBest(this.records);
+      this.audio.checkpointChime();
+    };
+
     this.ui.onCustomChange = (kind, idx) => {
       if (kind === 'paint') this.records.paintIdx = clamp(idx, 0, PAINT_PRESETS.length - 1);
       else if (kind === 'neon') this.records.neonIdx = clamp(idx, 0, NEON_PRESETS.length - 1);
@@ -238,6 +298,7 @@ export class Game {
     switch (key) {
       case 'quality': {
         this.renderer.setQuality(s.quality);
+        this.city.setQuality(s.quality);
         const qp = QUALITY_PRESETS[clamp(s.quality, 0, 3)];
         this.effects.budget = qp.particles;
         this.effects.streaksEnabled = qp.streaks;
@@ -258,7 +319,7 @@ export class Game {
     const paint = PAINT_PRESETS[clamp(this.records.paintIdx, 0, PAINT_PRESETS.length - 1)].hex;
     const neon = NEON_PRESETS[clamp(this.records.neonIdx, 0, NEON_PRESETS.length - 1)].hex;
     const flame = FLAME_PRESETS[clamp(this.records.flameIdx, 0, FLAME_PRESETS.length - 1)].hex;
-    this.player.applyCarSpec(car);
+    this.player.applyCarSpec(car, this.records.tuning);
     this.meshes.applyPlayerStyle(car, paint, neon, flame);
     return car;
   }
@@ -360,12 +421,22 @@ export class Game {
     } else {
       this.runRng = Math.random;
     }
-    this.heatTimeOffset = this.gameMode === 'rampage' ? 30 : this.gameMode === 'gauntlet' ? 60 : 0;
+    this.heatTimeOffset = this.gameMode === 'rampage' ? 30 : this.gameMode === 'gauntlet' ? 60 : this.gameMode === 'rivals' ? 18 : 0;
 
     this.applySelectedCar();
-    this.player.reset(0, 0, 0);
+    this.player.reset(this.city.startPoint.x, this.city.startPoint.z, this.city.startPoint.heading);
     this.city.reset();
     this.director.reset();
+    this.gps.reset();
+    this.escapeGate.reset();
+    if (this.gameMode === 'rivals') {
+      this.rivals.spawnPack(this.city, true);
+    } else if (this.gameMode === 'endless') {
+      this.rivals.spawnPack(this.city, false);
+    } else {
+      this.rivals.reset();
+    }
+    this.routeTrail = [{ x: this.player.x, z: this.player.z }];
     this.meshes.syncTraffic([], 0, 0, 0.016);
     this.effects.clear();
     this.ui.hideAll();
@@ -411,8 +482,11 @@ export class Game {
     this.mode = 'menu';
     this.city.reset();
     this.director.reset();
+    this.rivals.reset();
+    this.gps.reset();
+    this.escapeGate.reset();
     this.effects.clear();
-    this.player.reset(0, 0, 0);
+    this.player.reset(this.city.startPoint.x, this.city.startPoint.z, this.city.startPoint.heading);
     this.meshes.syncTraffic([], 0, 0, 0.016);
     this.director.spawnPatrols(this.city, 12, this.player);
     this.ui.hideAll();
@@ -662,16 +736,13 @@ export class Game {
       }
     }
 
-    // player wrecked? -> auto-trigger NFS Revival if charges remain!
+    // player health reached 0 from police crashes -> WRECKED! GAME OVER!
+    // (Revival charges remain for breaking out of 4-angle BUSTED pins!)
     if (p.wrecked) {
-      if (this.revivals > 0) {
-        this.triggerRevival();
-      } else {
-        this.effects.explosion(p.x, p.y + 0.8, p.z, true);
-        this.audio.wreckBoom();
-        this.gameOver('WRECKED');
-        return;
-      }
+      this.effects.explosion(p.x, p.y + 0.8, p.z, true);
+      this.audio.wreckBoom();
+      this.gameOver('WRECKED');
+      return;
     }
 
     // busted logic
@@ -931,11 +1002,17 @@ export class Game {
       }
     }
 
-    // engine smoke when damaged
-    if (p.health < 45) {
+    // escalating engine smoke & hood sparks as vehicle health drops
+    const hpFrac = p.health / p.maxHealth;
+    if (hpFrac < 0.65) {
       const fx = Math.sin(p.heading), fz = Math.cos(p.heading);
-      if (Math.random() < (p.health < 25 ? 0.5 : 0.22)) {
-        this.effects.spawnSmoke(p.x + fx * 1.8, 0.9, p.z + fz * 1.8, 1, p.health < 25);
+      const hoodX = p.x + fx * 1.85, hoodZ = p.z + fz * 1.85;
+      const chance = hpFrac < 0.25 ? 0.68 : hpFrac < 0.45 ? 0.36 : 0.16;
+      if (Math.random() < chance) {
+        this.effects.spawnSmoke(hoodX, p.y + 0.9, hoodZ, 1, hpFrac < 0.35);
+      }
+      if (hpFrac < 0.25 && Math.random() < 0.28) {
+        this.effects.spawnSpark(hoodX, p.y + 0.85, hoodZ, 4, 2, 5, true);
       }
     }
 
@@ -961,11 +1038,85 @@ export class Game {
     this.updateCamera(dtRaw, p);
     this.updateAudioTier();
 
+    // ---- Dynamic 3D GPS Navigation + Underground AI Rivals + Breadcrumb Trail + Final Escape Gate ----
+    const nowSec = performance.now() / 1000;
+    this.gps.update(dtRaw, nowSec, p.x, p.z, this.city, this.escapeGate.breached);
+    this.rivals.update(dt, p, this.director.police, this.city, this.gps.remainingDist);
+    for (const ev of this.rivals.events) {
+      if (ev.type === 'wreck') {
+        this.effects.explosion(ev.x, ev.y, ev.z, true);
+        this.audio.takedownHit();
+        this.kills++;
+        p.nitro = Math.min(PLAYER.nitroMax, p.nitro + 35);
+        this.addCombo(1200, 'RIVAL TAKEDOWN', 26);
+        this.trauma = Math.min(1, this.trauma + 0.35);
+      } else if (ev.type === 'shunt') {
+        this.effects.spawnSpark(ev.x, ev.y, ev.z, 18, 4, 9, false);
+        this.audio.crash(Math.min(1.1, ev.impact / 22));
+        this.addCombo(500, 'RIVAL SHUNT', 12);
+        this.trauma = Math.min(1, this.trauma + 0.20);
+      } else {
+        this.effects.spawnSpark(ev.x, ev.y, ev.z, 10, 3, 6, false);
+      }
+    }
+    // Slipstream drafting behind Underground Rival Supercars too!
+    if (!p.slipstreaming && p.speed > 30 && p.inThrottle > 0.3 && !p.airborne && !p.reversing) {
+      const pf = Math.sin(p.heading), pz = Math.cos(p.heading);
+      for (const rv of this.rivals.rivals) {
+        if (!rv.active || rv.wrecked) continue;
+        const dx = rv.x - p.x, dz = rv.z - p.z;
+        const ahead = dx * pf + dz * pz;
+        if (ahead < 6 || ahead > 30) continue;
+        const lat = Math.abs(dx * pz - dz * pf);
+        if (lat < 3.2 && Math.abs(wrapAngle(rv.heading - p.heading)) < 0.45) {
+          p.slipstreaming = true;
+          break;
+        }
+      }
+    }
+    const lastPt = this.routeTrail[this.routeTrail.length - 1];
+    if (!lastPt || Math.hypot(p.x - lastPt.x, p.z - lastPt.z) >= 45) {
+      this.routeTrail.push({ x: p.x, z: p.z });
+      if (this.routeTrail.length > 450) this.routeTrail.shift();
+    }
+
+    // Spawn dedicated Sector 09 Lockdown Guard Squad when approaching the Final Escape Gate!
+    if (!this.escapeGate.guardSquadSpawned && dist(p.x, p.z, this.escapeGate.x, this.escapeGate.z) < 720) {
+      this.escapeGate.guardSquadSpawned = true;
+      this.director.spawnLockdownGuardSquad(this.city, p);
+    }
+
+    // Check Final Escape Gate high-speed breach!
+    const gateRes = this.escapeGate.update(dtRaw, nowSec, p);
+    if (gateRes === 'bounce') {
+      this.effects.spawnSpark(p.x, p.y + 1.1, p.z, 28, 6, 12, false);
+      this.effects.empWave(this.escapeGate.x, this.escapeGate.z, 24);
+      this.audio.crash(1.1);
+      this.trauma = Math.min(1, this.trauma + 0.35);
+    } else if (gateRes === 'breached') {
+      this.routeTrail.push({ x: this.escapeGate.x, z: this.escapeGate.z });
+      this.score += 5000;
+      this.effects.explosion(this.escapeGate.x, 3.0, this.escapeGate.z, true);
+      this.effects.revivalWave(this.escapeGate.x, 1.0, this.escapeGate.z, 48);
+      this.audio.overdriveRoar();
+      this.audio.empBlast();
+      this.audio.checkpointChime();
+      this.triggerSlowmo(1.35, 2.0);
+      this.fxPulse = 1.0;
+      this.fovPulse = 12;
+      this.trauma = Math.min(1, this.trauma + 0.55);
+      this.gameOver('ESCAPED!');
+    }
+
     // visuals
     this.syncVisuals(dt, this.time, true);
-    this.effects.update(dtRaw, performance.now() / 1000);
-    this.city.update(performance.now() / 1000, dtRaw, this.settings.reducedFlash,
-      this.renderer.camera.position.x, this.renderer.camera.position.z);
+    this.effects.update(dtRaw, nowSec);
+    this.city.update(
+      nowSec, dtRaw, this.settings.reducedFlash,
+      this.renderer.camera.position.x, this.renderer.camera.position.z,
+      p.x, p.z, p.vx, p.vz
+    );
+    if (this.devMap.visible) this.devMap.render(this.city, p.x, p.z, this.director.police, this.gps.routePoints, this.rivals.rivals);
     this.renderer.camera.getWorldDirection(this.tmpCamDir);
     this.audio.update(dtRaw, p, this.director.police, this.director.helis,
       this.renderer.camera.position.x, this.renderer.camera.position.y, this.renderer.camera.position.z,
@@ -1002,6 +1153,11 @@ export class Game {
         driftBoostActive: p.driftBoostT > 0,
         revivals: this.revivals,
         comboMult: this.comboMult,
+        gateDist: this.gps.remainingDist,
+        ...(this.rivals.raceMode ? (() => {
+          const st = this.rivals.getPlayerPosition(this.gps.remainingDist);
+          return { racePos: st.pos, raceTotal: st.total };
+        })() : {}),
       });
       this.evaluateContracts();
       this.ui.updateCombo(
@@ -1028,7 +1184,7 @@ export class Game {
         this.city.barriers, this.city.coveredZones, this.director.spikes,
         this.city.repairBays, this.director.strikes, this.city.ramps,
         this.settings.minimapRotate, this.checkpoint, this.city.speedTraps,
-        this.city.bridges, this.city.skyRings);
+        this.city.bridges, this.city.skyRings, this.city.graph, this.gps.routePoints, this.rivals.rivals);
     }
 
     // threat arrows + intercept vectors: read the trap forming
@@ -1441,6 +1597,9 @@ export class Game {
     this.empCount++;
     this.bustT *= 0.45;
     const res = this.director.triggerEmp(p.x, p.z);
+    if (this.escapeGate.onEmpPulse(p.x, p.z)) {
+      this.effects.spawnSpark(this.escapeGate.x, 4.0, this.escapeGate.z, 36, 6, 14, false);
+    }
     this.effects.empWave(p.x, p.z, EMP.radius);
     this.audio.empBlast();
     this.fxPulse = Math.max(this.fxPulse, 0.85);
@@ -1506,20 +1665,20 @@ export class Game {
     if (changed) this.ui.updateContracts(this.contracts);
   }
 
+  toggleDevMap(force?: boolean): boolean {
+    const on = this.devMap.toggle(force);
+    if (on) this.devMap.render(this.city, this.player.x, this.player.z, this.director.police, this.gps.routePoints, this.rivals.rivals);
+    return on;
+  }
+
   private makeCheckpoint(index: number): CheckpointState {
     const g = this.city.graph;
-    for (let tries = 0; tries < 40; tries++) {
-      const ang = this.runRng() * Math.PI * 2;
-      const d = 260 + this.runRng() * 160;
-      const rx = clamp(this.player.x + Math.sin(ang) * d, -PITCH * (g.half - 1), PITCH * (g.half - 1));
-      const rz = clamp(this.player.z + Math.cos(ang) * d, -PITCH * (g.half - 1), PITCH * (g.half - 1));
-      const nx = Math.round(rx / PITCH) * PITCH;
-      const nz = Math.round(rz / PITCH) * PITCH;
-      if (dist(nx, nz, this.player.x, this.player.z) >= 220) {
-        return { active: true, x: nx, z: nz, index, total: 10, radius: 13 };
-      }
+    const ni = g.nodeNear(this.player.x, this.player.z, 320, 760);
+    if (ni !== null) {
+      return { active: true, x: g.nodeX(ni), z: g.nodeZ(ni), index, total: 10, radius: 14 };
     }
-    return { active: true, x: 0, z: 3 * PITCH, index, total: 10, radius: 13 };
+    const dest = this.city.destination;
+    return { active: true, x: dest.x, z: dest.z, index, total: 10, radius: 14 };
   }
 
   private triggerSlowmo(duration: number, cooldown: number): void {
@@ -1778,6 +1937,7 @@ export class Game {
       p.overdriveActive, this.backfireT, p.driftBoostT > 0
     );
     this.meshes.syncPolice(this.director.police, time, Math.max(0.004, Math.min(0.05, dt)), this.settings.reducedFlash, p.x, p.z);
+    this.meshes.syncRivals(this.rivals.rivals, time);
     this.meshes.syncHelis(this.director.helis, time, this.settings.reducedFlash);
     this.meshes.syncDrones(this.director.drones);
     this.meshes.syncCheckpoint(this.checkpoint, performance.now() / 1000);
@@ -1793,6 +1953,11 @@ export class Game {
         if (!pol.active || pol.state === 'GONE' || pol.hidden) continue;
         if (Math.abs(pol.x - p.x) > 220 || Math.abs(pol.z - p.z) > 220) continue;
         list.push({ x: pol.x, z: pol.z, s: pol.r * 1.35, y: pol.y });
+      }
+      for (const rv of this.rivals.rivals) {
+        if (!rv.active) continue;
+        if (Math.abs(rv.x - p.x) > 260 || Math.abs(rv.z - p.z) > 260) continue;
+        list.push({ x: rv.x, z: rv.z, s: rv.r * 1.35, y: rv.y });
       }
       for (const h of this.director.helis) {
         if (h.active) list.push({ x: h.x, z: h.z, s: 5.5, y: this.city.groundHeightAt(h.x, h.z) });
@@ -1822,7 +1987,10 @@ export class Game {
     const finalTime = Math.max(0, this.time - this.penalties);
     const car = CAR_DEFS.find(c => c.id === this.player.carId) ?? CAR_DEFS[0];
     const modeName = GAME_MODES[this.gameMode].name;
-    const modeBonus = reason === 'ESCAPED!' ? 2000 : reason === 'RAMPAGE COMPLETE' ? 1200 : 0;
+    const rivalRank = this.rivals.raceMode ? this.rivals.getPlayerPosition(this.gps.remainingDist).pos : 0;
+    const modeBonus = reason === 'ESCAPED!'
+      ? (this.rivals.raceMode ? (rivalRank === 1 ? 8000 : 5200) : 4500)
+      : reason === 'RAMPAGE COMPLETE' ? 1200 : 0;
     const repEarned = Math.round(
       this.score * 0.45 + this.kills * 40 + this.director.stats.breakers * 120
       + this.director.stats.evades * 150 + this.contractRep + modeBonus
@@ -1877,6 +2045,8 @@ export class Game {
       totalRep: r.rep,
       carName: car.name,
       modeName,
+      healthPct: Math.round((this.player.health / this.player.maxHealth) * 100),
+      routeTrail: this.routeTrail.slice(),
     };
 
     if (this.goTimer !== null) clearTimeout(this.goTimer);

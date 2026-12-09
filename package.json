@@ -1,9 +1,11 @@
 {
   "name": "no-escape-heat-infinity",
   "private": true,
-  "version": "1.5.0",
+  "version": "2.0.0",
   "type": "module",
-  "description": "NO ESCAPE: HEAT INFINITY - neon cyberpunk police pursuit survival game (Three.js + TypeScript + Vite)",
+  "main": "electron/main.cjs",
+  "author": "Abhishek",
+  "description": "NO ESCAPE: HEAT INFINITY - 3D Shanghai neon police pursuit PC game (Three.js + TypeScript + Electron)",
   "engines": {
     "node": ">=18"
   },
@@ -14,13 +16,47 @@
     "build:fast": "vite build",
     "preview": "vite preview --host 0.0.0.0 --port 3000 --strictPort",
     "typecheck": "tsc --noEmit",
-    "db:push": "echo 'No database: NO ESCAPE is a fully static browser game.'"
+    "icon": "node scripts/gen-icon.mjs",
+    "desktop:dev": "electron .",
+    "desktop:pack": "npm run build && electron-builder --win dir",
+    "desktop:build": "npm run build && electron-builder --win portable dir"
+  },
+  "build": {
+    "appId": "com.abhishek.noescape",
+    "productName": "NO ESCAPE HEAT INFINITY",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "build/icon.ico",
+      "build/icon.png",
+      "package.json"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        },
+        {
+          "target": "dir",
+          "arch": ["x64"]
+        }
+      ],
+      "artifactName": "${productName}-${version}-Windows-x64.exe"
+    }
   },
   "dependencies": {
     "three": "^0.170.0"
   },
   "devDependencies": {
     "@types/three": "^0.170.0",
+    "electron": "^45.6.2",
+    "electron-builder": "^26.18.0",
     "typescript": "^5.6.3",
     "vite": "^5.4.11"
   }

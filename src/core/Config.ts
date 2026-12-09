@@ -3,12 +3,13 @@
 import type { PoliceType } from '../types';
 
 // ---------- world ----------
-export const PITCH = 96;            // wide open-world road grid spacing (meters)
-export const LINES_HALF = 16;       // road lines per axis: k in [-LINES_HALF, LINES_HALF]
-export const EXTENT = PITCH * LINES_HALF;      // 1536 (3.07 km span)
-export const WALL = EXTENT + 8;                // perimeter wall (3.09 km total)
-export const ROAD_HALF = 12.5;      // 25m wide asphalt avenues everywhere
+export const PITCH = 120;            // 120m metropolitan arterial spacing (6x6 km persistent city)
+export const LINES_HALF = 25;        // span [-3000m, +3000m] = 6.0 km x 6.0 km Shanghai metropolis
+export const EXTENT = PITCH * LINES_HALF;      // 3000m half-extent (6.0 km span)
+export const WALL = EXTENT + 18;               // perimeter boundary (6.036 km total)
+export const ROAD_HALF = 12.5;       // default boulevard half-width (25m wide; per-segment widths 14m..30m)
 export const WORLD_SIZE = WALL * 2;
+export const CHUNK_SIZE = 300;       // 300m x 300m deterministic streaming chunks (20 x 20 = 400 chunks)
 
 // ---------- heat escalation ----------
 export interface HeatTier { t: number; name: string; min: number; max: number; }
@@ -28,14 +29,15 @@ export interface PoliceTypeDef {
   w: number; h: number; l: number;
 }
 export const POLICE_TYPES: Record<PoliceType, PoliceTypeDef> = {
-  SEDAN:       { r: 2.1, mass: 1.0, health: 55,  accel: 17.5, top: 62, turn: 2.20, w: 2.3, h: 1.35, l: 5.0 },
-  INTERCEPTOR: { r: 2.0, mass: 1.0, health: 50,  accel: 21.5, top: 73, turn: 2.30, w: 2.3, h: 1.15, l: 5.2 },
-  SUV:         { r: 2.4, mass: 1.8, health: 115, accel: 14.5, top: 56, turn: 1.90, w: 2.7, h: 1.9,  l: 5.6 },
-  SUPER:       { r: 2.0, mass: 1.0, health: 45,  accel: 25.0, top: 86, turn: 2.45, w: 2.4, h: 1.0,  l: 5.0 },
-  TRUCK:       { r: 3.0, mass: 3.2, health: 210, accel: 12.5, top: 50, turn: 1.55, w: 3.2, h: 2.6,  l: 8.0 },
+  SEDAN:       { r: 2.1, mass: 1.0,  health: 55,  accel: 17.5, top: 62, turn: 2.20, w: 2.3, h: 1.35, l: 5.0 },
+  INTERCEPTOR: { r: 2.0, mass: 1.0,  health: 50,  accel: 21.5, top: 73, turn: 2.30, w: 2.3, h: 1.15, l: 5.2 },
+  SUV:         { r: 2.4, mass: 1.8,  health: 115, accel: 14.5, top: 56, turn: 1.90, w: 2.7, h: 1.9,  l: 5.6 },
+  SUPER:       { r: 2.0, mass: 1.0,  health: 45,  accel: 25.0, top: 86, turn: 2.45, w: 2.4, h: 1.0,  l: 5.0 },
+  TRUCK:       { r: 3.0, mass: 3.2,  health: 210, accel: 12.5, top: 50, turn: 1.55, w: 3.2, h: 2.6,  l: 8.0 },
+  BIKE:        { r: 1.15, mass: 0.42, health: 28, accel: 25.5, top: 76, turn: 3.10, w: 0.92, h: 1.35, l: 2.45 },
 };
 export const POLICE_POOL_CAP: Record<PoliceType, number> = {
-  SEDAN: 130, INTERCEPTOR: 45, SUV: 42, SUPER: 20, TRUCK: 12,
+  SEDAN: 115, INTERCEPTOR: 45, SUV: 46, SUPER: 20, TRUCK: 16, BIKE: 36,
 };
 
 // ---------- player ----------
@@ -370,13 +372,34 @@ export const STRIKE = {
 };
 
 // ---------- game modes ----------
-export type GameModeId = 'endless' | 'rampage' | 'gauntlet' | 'daily';
+export type GameModeId = 'endless' | 'rivals' | 'rampage' | 'gauntlet' | 'daily';
 export const GAME_MODES: Record<GameModeId, { id: GameModeId; name: string; sub: string }> = {
-  endless:  { id: 'endless',  name: 'HEAT ∞',    sub: 'Endless survival. No finish line. Survive as long as possible.' },
+  endless:  { id: 'endless',  name: 'ESCAPE',    sub: 'Outrun Shanghai Police & breach Sector 09 Escape Gate — or survive forever.' },
+  rivals:   { id: 'rivals',   name: 'RIVALS',    sub: 'Race 4 Blacklist Supercars to Sector 09 Escape Gate while police raid the pack!' },
   rampage:  { id: 'rampage',  name: 'RAMPAGE',   sub: '2:00 Takedown Blitz starting at Heat 3. Wreck everything.' },
   gauntlet: { id: 'gauntlet', name: 'GAUNTLET',  sub: 'Hit 10 city checkpoints under Heat 4+ lockdown to escape.' },
   daily:    { id: 'daily',    name: 'DAILY RUN', sub: 'Deterministic daily contracts & city run for today.' },
 };
+
+// ---------- garage performance tuning shop (Lv 0 = Stock -> Lv 5 = Pro-Stage) ----------
+export const TUNING_MAX_LEVEL = 5;
+export const TUNING_COSTS = [1200, 2800, 5200, 8800, 14000] as const;
+export const DEFAULT_TUNING = { engine: 0, turbo: 0, nitro: 0, armor: 0, tires: 0 };
+export const TUNING_PARTS = [
+  { id: 'engine', name: 'V10 ENGINE BLOCK',  desc: '+3.2% Top Speed · +3.5% Accel / lv', statIdx: 0 },
+  { id: 'turbo',  name: 'TWIN-TURBO KIT',    desc: '+3.5% Nitro Speed · +5.5% Regen / lv', statIdx: 1 },
+  { id: 'nitro',  name: 'NITROUS TANK',      desc: '-6.5% Drain · +8% Overdrive Gain / lv', statIdx: 1 },
+  { id: 'armor',  name: 'ARMORED CHASSIS',   desc: '+12% Max HP · +7% Ram Power / lv', statIdx: 3 },
+  { id: 'tires',  name: 'PRO SLICK TIRES',   desc: '+3.5% Grip · +5% Drift Boost / lv', statIdx: 2 },
+] as const;
+
+// ---------- underground blacklist AI rival racers ----------
+export const RIVAL_DEFS = [
+  { name: 'KAI // KITSUNE',    tag: 'FINANCIAL EXPRESS', colorHex: 0xff2b6a, neonHex: 0xff2bd6, routeBias: 'financial' as const,  topSpeed: 79, accel: 31, laneOff: -4.2 },
+  { name: 'VEX // PHANTOM',    tag: 'WATERFRONT GHOST',  colorHex: 0x00d8ff, neonHex: 0x00f0ff, routeBias: 'waterfront' as const, topSpeed: 77, accel: 30, laneOff:  4.2 },
+  { name: 'SORA // DRIFT KING', tag: 'SKYWAY RUNNER',    colorHex: 0xffb824, neonHex: 0xffd24a, routeBias: 'expressway' as const, topSpeed: 81, accel: 32, laneOff: -2.0 },
+  { name: 'RYU // APEX ZERO',  tag: 'PORT INTERCEPTOR',  colorHex: 0x26ff8e, neonHex: 0x00ffb2, routeBias: 'industrial' as const, topSpeed: 76, accel: 31, laneOff:  2.0 },
+] as const;
 
 // ---------- unlockable player cars ----------
 export type CarProfile = 'wedge' | 'widebody' | 'muscle' | 'hyper' | 'stealth';
@@ -424,10 +447,22 @@ export const CAR_DEFS: CarDef[] = [
     stats: [100, 98, 72, 52],
   },
   {
+    id: 'apex_gt', name: 'SHANGHAI APEX GT', tag: 'PUDONG TRACK HYPERCAR', cost: 19500,
+    profile: 'hyper', topMul: 1.14, accelMul: 1.18, driftNitroMul: 1.55, driftGripMul: 1.06,
+    mass: 1.02, maxHealth: 105, empCdMul: 0.85, adrenalineMul: 1.25, enginePitch: 1.22,
+    stats: [98, 96, 92, 74],
+  },
+  {
     id: 'wraith', name: 'WRAITH ∞', tag: 'PROTOTYPE STEALTH', cost: 28000, heat6Free: true,
     profile: 'stealth', topMul: 1.12, accelMul: 1.16, driftNitroMul: 1.45, driftGripMul: 0.92,
     mass: 1.25, maxHealth: 120, empCdMul: 0.72, adrenalineMul: 1.35, enginePitch: 1.08,
     stats: [95, 94, 90, 86],
+  },
+  {
+    id: 'phantom_v12', name: 'PHANTOM V12 EX', tag: 'ARMORED NIGHT HYPER-COUPE', cost: 34000,
+    profile: 'stealth', topMul: 1.18, accelMul: 1.24, driftNitroMul: 1.35, driftGripMul: 1.10,
+    mass: 1.55, maxHealth: 145, empCdMul: 0.78, adrenalineMul: 1.30, enginePitch: 0.94,
+    stats: [100, 100, 88, 96],
   },
 ];
 

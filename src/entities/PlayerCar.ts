@@ -5,6 +5,7 @@
 
 import { PLAYER, SPIKE, PIT, OVERDRIVE, type CarDef } from '../core/Config';
 import { clamp, clamp01, wrapAngle } from '../utils/math';
+import type { TuningState } from '../types';
 
 export class PlayerCar {
   x = 0; z = 0; y = 0;
@@ -61,6 +62,10 @@ export class PlayerCar {
   driftGripMul = 1;
   empCdMul = 1;
   adrenalineMul = 1;
+  nitroDrainMul = 1;
+  nitroRegenMul = 1;
+  nitroTopMul = 1;
+  ramPowerMul = 1;
   enginePitch = 1;
   nitroActive = false;
   braking = false;
@@ -122,17 +127,27 @@ export class PlayerCar {
     this.roll = this.pitch = 0;
   }
 
-  applyCarSpec(car: CarDef): void {
+  applyCarSpec(car: CarDef, tuning?: TuningState): void {
+    const eng = tuning?.engine ?? 0;
+    const trb = tuning?.turbo ?? 0;
+    const nos = tuning?.nitro ?? 0;
+    const arm = tuning?.armor ?? 0;
+    const tir = tuning?.tires ?? 0;
+
     this.carId = car.id;
-    this.maxHealth = car.maxHealth;
-    this.health = car.maxHealth;
-    this.mass = car.mass;
-    this.topMul = car.topMul;
-    this.accelMul = car.accelMul;
-    this.driftNitroMul = car.driftNitroMul;
-    this.driftGripMul = car.driftGripMul;
+    this.maxHealth = Math.round(car.maxHealth * (1 + arm * 0.12));
+    this.health = this.maxHealth;
+    this.mass = car.mass * (1 + arm * 0.07);
+    this.ramPowerMul = 1 + arm * 0.07;
+    this.topMul = car.topMul * (1 + eng * 0.032);
+    this.accelMul = car.accelMul * (1 + eng * 0.035);
+    this.nitroTopMul = 1 + trb * 0.035;
+    this.nitroRegenMul = 1 + trb * 0.055;
+    this.nitroDrainMul = Math.max(0.55, 1 - nos * 0.065);
+    this.driftNitroMul = car.driftNitroMul * (1 + tir * 0.05);
+    this.driftGripMul = car.driftGripMul * (1 + tir * 0.035);
     this.empCdMul = car.empCdMul;
-    this.adrenalineMul = car.adrenalineMul;
+    this.adrenalineMul = car.adrenalineMul * (1 + nos * 0.08);
     this.enginePitch = car.enginePitch;
   }
 
@@ -201,13 +216,8 @@ export class PlayerCar {
     this.driftBoostT = Math.max(0, this.driftBoostT - dt);
     this.nitroKickT = Math.max(0, this.nitroKickT - dt);
 
-    // ---- clean-driving hull regen: 5s without contact slowly patches you
-    // back up to 60% — surviving is about driving away from contact ----
+    // ---- lasting hull damage: no free auto-heal; use green Repair Bays to patch your car! ----
     this.sinceHit += dt;
-    const regenCap = this.maxHealth * 0.6;
-    if (this.sinceHit > 5 && this.health > 0 && this.health < regenCap) {
-      this.health = Math.min(regenCap, this.health + 2.2 * dt);
-    }
 
     // ---- nitro + explosive ignition kick ----
     this.nitroActive = !od && this.inNitro > 0.5 && this.nitro > 0 && (!this.reversing || this.inThrottle > 0) && this.health > 0;
@@ -218,15 +228,15 @@ export class PlayerCar {
         this.vz += fwdZ * 6.0;
         this.vF = this.vx * fwdX + this.vz * fwdZ;
       }
-      this.nitro = Math.max(0, this.nitro - P.nitroDrain * dt);
+      this.nitro = Math.max(0, this.nitro - P.nitroDrain * this.nitroDrainMul * dt);
     } else {
-      this.nitro = Math.min(P.nitroMax, this.nitro + P.nitroRegen * dt);
+      this.nitro = Math.min(P.nitroMax, this.nitro + P.nitroRegen * this.nitroRegenMul * dt);
     }
     this.prevNitroIn = this.nitroActive ? 1 : 0;
 
     // ---- longitudinal forces ----
     const topSpeed = Math.max(
-      od ? OVERDRIVE.topSpeed : (this.nitroActive ? 98 : 76),
+      od ? OVERDRIVE.topSpeed : (this.nitroActive ? 98 * this.nitroTopMul : 76),
       this.driftBoostT > 0 ? 92 : 0
     ) * this.topMul * speedCapMul;
     const accelBase = (od ? OVERDRIVE.accel : (this.nitroActive ? P.nitroAccel : P.accel)) * this.accelMul;
