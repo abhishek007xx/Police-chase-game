@@ -505,9 +505,10 @@ export function buildRoadChunk(
             steelB.box(lx, ly + 3.4, lz, 0.24, 6.8, 0.24, yaw);
             const downtown = seg.district === 'downtown', waterfront = seg.district === 'waterfront';
             const commercial = !isBridge && !isExp && (downtown || waterfront || seg.district === 'financial');
-            const lantern = commercial && (seg.category === 'boulevard' || seg.id % 2 === 0);
-            const beat = Math.floor((accumDist+d)/52) + (s > 0 ? 1 : 0);
-            const tile = downtown ? beat % 3 : waterfront ? 3 + beat % 2 : 5;
+            const beat = Math.floor((accumDist + d) / 52) + (s > 0 ? 1 : 0);
+            // Curated lantern spacing (every 2nd span, alternating sides — clean sightlines, never cluttered!)
+            const lantern = commercial && (beat % 2 === 0) && (seg.category === 'boulevard' || seg.id % 2 === 0);
+            const tile = downtown ? (beat >> 1) % 3 : waterfront ? 3 + ((beat >> 1) % 2) : 5;
             lampC.set(lantern ? lanterns[tile][1] : dInfo.lampHex);
             if (lantern) {
               // Cantilever over the outside of the sidewalk, clear of the driving lanes.
@@ -549,40 +550,44 @@ export function buildRoadChunk(
               }
             }
           }
+          // High-clearance draped overhead fiber/power cable arc across Downtown & Industrial streets (Ref 1 street framing!)
+          if (!isBridge && !isExp && (seg.district === 'downtown' || seg.district === 'industrial') &&
+              (Math.floor((accumDist + d) / 52) % 2 === 0)) {
+            const rux = r0.rx * (1 - u) + r1.rx * u;
+            const ruz = r0.rz * (1 - u) + r1.rz * u;
+            const cx = p0.x + (p1.x - p0.x) * u;
+            const cz = p0.z + (p1.z - p0.z) * u;
+            const cy = p0.y + (p1.y - p0.y) * u;
+            if (!isWaterAt(cx, cz, 2)) {
+              const span = (hw + 1.1) * 2;
+              // Two subtle sagged high-clearance overhead cables (y = 6.65..6.80m — completely clear of all trucks!)
+              steelB.box(cx, cy + 6.72, cz, span, 0.055, 0.055, yaw);
+              steelB.box(cx + rux * 0.1, cy + 6.48, cz + ruz * 0.1, span * 0.96, 0.045, 0.045, yaw);
+            }
+          }
         }
-        // Overhead neon cyberpunk boulevard light gantries (high clearance, visual street canyon depth!)
+        // Overhead neon cyberpunk boulevard light gantries (curated spacing every 150m for clean architectural rhythm!)
         if (!isBridge && !isExp && segLen > 140 && seg.width >= 20 &&
             (seg.district === 'downtown' || seg.district === 'financial' || seg.district === 'waterfront')) {
           const gantrySpan = seg.width + 3.2;
           const gantryY = 11.4;
           const neonHex = seg.district === 'downtown' ? ((si & 1) === 0 ? 0xff2bd6 : 0x00f0ff) : 0x00f0ff;
           lampC.setHex(neonHex);
-          for (let gd = 68; gd < segLen - 54; gd += 130) {
+          for (let gd = 74; gd < segLen - 58; gd += 150) {
             const gu = gd / segLen;
             const gx = p0.x + (p1.x - p0.x) * gu;
             const gz = p0.z + (p1.z - p0.z) * gu;
             const grux = r0.rx * (1 - gu) + r1.rx * gu;
             const gruz = r0.rz * (1 - gu) + r1.rz * gu;
             if (isWaterAt(gx, gz, 2)) continue;
-            // Side support columns clear outside the driving lanes
             for (const s of [-1, 1]) {
               const px = gx + grux * (hw + 1.55) * s;
               const pz = gz + gruz * (hw + 1.55) * s;
               steelB.box(px, gantryY * 0.5, pz, 0.42, gantryY, 0.42, yaw);
-              neonB.box(px - grux * 0.24 * s, gantryY * 0.55, pz - gruz * 0.24 * s, 0.14, gantryY * 0.72, 0.14, yaw, lampC.r * 1.6, lampC.g * 1.6, lampC.b * 1.6);
+              neonB.box(px - grux * 0.24 * s, gantryY * 0.55, pz - gruz * 0.24 * s, 0.12, gantryY * 0.72, 0.12, yaw, lampC.r * 1.45, lampC.g * 1.45, lampC.b * 1.45);
             }
-            // High overhead truss crossbar + bright dual neon LED tube
             steelB.box(gx, gantryY + 0.15, gz, gantrySpan, 0.48, 0.44, yaw);
-            neonB.box(gx, gantryY - 0.18, gz, gantrySpan * 0.92, 0.20, 0.26, yaw, lampC.r * 2.1, lampC.g * 2.1, lampC.b * 2.1);
-          }
-        }
-        // Illuminated urban transit bus-stop shelter near mid-block on wide avenues!
-        if (!isBridge && !isExp && segLen > 200 && seg.width >= 20) {
-          const sx = (p0.x + p1.x) * 0.5 + r0.rx * (hw + 2.3);
-          const sz = (p0.z + p1.z) * 0.5 + r0.rz * (hw + 2.3);
-          if (!isWaterAt(sx, sz, 2)) {
-            steelB.box(sx, 1.55, sz, 1.6, 3.1, 6.4, yaw);
-            neonB.box(sx, 2.95, sz, 1.7, 0.22, 6.2, yaw, 0.96, 0.86, 0.62);
+            neonB.box(gx, gantryY - 0.18, gz, gantrySpan * 0.92, 0.18, 0.24, yaw, lampC.r * 1.85, lampC.g * 1.85, lampC.b * 1.85);
           }
         }
       }

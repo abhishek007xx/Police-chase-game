@@ -60,6 +60,8 @@ export class City {
   private repairBeamMesh: THREE.InstancedMesh | null = null;
   private trapStripMesh: THREE.InstancedMesh | null = null;
   private trapBarMesh: THREE.InstancedMesh | null = null;
+  private aerialMesh: THREE.InstancedMesh | null = null;
+  private aerialPods: { x: number; y: number; z: number; alongX: boolean; dir: number; speed: number }[] = [];
 
   private animM4 = new THREE.Matrix4();
   private animQ = new THREE.Quaternion();
@@ -117,8 +119,190 @@ export class City {
     // Synchronously warm up detailed chunks around the starting gateway so frame 1 is 100% rich!
     this.streamer.warmup(this.startPoint.x, this.startPoint.z);
 
-    // Async Blender 5.3.1 instanced city props (palm silhouettes + rooftop comms masts, 4 draw calls total!)
+    // Async Blender 5.3.1 instanced city props (palms, rooftop masts, intersection traffic signals, shelters, kiosks, bollards!)
     this.loadBlenderCityProps();
+    this.loadBlenderStreetKit();
+    // Living high-altitude cyberpunk aerial traffic streams gliding across the 6x6 km skyline (1 draw call!)
+    this.buildAerialTraffic();
+  }
+
+  private loadBlenderStreetKit(): void {
+    if (typeof window === 'undefined') return;
+    const loader = new GLTFLoader();
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const pos = new THREE.Vector3();
+    const sc = new THREE.Vector3(1, 1, 1);
+    const up = new THREE.Vector3(0, 1, 0);
+    const col = new THREE.Color();
+
+    // 1. Major 4-way urban intersections -> Cantilevered Traffic Signals + Architectural Corner Bollard clusters!
+    const signals: { x: number; z: number; rot: number }[] = [];
+    const bollards: { x: number; z: number; hex: number }[] = [];
+    for (let ni = 0; ni < this.graph.nodes.length; ni++) {
+      const nd = this.graph.nodes[ni];
+      if (nd.segmentIds.length < 3) continue;
+      if (isWaterAt(nd.x, nd.z, 12)) continue;
+      let maxW = 14, hasGround = false;
+      for (let k = 0; k < nd.segmentIds.length; k++) {
+        const s = this.graph.segments[nd.segmentIds[k]];
+        if (!s.isBridge && !s.isTunnel) hasGround = true;
+        if (s.width > maxW) maxW = s.width;
+      }
+      if (!hasGround) continue;
+      const hw = maxW * 0.5 + 1.65;
+      const distId = districtIdAt(nd.x, nd.z);
+      const bolHex =
+        distId === 'lockdown' ? 0xff2b4a :
+        distId === 'industrial' ? 0xff9a2e :
+        distId === 'downtown' ? (ni % 2 === 0 ? 0xff2bd6 : 0x00f0ff) :
+        0x00f0ff;
+
+      // Two diagonal cantilevered traffic signal masts framing every major 4-way intersection!
+      if (nd.segmentIds.length >= 4 && maxW >= 18) {
+        signals.push({ x: nd.x + hw, z: nd.z + hw, rot: 0 });
+        signals.push({ x: nd.x - hw, z: nd.z - hw, rot: Math.PI });
+      }
+      // Crisp 3-bollard illuminated pedestrian corner guards on all 4 corners of urban intersections!
+      if (distId === 'downtown' || distId === 'financial' || distId === 'waterfront') {
+        const cornerOff = hw + 0.35;
+        for (const [sx, sz] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) {
+          const cx = nd.x + sx * cornerOff;
+          const cz = nd.z + sz * cornerOff;
+          if (isWaterAt(cx, cz, 2)) continue;
+          bollards.push({ x: cx, z: cz, hex: bolHex });
+          bollards.push({ x: cx + sx * 2.2, z: cz, hex: bolHex });
+          bollards.push({ x: cx, z: cz + sz * 2.2, hex: bolHex });
+        }
+      }
+    }
+
+    // 2. Wide boulevard mid-block Cyber Transit Shelters + Downtown/Waterfront glowing Vending Kiosks!
+    const shelters: { x: number; z: number; rot: number }[] = [];
+    const kiosks: { x: number; z: number; rot: number; hex: number }[] = [];
+    for (let si = 0; si < this.graph.segments.length; si++) {
+      const seg = this.graph.segments[si];
+      if (seg.isBridge || seg.isTunnel || seg.category === 'expressway' || seg.category === 'alley') continue;
+      const hw = seg.width * 0.5;
+      const pts = seg.points;
+      for (let k = 0; k < pts.length - 1; k++) {
+        const p0 = pts[k], p1 = pts[k + 1];
+        const segLen = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+        if (segLen < 120) continue;
+        const rux = (p1.z - p0.z) / segLen;
+        const ruz = -(p1.x - p0.x) / segLen;
+        const yaw = Math.atan2(p1.x - p0.x, p1.z - p0.z);
+        if (segLen > 165 && seg.width >= 20) {
+          const sx = (p0.x + p1.x) * 0.5 + rux * (hw + 2.55);
+          const sz = (p0.z + p1.z) * 0.5 + ruz * (hw + 2.55);
+          if (!isWaterAt(sx, sz, 2.5)) {
+            shelters.push({ x: sx, z: sz, rot: yaw });
+          }
+        }
+        if (seg.district === 'downtown' || seg.district === 'waterfront' || seg.district === 'financial') {
+          for (const frac of [0.32, 0.68]) {
+            const side = ((si + k + (frac > 0.5 ? 1 : 0)) & 1) === 0 ? 1 : -1;
+            const kx = p0.x + (p1.x - p0.x) * frac + rux * (hw + 3.15) * side;
+            const kz = p0.z + (p1.z - p0.z) * frac + ruz * (hw + 3.15) * side;
+            if (isWaterAt(kx, kz, 2.5)) continue;
+            const hSeed = hash01(kx * 0.17 + kz * 0.29);
+            const hex =
+              seg.district === 'financial' ? 0x00e8ff :
+              hSeed < 0.38 ? 0xff2bd6 : hSeed < 0.74 ? 0x00f0ff : 0xffb834;
+            kiosks.push({ x: kx, z: kz, rot: yaw + (side > 0 ? Math.PI : 0), hex });
+          }
+        }
+      }
+    }
+
+    loader.load('./models/cyber_street_kit.glb', (gltf) => {
+      const byName = new Map<string, THREE.BufferGeometry>();
+      gltf.scene.traverse((obj) => {
+        if (obj instanceof THREE.Mesh && obj.geometry) byName.set(obj.name, obj.geometry);
+      });
+
+      const steelMat = new THREE.MeshStandardMaterial({
+        color: 0x1a2232, metalness: 0.80, roughness: 0.30, envMapIntensity: 1.35,
+      });
+      const glassMat = new THREE.MeshPhysicalMaterial({
+        color: 0x0d2238, metalness: 0.88, roughness: 0.08, clearcoat: 1.0, transparent: true, opacity: 0.72, envMapIntensity: 1.8,
+      });
+      const redGlowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 0.24, 0.32) });
+      const greenGlowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.22, 2.1, 1.15) });
+      const cyanGlowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.25, 1.75, 2.15) });
+      const instGlowMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+
+      const addInst = (
+        geoName: string,
+        mat: THREE.Material,
+        items: { x: number; z: number; rot?: number; hex?: number }[],
+        useCol = false
+      ) => {
+        const geo = byName.get(geoName);
+        if (!geo || items.length === 0) return;
+        const inst = new THREE.InstancedMesh(geo, mat, items.length);
+        if (useCol) inst.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(items.length * 3), 3);
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i];
+          q.setFromAxisAngle(up, it.rot ?? 0);
+          m4.compose(pos.set(it.x, 0, it.z), q, sc);
+          inst.setMatrixAt(i, m4);
+          if (useCol && it.hex !== undefined) {
+            inst.setColorAt(i, col.setHex(it.hex).multiplyScalar(1.65));
+          }
+        }
+        inst.instanceMatrix.needsUpdate = true;
+        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+        inst.frustumCulled = false;
+        inst.matrixAutoUpdate = false;
+        inst.updateMatrix();
+        this.group.add(inst);
+      };
+
+      addInst('Signal_Steel', steelMat, signals);
+      addInst('Signal_GlowRed', redGlowMat, signals);
+      addInst('Signal_GlowGreen', greenGlowMat, signals);
+      addInst('Shelter_Steel', steelMat, shelters);
+      addInst('Shelter_Glass', glassMat, shelters);
+      addInst('Shelter_Glow', cyanGlowMat, shelters);
+      addInst('Kiosk_Body', steelMat, kiosks);
+      addInst('Kiosk_Glow', instGlowMat, kiosks, true);
+      addInst('Bollard_Steel', steelMat, bollards);
+      addInst('Bollard_Glow', instGlowMat, bollards, true);
+    }, undefined, () => { /* optional street kit */ });
+  }
+
+  private buildAerialTraffic(): void {
+    const COUNT = 180;
+    const geo = new THREE.BoxGeometry(0.95, 0.42, 4.6);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const inst = new THREE.InstancedMesh(geo, mat, COUNT);
+    inst.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(COUNT * 3), 3);
+    const palette = [0x00f0ff, 0xff2bd6, 0xffb834, 0x4aa8ff, 0xff3b5c];
+    const c = new THREE.Color();
+    for (let i = 0; i < COUNT; i++) {
+      const alongX = (i & 1) === 0;
+      const dir = (i & 2) === 0 ? 1 : -1;
+      const lane = -2400 + hash01(i * 37.3 + 11) * 4800;
+      const start = -2600 + hash01(i * 71.9 + 5) * 5200;
+      const y = 72 + hash01(i * 19.7 + 3) * 125;
+      const speed = 44 + hash01(i * 53.1) * 48;
+      this.aerialPods.push({
+        x: alongX ? start : lane,
+        y,
+        z: alongX ? lane : start,
+        alongX,
+        dir,
+        speed,
+      });
+      inst.setColorAt(i, c.setHex(palette[i % palette.length]).multiplyScalar(1.8));
+    }
+    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+    inst.frustumCulled = false;
+    inst.matrixAutoUpdate = false;
+    inst.updateMatrix();
+    this.aerialMesh = inst;
+    this.group.add(inst);
   }
 
   private loadBlenderCityProps(): void {
@@ -1007,6 +1191,29 @@ export class City {
       }
       if (tDirty) this.trapStripMesh.instanceMatrix.needsUpdate = true;
       (this.trapStripMesh.material as THREE.MeshBasicMaterial).opacity = 0.22 + 0.08 * Math.sin(time * 5);
+    }
+
+    // Living high-altitude cyberpunk aerial traffic streams gliding between skyscrapers!
+    if (this.aerialMesh && dt > 0) {
+      const m4 = this.animM4, q = this.animQ, v = this.animV, sc = this.animS;
+      const up = this.animAxis.set(0, 1, 0);
+      for (let i = 0; i < this.aerialPods.length; i++) {
+        const pod = this.aerialPods[i];
+        if (pod.alongX) {
+          pod.x += pod.dir * pod.speed * dt;
+          if (pod.x > 2700) pod.x = -2700;
+          else if (pod.x < -2700) pod.x = 2700;
+          q.setFromAxisAngle(up, Math.PI * 0.5);
+        } else {
+          pod.z += pod.dir * pod.speed * dt;
+          if (pod.z > 2700) pod.z = -2700;
+          else if (pod.z < -2700) pod.z = 2700;
+          q.setFromAxisAngle(up, 0);
+        }
+        m4.compose(v.set(pod.x, pod.y, pod.z), q, sc);
+        this.aerialMesh.setMatrixAt(i, m4);
+      }
+      this.aerialMesh.instanceMatrix.needsUpdate = true;
     }
   }
 

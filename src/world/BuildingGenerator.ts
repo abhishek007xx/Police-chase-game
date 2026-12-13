@@ -433,7 +433,6 @@ export function buildBuildingChunk(
   const spills = new ArchBuilder(true);
   const plazaB = new ArchBuilder(false);    // Ground-level urban plaza pavers under buildings
   const tmpC = new THREE.Color();
-  let bbPlaced = 0;
   let ledPlaced = 0;
 
   const getFacade = (d: DistrictId): ArchBuilder => {
@@ -454,14 +453,22 @@ export function buildBuildingChunk(
     const dInfo = DISTRICTS[b.district];
     const uvScale = b.district === 'financial' ? 30 : b.district === 'industrial' ? 24 : 26;
 
-    // Ground-level architectural stone plaza pad around every building (adds huge street depth!)
+    // Expanded grounded architectural stone plaza plinth around every lot (eliminates bare gaps between buildings!)
+    const plW = b.w * 0.66, plD = b.d * 0.66;
     plazaB.quad(
-      b.x - b.w * 0.58, 0.035, b.z - b.d * 0.58,
-      b.x - b.w * 0.58, 0.035, b.z + b.d * 0.58,
-      b.x + b.w * 0.58, 0.035, b.z + b.d * 0.58,
-      b.x + b.w * 0.58, 0.035, b.z - b.d * 0.58,
-      0, 1, 0, 0, 0, 2, 2
+      b.x - plW, 0.038, b.z - plD,
+      b.x - plW, 0.038, b.z + plD,
+      b.x + plW, 0.038, b.z + plD,
+      b.x + plW, 0.038, b.z - plD,
+      0, 1, 0, 0, 0, 3, 3
     );
+    if (b.district === 'financial' || b.district === 'downtown' || b.district === 'waterfront') {
+      // Crisp architectural granite plaza perimeter curb & corner entrance accents
+      stoneB.box(b.x, 0.14, b.z + plD, plW * 2, 0.24, 0.42);
+      stoneB.box(b.x, 0.14, b.z - plD, plW * 2, 0.24, 0.42);
+      stoneB.box(b.x + plW, 0.14, b.z, 0.42, 0.24, plD * 2);
+      stoneB.box(b.x - plW, 0.14, b.z, 0.42, 0.24, plD * 2);
+    }
 
     // ----------------------------------------------------------------
     // BUILD 8 GENUINELY DISTINCT REALISTIC SHANGHAI ARCHITECTURAL SHAPES!
@@ -732,30 +739,43 @@ export function buildBuildingChunk(
           }
         }
 
-        // Giant towering Pixel-LED Matrix facade wall flush-mounted onto exact shaft face!
-        if (shaft && (b.district === 'downtown' || b.district === 'financial' || b.district === 'waterfront') &&
-            b.h > 28 && ledPlaced < 5 && (nx || nz) && hash01(b.seed * 131.7) < 0.45) {
+        // Curated, architecturally framed LED Media Wall ONLY on modern glass/podium towers facing wide avenues (ZERO random billboards!)
+        const validMediaTower = b.archetype === 0 || b.archetype === 3 || b.archetype === 10;
+        const onMajorAvenue = Math.hypot(dx, dz) < 44 && road.seg.width >= 18;
+        if (shaft && validMediaTower && onMajorAvenue &&
+            (b.district === 'downtown' || b.district === 'financial' || b.district === 'waterfront') &&
+            b.h > 36 && ledPlaced < 3 && (nx || nz) && hash01(b.seed * 131.7) < 0.48) {
           const span = nx ? shaft.d : shaft.w;
           const depth = nx ? shaft.w : shaft.d;
           const shaftH = shaft.yTop - shaft.yBase;
-          const ledW = Math.min(20, span * 0.78);
-          const ledH = Math.min(42, shaftH * 0.72);
-          if (ledW >= 7.5 && ledH >= 12) {
+          const ledW = Math.min(18, span * 0.66);
+          const ledH = Math.min(36, shaftH * 0.58);
+          if (ledW >= 8.0 && ledH >= 14) {
             ledPlaced++;
-            const y0 = shaft.yBase + Math.max(2.0, (shaftH - ledH) * 0.45);
+            const y0 = shaft.yBase + Math.max(3.5, (shaftH - ledH) * 0.48);
             const y1 = y0 + ledH;
-            const tileIdx = Math.floor(hash01(b.seed * 211.3) * 8) & 7;
+            const midY = (y0 + y1) * 0.5;
+            // Curated district-matched LED atlas tiles (Financial: cool cyan/blue 0,1,4,7; Downtown: vibrant 0..7; Waterfront: 1,3,6)
+            const tilePool =
+              b.district === 'financial' ? [0, 1, 4, 7] :
+              b.district === 'waterfront' ? [1, 3, 6] :
+              [0, 1, 2, 3, 4, 5, 6, 7];
+            const tileIdx = tilePool[Math.floor(hash01(b.seed * 211.3) * tilePool.length)];
             const col = tileIdx % 4;
             const row = Math.floor(tileIdx / 4);
-            const u0 = col * 0.25 + 0.004;
-            const u1 = (col + 1) * 0.25 - 0.004;
-            const v0 = 1 - (row + 1) * 0.5 + 0.004;
-            const v1 = 1 - row * 0.5 - 0.004;
-            const out = depth * 0.5 + 0.22;
+            const u0 = col * 0.25 + 0.005;
+            const u1 = (col + 1) * 0.25 - 0.005;
+            const v0 = 1 - (row + 1) * 0.5 + 0.005;
+            const v1 = 1 - row * 0.5 - 0.005;
+            const out = depth * 0.5 + 0.34;
             const fx = shaft.x + nx * out;
             const fz = shaft.z + nz * out;
             const tx = nz * (ledW * 0.5);
             const tz = -nx * (ledW * 0.5);
+            // Architectural dark steel backing cabinet & mounting struts flush to facade (never looks glued-on!)
+            const backX = shaft.x + nx * (depth * 0.5 + 0.16);
+            const backZ = shaft.z + nz * (depth * 0.5 + 0.16);
+            metalB.box(backX, midY, backZ, nx ? 0.32 : ledW + 0.9, ledH + 0.9, nx ? ledW + 0.9 : 0.32);
             ledB.quad(
               fx - tx, y0, fz - tz,
               fx + tx, y0, fz + tz,
@@ -764,32 +784,46 @@ export function buildBuildingChunk(
               nx, 0, nz,
               u0, v0, u1, v1
             );
-            // Thin glowing neon frame bordering the giant LED wall
-            tmpC.setHex(tileIdx % 2 === 0 ? 0x00f0ff : 0xff2bd6);
-            const midY = (y0 + y1) * 0.5;
-            neonB.box(fx - tx, midY, fz - tz, 0.24, ledH + 0.3, 0.24, tmpC.r * 1.55, tmpC.g * 1.55, tmpC.b * 1.55);
-            neonB.box(fx + tx, midY, fz + tz, 0.24, ledH + 0.3, 0.24, tmpC.r * 1.55, tmpC.g * 1.55, tmpC.b * 1.55);
-            neonB.box(fx, y1 + 0.14, fz, nx ? 0.24 : ledW + 0.4, 0.26, nx ? ledW + 0.4 : 0.24, tmpC.r * 1.55, tmpC.g * 1.55, tmpC.b * 1.55);
-            neonB.box(fx, y0 - 0.14, fz, nx ? 0.24 : ledW + 0.4, 0.26, nx ? ledW + 0.4 : 0.24, tmpC.r * 1.55, tmpC.g * 1.55, tmpC.b * 1.55);
+            // Sleek architectural hairline LED bezel trim (refined, zero chunky glowing bars!)
+            tmpC.setHex(b.district === 'financial' ? 0x00e8ff : (tileIdx % 2 === 0 ? 0x00f0ff : 0xff2bd6));
+            neonB.box(fx - tx, midY, fz - tz, 0.15, ledH + 0.16, 0.15, tmpC.r * 1.45, tmpC.g * 1.45, tmpC.b * 1.45);
+            neonB.box(fx + tx, midY, fz + tz, 0.15, ledH + 0.16, 0.15, tmpC.r * 1.45, tmpC.g * 1.45, tmpC.b * 1.45);
+            neonB.box(fx, y1 + 0.09, fz, nx ? 0.15 : ledW + 0.24, 0.16, nx ? ledW + 0.24 : 0.15, tmpC.r * 1.45, tmpC.g * 1.45, tmpC.b * 1.45);
+            neonB.box(fx, y0 - 0.09, fz, nx ? 0.15 : ledW + 0.24, 0.16, nx ? ledW + 0.24 : 0.15, tmpC.r * 1.45, tmpC.g * 1.45, tmpC.b * 1.45);
           }
         }
       }
     }
+  }
 
-    // Selective digital billboards (max 2 per chunk using shared PlaneGeometry)
-    if ((b.district === 'financial' || b.district === 'downtown') &&
-        b.h > 48 && hash01(b.seed * 89.3) < 0.14 && bbPlaced < 2) {
-      bbPlaced++;
-      const matIdx = Math.floor(hash01(b.seed * 107.1) * mats.neonBillboardMats.length);
-      const bb = new THREE.Mesh(SHARED_BILLBOARD_GEO, mats.neonBillboardMats[matIdx]);
-      bb.scale.set(Math.min(18, b.w * 0.72), 5.6, 1);
-      const face = Math.floor(hash01(b.seed * 17.9) * 4);
-      const by = Math.min(b.h * 0.58, 42);
-      if (face === 0) { bb.position.set(b.x, by, b.z + b.d * 0.5 + 0.35); }
-      else if (face === 1) { bb.position.set(b.x, by, b.z - b.d * 0.5 - 0.35); bb.rotation.y = Math.PI; }
-      else if (face === 2) { bb.position.set(b.x + b.w * 0.5 + 0.35, by, b.z); bb.rotation.y = Math.PI / 2; }
-      else { bb.position.set(b.x - b.w * 0.5 - 0.35, by, b.z); bb.rotation.y = -Math.PI / 2; }
-      group.add(bb);
+  // Multi-level illuminated cyberpunk skybridges connecting adjacent tall towers (high overhead clearance y = 26..42m!)
+  let bridgesPlaced = 0;
+  for (let i = 0; i < lots.length && bridgesPlaced < 2; i++) {
+    const a = lots[i];
+    if (a.h < 46 || (a.district !== 'downtown' && a.district !== 'financial')) continue;
+    const sa = towerShaftFor(a);
+    if (!sa) continue;
+    for (let j = i + 1; j < lots.length && bridgesPlaced < 2; j++) {
+      const b2 = lots[j];
+      if (b2.h < 46 || b2.district !== a.district) continue;
+      const sb = towerShaftFor(b2);
+      if (!sb) continue;
+      const dx = sb.x - sa.x, dz = sb.z - sa.z;
+      const alignedX = Math.abs(dz) < 7 && Math.abs(dx) > 22 && Math.abs(dx) < 62;
+      const alignedZ = Math.abs(dx) < 7 && Math.abs(dz) > 22 && Math.abs(dz) < 62;
+      if (!alignedX && !alignedZ) continue;
+      const skyY = Math.min(sa.yTop, sb.yTop) * 0.56;
+      if (skyY < 24 || skyY > 52) continue;
+      bridgesPlaced++;
+      const mx = (sa.x + sb.x) * 0.5, mz = (sa.z + sb.z) * 0.5;
+      const bw = alignedX ? Math.abs(dx) : 5.2;
+      const bd = alignedZ ? Math.abs(dz) : 5.2;
+      // Structural dark steel floor & roof truss + glowing glass corridor + slim cyan/magenta belly rail
+      metalB.box(mx, skyY - 2.1, mz, bw, 0.65, bd);
+      metalB.box(mx, skyY + 2.3, mz, bw, 0.55, bd);
+      getFacade(a.district).walls(mx, skyY - 1.75, mz, bw * 0.96, 3.8, bd * 0.96, 18);
+      tmpC.setHex(a.district === 'financial' ? 0x00f0ff : 0xff3bd8);
+      neonB.box(mx, skyY - 2.48, mz, alignedX ? bw * 0.94 : 0.24, 0.22, alignedZ ? bd * 0.94 : 0.24, tmpC.r * 1.6, tmpC.g * 1.6, tmpC.b * 1.6);
     }
   }
 
@@ -1119,7 +1153,12 @@ export function buildGlobalSkylineLOD(
           b.district === 'downtown'   ? (i % 2 === 0 ? 0xff2bd6 : 0x00f0ff) :
           b.district === 'financial'  ? (i % 2 === 0 ? 0x00f0ff : 0x4c8dff) :
           b.district === 'waterfront' ? 0x24d8ff : 0x8b4dff;
-        towers.push({ x: b.x, z: b.z, w: b.w * 0.84, d: b.d * 0.84, h: b.h * 0.96, col, neonCol });
+        const shaft = towerShaftFor(b);
+        const extraCrown =
+          shaft && shaft.flatRoof && (b.district === 'downtown' || b.district === 'financial') && b.h > 38
+            ? 12 + hash01(b.seed * 83.9) * 18
+            : 0;
+        towers.push({ x: b.x, z: b.z, w: b.w * 0.84, d: b.d * 0.84, h: b.h + extraCrown, col, neonCol });
       }
     }
   }

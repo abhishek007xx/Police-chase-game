@@ -82,9 +82,10 @@ export class EnvironmentMaterials {
       return t;
     };
 
-    // 1. Base ground & realistic photographed stone paving sidewalks (calibrated for Midnight Cyberpunk)
+    // 1. Textured wet midnight urban stone base ground (eliminates blank flat voids between buildings & sidewalks!)
+    const basePaving = loadPhotoTex('./textures/paving_diff.jpg', 280, 280, true);
     this.cityBaseMat = this.track(new THREE.MeshStandardMaterial({
-      color: 0x0d121d, metalness: 0.14, roughness: 0.84, envMapIntensity: 0.45,
+      color: 0x263044, map: basePaving ?? undefined, metalness: 0.16, roughness: 0.64, envMapIntensity: 0.72,
     }));
 
     const photoPaving = loadPhotoTex('./textures/paving_diff.jpg', 2, 2, true);

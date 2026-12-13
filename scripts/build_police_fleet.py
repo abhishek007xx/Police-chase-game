@@ -164,11 +164,14 @@ def project_livery_uvs(bm: bmesh.types.BMesh, row_idx: int, z_min: float, z_max:
     for f in bm.faces:
         # Three.js coords from Blender vert: tx = co.x, ty = co.z, tz = -co.y
         n_up = abs(f.normal.z)
+        flip_u = f.normal.x > 0.1  # +X side faces right: mirror U so door text reads left-to-right on BOTH sides!
         for loop in f.loops:
             co = loop.vert.co
             tz = -co.y
             ty = co.z
             u = max(0.01, min(0.99, (tz - z_min) / z_span))
+            if flip_u:
+                u = 1.0 - u
             if n_up > 0.65:
                 # Top hood / roof gets clean solid upper band (avoids side lettering wrapping on hood)
                 v = v_top - (v_top - v_bot) * 0.14
