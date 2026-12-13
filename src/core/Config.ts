@@ -96,11 +96,11 @@ export const EVADE = {
 // ---------- cameras ----------
 export const CAM_MODES = ['CHASE', 'HOOD', 'CINEMATIC', 'TOP'] as const;
 export type CamMode = typeof CAM_MODES[number];
-export const CAM_DEFS: Record<CamMode, { dist: number; height: number; look: number; fov: number; shakeMul: number }> = {
-  CHASE:     { dist: 9.4,  height: 3.9, look: 8.5, fov: 62, shakeMul: 0.75 },
-  HOOD:      { dist: -0.5, height: 1.5, look: 12, fov: 72, shakeMul: 1.0 },
-  CINEMATIC: { dist: 13.0, height: 2.2, look: 9,  fov: 58, shakeMul: 0.85 },
-  TOP:       { dist: 2.0,  height: 16.0, look: 2, fov: 55, shakeMul: 0.5 },
+export const CAM_DEFS: Record<CamMode, { dist: number; height: number; look: number; fov: number }> = {
+  CHASE:     { dist: 9.4,  height: 3.9, look: 8.5, fov: 62 },
+  HOOD:      { dist: -0.5, height: 1.5, look: 12, fov: 72 },
+  CINEMATIC: { dist: 13.0, height: 2.2, look: 9,  fov: 58 },
+  TOP:       { dist: 2.0,  height: 16.0, look: 2, fov: 55 },
 };
 
 // ---------- colors ----------
@@ -119,7 +119,6 @@ export interface Settings {
   quality: 0 | 1 | 2 | 3;      // LOW MED HIGH ULTRA
   adaptive: boolean;
   density: number;             // max active pursuers
-  shake: number;               // 0..100
   reducedFlash: boolean;
   musicVol: number;            // 0..100
   sfxVol: number;
@@ -132,7 +131,6 @@ export const DEFAULT_SETTINGS: Settings = {
   quality: 2,
   adaptive: true,
   density: 200,
-  shake: 45,
   reducedFlash: false,
   musicVol: 80,
   sfxVol: 90,

@@ -3,6 +3,7 @@
 // extruded-wedge player supercar with drift-reactive lighting.
 
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { mergeStaticGroupByMaterial } from '../utils/MergeByMaterial';
 import { POLICE_TYPES, POLICE_POOL_CAP, type CarDef, type CarProfile } from '../core/Config';
@@ -38,6 +39,23 @@ const SCRATCH_BAR_L = new THREE.Color();
 const SCRATCH_BAR_R = new THREE.Color();
 const SCRATCH_SIREN_RED = new THREE.Color(0xff2845);
 const SCRATCH_SIREN_BLUE = new THREE.Color(0x2884ff);
+
+// Shared soft footprint. Three.js samples the green channel of alpha maps.
+function footprintMask(): THREE.DataTexture {
+  const size = 64;
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = (2 * x + 1) / size - 1, v = (2 * y + 1) / size - 1;
+      const radius = Math.pow(u ** 4 + v ** 4, 0.25);
+      data[4 * (y * size + x) + 1] = Math.round(255 * (1 - THREE.MathUtils.smoothstep(radius, 0.36, 1)));
+    }
+  }
+  const mask = new THREE.DataTexture(data, size, size);
+  mask.minFilter = mask.magFilter = THREE.LinearFilter;
+  mask.needsUpdate = true;
+  return mask;
+}
 
 // realistic automotive civilian paint palette
 const CIV_PAINTS = [
@@ -116,7 +134,7 @@ export class VehicleMeshes {
 
   private drones!: THREE.InstancedMesh;
   private shadows!: THREE.InstancedMesh;
-  private shadowM4 = new THREE.Matrix4();
+  private readonly footprint = footprintMask();
   private tmpM4 = new THREE.Matrix4();
   private tmpQ = new THREE.Quaternion();
   private tmpP = new THREE.Vector3();
@@ -130,6 +148,10 @@ export class VehicleMeshes {
   // player car visuals
   playerGroup: THREE.Group;
   private curCarProfile: CarProfile = 'wedge';
+  private coupe?: THREE.Group;
+  private proceduralBody!: THREE.Group;
+  private plate!: THREE.Mesh;
+  private badges!: [THREE.Mesh, THREE.Mesh];
   private customPaintHex = 0xd8e2ee;
   private customNeonHex = 0x00f0ff;
   private customFlameHex = 0x66e6ff;
@@ -812,9 +834,11 @@ export class VehicleMeshes {
 
   // ------------------------------------------------------------------
   private buildShadows(scene: THREE.Scene): void {
-    const geo = new THREE.CircleGeometry(1, 12);
+    const geo = new THREE.PlaneGeometry(2, 2);
     geo.rotateX(-Math.PI / 2);
-    const mat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.5, depthWrite: false });
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x020309, alphaMap: this.footprint, transparent: true, opacity: 0.82, depthWrite: false,
+    });
     this.shadows = new THREE.InstancedMesh(geo, mat, 300);
     this.shadows.frustumCulled = false;
     this.shadows.renderOrder = 1;
@@ -822,12 +846,14 @@ export class VehicleMeshes {
     scene.add(this.shadows);
   }
 
-  // shadowList: { x, z, s, y? }[]
-  syncShadows(list: { x: number; z: number; s: number; y?: number }[]): void {
+  syncShadows(list: { x: number; z: number; s: number; y: number; heading?: number }[]): void {
     let n = 0;
     for (const it of list) {
-      this.tmpM4.makeScale(it.s, 1, it.s);
-      this.tmpM4.setPosition(it.x, (it.y ?? 0) + 0.06, it.z);
+      const vehicle = it.heading !== undefined;
+      this.tmpQ.setFromAxisAngle(this.up, it.heading ?? 0);
+      this.tmpS.set(it.s * (vehicle ? 0.67 : 1), 1, it.s * (vehicle ? 1.24 : 1));
+      this.tmpP.set(it.x, it.y + 0.08, it.z);
+      this.tmpM4.compose(this.tmpP, this.tmpQ, this.tmpS);
       this.shadows.setMatrixAt(n, this.tmpM4);
       n++;
       if (n >= 300) break;
@@ -843,7 +869,41 @@ export class VehicleMeshes {
     const g = new THREE.Group();
     this.populatePlayerGroup(g, this.curCarProfile);
     scene.add(g);
+    // Never block the menu, initial drive, or a garage change on model I/O.
+    new GLTFLoader().loadAsync('./models/coupe.glb').then(({ scene: body }) => {
+      for (const name of ['Paint', 'Brake', 'Headlight', 'Neon', 'Tint', 'Carbon', 'Grille', 'Alloy', 'Indigo']) {
+        const mesh = body.getObjectByName(name);
+        if (!(mesh instanceof THREE.Mesh) || !mesh.geometry.getAttribute('normal')) {
+          throw new Error('Missing coupe surface ' + name);
+        }
+      }
+      body.name = 'CoupeGLB';
+      this.coupe = body;
+      this.showCoupe();
+    }).catch(error => console.warn('Using built-in coupe.', error));
     return g;
+  }
+
+  private showCoupe(): void {
+    if (!this.coupe || this.curCarProfile !== 'wedge') return;
+    // Only one local player exists. Rebind the cached shell after garage changes.
+    const materials: Record<string, THREE.Material> = {
+      Paint: this.pShellMat, Brake: this.pBrakeMat, Headlight: this.pHeadMat, Neon: this.pStripMat,
+    };
+    for (const [name, material] of Object.entries(materials)) {
+      (this.coupe.getObjectByName(name) as THREE.Mesh).material = material;
+    }
+    this.pShellMat.roughness = 0.255;
+    this.pShellMat.clearcoatRoughness = 0.18;
+    this.pShellMat.envMapIntensity = 1.45;
+    this.plate.position.z = -2.571;
+    this.badges[0].position.set(0, 0.851, 2.385);
+    this.badges[0].rotation.x = -Math.PI / 2 + 0.44;
+    this.badges[0].scale.setScalar(0.56);
+    this.badges[1].position.set(0, 0.782, -2.575);
+    this.badges[1].scale.setScalar(0.78);
+    this.playerGroup.add(this.coupe);
+    this.proceduralBody.visible = false;
   }
 
   applyPlayerStyle(car: CarDef, paintHex: number, neonHex: number, flameHex: number): void {
@@ -853,6 +913,7 @@ export class VehicleMeshes {
     if (car.profile !== this.curCarProfile) {
       this.curCarProfile = car.profile;
       this.populatePlayerGroup(this.playerGroup, car.profile);
+      this.showCoupe();
     }
     this.pShellMat.color.setHex(paintHex);
     this.pStripMat.color.setHex(neonHex);
@@ -928,6 +989,20 @@ export class VehicleMeshes {
   }
 
   private populatePlayerGroup(g: THREE.Group, profile: CarProfile): void {
+    // Keep shared GLB buffers and cached badge/plate textures across swaps.
+    this.coupe?.removeFromParent();
+    const geometry = new Set<THREE.BufferGeometry>();
+    const materials = new Set<THREE.Material>();
+    g.traverse(obj => {
+      if (obj instanceof THREE.Mesh) {
+        geometry.add(obj.geometry);
+        for (const mat of [obj.material].flat()) materials.add(mat);
+      }
+    });
+    geometry.forEach(item => item.dispose());
+    materials.forEach(item => item.dispose());
+    this.pBrakeGlow?.material.map?.dispose();
+    this.pBrakeGlow?.material.dispose();
     g.clear();
     this.pWheels.length = 0;
     this.pWheelSpinners.length = 0;
@@ -1340,13 +1415,21 @@ export class VehicleMeshes {
     brake3rd.position.set(0, 1.27, -0.96);
     g.add(brake3rd);
 
-    // Crisp Rear License Plate ("M3 GTR")
+    // Only the static skin is replaceable. Preserve all vehicle attachment points.
+    g.remove(frontBadge, rearBadge);
+    this.badges = [frontBadge, rearBadge];
+    this.proceduralBody = new THREE.Group();
+    this.proceduralBody.name = 'BuiltInBody';
+    this.proceduralBody.add(...g.children);
+    mergeStaticGroupByMaterial(this.proceduralBody);
+    g.add(this.proceduralBody, frontBadge, rearBadge);
     const plate = new THREE.Mesh(
       new THREE.PlaneGeometry(0.58, 0.155),
       new THREE.MeshBasicMaterial({ map: this.getBmwPlateTexture() })
     );
     plate.rotation.y = Math.PI;
     plate.position.set(0, 0.56, -2.552);
+    this.plate = plate;
     g.add(plate);
 
     // Soft brake glow sprite behind rear OLED lights
@@ -1370,24 +1453,34 @@ export class VehicleMeshes {
 
     // Sleek NFS Heat neon underglow puddle under the BMW chassis
     this.pUnderMat = new THREE.MeshBasicMaterial({
+      alphaMap: this.footprint,
       color: this.customNeonHex, transparent: true, opacity: 0.28, depthWrite: false, blending: THREE.AdditiveBlending,
     });
-    const under = new THREE.Mesh(new THREE.PlaneGeometry(halfW * 2.55, 5.6), this.pUnderMat);
+    const under = new THREE.Mesh(new THREE.PlaneGeometry(halfW * 3.85, 7.4), this.pUnderMat);
     under.rotation.x = -Math.PI / 2;
-    under.position.y = 0.06;
+    under.position.y = 0.095;
+    under.renderOrder = 2;
     g.add(under);
 
     // ---- 3D 10-SPOKE CONCAVE FORGED BMW M-COMPETITION WHEELS + STATIONARY RED M-CALIPERS ----
     const wRad = isMuscle ? 0.50 : 0.46;
     const wWidth = isWide || isMuscle ? 0.42 : 0.38;
-    const tireGeo = new THREE.CylinderGeometry(wRad, wRad, wWidth * 0.84, 20);
+    // An open barrel leaves the brake disc visible behind the spokes.
+    const coupeWheel = profile === 'wedge';
+    const tireGeo = coupeWheel ? new THREE.LatheGeometry([
+      [-.42,.72],[-.45,.90],[-.34,.995],[-.18,1],[-.16,.978],[-.14,1],
+      [-.02,1],[0,.978],[.02,1],[.14,1],[.16,.978],[.18,1],[.34,.995],[.45,.90],[.42,.72],
+    ].map(([x, r]) => new THREE.Vector2(wRad*r, wWidth*x)), 36)
+      : new THREE.CylinderGeometry(wRad, wRad, wWidth * 0.84, 20);
     tireGeo.rotateZ(Math.PI / 2);
     const sidewallGeo = new THREE.TorusGeometry(wRad * 0.86, wRad * 0.145, 8, 20);
     sidewallGeo.rotateY(Math.PI / 2);
     const tireMat = new THREE.MeshStandardMaterial({ color: 0x181c24, metalness: 0.22, roughness: 0.78, envMapIntensity: 0.9 });
-    const barrelGeo = new THREE.CylinderGeometry(wRad * 0.72, wRad * 0.72, wWidth * 0.82, 18);
+    const barrelGeo = new THREE.CylinderGeometry(wRad * 0.72, wRad * 0.72, wWidth * 0.82, 18, 1, coupeWheel);
     barrelGeo.rotateZ(Math.PI / 2);
-    const barrelMat = new THREE.MeshStandardMaterial({ color: 0x1e2430, metalness: 0.65, roughness: 0.36 });
+    const barrelMat = new THREE.MeshStandardMaterial({
+      color: 0x1e2430, metalness: 0.65, roughness: 0.36, side: coupeWheel ? THREE.DoubleSide : THREE.FrontSide,
+    });
     const alloyMat = new THREE.MeshStandardMaterial({
       color: 0xe0e8f4, metalness: 0.95, roughness: 0.14, envMapIntensity: 1.85,
     });
@@ -1419,6 +1512,12 @@ export class VehicleMeshes {
         spinner.add(sw);
       }
       spinner.add(new THREE.Mesh(barrelGeo, barrelMat));
+      if (coupeWheel) {
+        const backing = new THREE.Mesh(new THREE.CircleGeometry(wRad * 0.72, 24), barrelMat);
+        backing.rotation.y = side * Math.PI / 2;
+        backing.position.x = -side * wWidth * 0.38;
+        spinner.add(backing);
+      }
 
       const lip = new THREE.Mesh(lipGeo, alloyMat);
       lip.position.x = side * (wWidth * 0.44);
@@ -1483,23 +1582,15 @@ export class VehicleMeshes {
 
     // ---- Bright Warm-White BMW Laser Headlight Spotlights illuminating the road ahead ----
     for (const s of [-1, 1]) {
-      const spot = new THREE.SpotLight(0xf6f9ff, 62, 115, 0.52, 0.75, 1.3);
+      // Light the road directly without a transparent cylinder in the hood camera.
+      const spot = new THREE.SpotLight(0xf6f9ff, 88, 115, 0.47, 0.84, 1.3);
       spot.position.set(s * 0.65, 0.58, noseZ - 0.10);
       const tgt = new THREE.Object3D();
-      tgt.position.set(s * 1.1, 0.05, 36);
+      tgt.position.set(s * 1.35, 0.05, 18);
       g.add(tgt);
       spot.target = tgt;
       g.add(spot);
       this.pHeadSpots.push(spot);
-      const beamGeo = new THREE.CylinderGeometry(0.22, 2.8, 18, 10, 1, true);
-      beamGeo.rotateX(-Math.PI / 2);
-      beamGeo.translate(0, 0, 9);
-      const beam = new THREE.Mesh(beamGeo, new THREE.MeshBasicMaterial({
-        color: 0xe6f2ff, transparent: true, opacity: 0.028, blending: THREE.AdditiveBlending,
-        depthWrite: false, side: THREE.DoubleSide,
-      }));
-      beam.position.set(s * 0.65, 0.58, noseZ - 0.20);
-      g.add(beam);
     }
 
     this.pNitroMat = new THREE.MeshBasicMaterial({
@@ -1519,6 +1610,8 @@ export class VehicleMeshes {
 
     // Batch all static BMW body sub-parts by shared material (-90+ draw calls, preserves live paint/brake/neon/wheel anims!)
     const skipDynamic = new Set<THREE.Object3D>([
+      this.proceduralBody,
+      ...this.badges,
       ...this.pWheels,
       ...this.pFlames,
       ...this.pHeadSpots,
@@ -1532,7 +1625,7 @@ export class VehicleMeshes {
     roll: number, pitch: number,
     wheelSpin: number, steerAngle: number,
     braking: boolean, nitro: boolean, time: number, drift: number,
-    overdrive = false, backfire = 0, driftBoost = false
+    overdrive = false, backfire = 0, driftBoost = false, clearance = 0
   ): void {
     this.playerGroup.position.set(x, y, z);
     this.tmpQ.setFromAxisAngle(this.up, heading);
@@ -1571,6 +1664,7 @@ export class VehicleMeshes {
       this.pUnderMat.opacity = Math.min(0.36, pulse);
       this.pUnderMat.color.setHex(this.customNeonHex).lerp(RED, drift * 0.35);
     }
+    this.pUnderMat.opacity *= 0.82 * (1 - THREE.MathUtils.smoothstep(clearance, 0.05, 0.8));
     // nitro / overdrive / drift-slingshot / gear-shift backfire flames
     const flameOn = nitro || overdrive || driftBoost || backfire > 0;
     if (overdrive || driftBoost) this.pNitroMat.color.setHex(0xffd266);

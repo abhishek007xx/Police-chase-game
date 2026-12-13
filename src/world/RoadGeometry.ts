@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { CHUNK_SIZE } from '../core/Config';
 import { DISTRICTS, isWaterAt } from './Districts';
+import { finishLighting, lanterns, panel } from './StreetAtlas';
 import type { RoadGraph } from './RoadGraph';
 import type { EnvironmentMaterials } from './Materials';
 import type { RoadSegment, Aabb } from '../types';
@@ -13,6 +14,18 @@ export interface BuiltRoadChunk {
   group: THREE.Group;
   disposables: THREE.BufferGeometry[];
   colliders: Aabb[];
+}
+
+function apronRadius(graph: RoadGraph, nodeId: number): number {
+  const node = graph.nodes[nodeId];
+  let width = 18;
+  let ground = false;
+  for (const id of node.segmentIds) {
+    const segment = graph.segments[id];
+    width = Math.max(width, segment.width);
+    if (!segment.isBridge) ground = true;
+  }
+  return ground ? width * 0.55 : 0;
 }
 
 // Fast direct vertex-batching accumulator (avoids allocating hundreds of BoxGeometry instances per chunk)
@@ -37,12 +50,19 @@ class MeshBuilder {
     u0 = 0, v0 = 0, u1 = 1, v1 = 1,
     r = 1, g = 1, b = 1
   ): void {
-    this.pos.push(
-      x0, y0, z0, x1, y1, z1, x2, y2, z2,
-      x0, y0, z0, x2, y2, z2, x3, y3, z3,
-    );
+    // Mirrored strips have opposite winding. Keep UVs attached to their
+    // corners when reversing the two triangles, including on the underside.
+    const ax = x1 - x0, ay = y1 - y0, az = z1 - z0;
+    const bx = x2 - x0, by = y2 - y0, bz = z2 - z0;
+    const facing = (ay * bz - az * by) * nx + (az * bx - ax * bz) * ny + (ax * by - ay * bx) * nz;
+    if (facing < 0) {
+      this.pos.push(x0,y0,z0, x2,y2,z2, x1,y1,z1, x0,y0,z0, x3,y3,z3, x2,y2,z2);
+      this.uv.push(u0,v0, u1,v1, u1,v0, u0,v0, u0,v1, u1,v1);
+    } else {
+      this.pos.push(x0,y0,z0, x1,y1,z1, x2,y2,z2, x0,y0,z0, x2,y2,z2, x3,y3,z3);
+      this.uv.push(u0,v0, u1,v0, u1,v1, u0,v0, u1,v1, u0,v1);
+    }
     for (let i = 0; i < 6; i++) this.norm.push(nx, ny, nz);
-    this.uv.push(u0, v0, u1, v0, u1, v1, u0, v0, u1, v1, u0, v1);
     if (this.useColor) {
       for (let i = 0; i < 6; i++) this.col.push(r, g, b);
     }
@@ -198,6 +218,8 @@ export function buildRoadChunk(
   const markingB = new MeshBuilder(true);
   const steelB = new MeshBuilder(false);
   const neonB = new MeshBuilder(true);
+  const panels = new MeshBuilder(true);
+  const pools = new MeshBuilder(true);
   const tunnelB = new MeshBuilder(false);
   const foliageB = new MeshBuilder(false);
   const trunkB = new MeshBuilder(false);
@@ -214,8 +236,6 @@ export function buildRoadChunk(
     if (ocx === cx && ocz === cz) ownedSegs.push(s);
   }
 
-  const tmpCol = new THREE.Color();
-
   for (let si = 0; si < ownedSegs.length; si++) {
     const seg = ownedSegs[si];
     const pts = seg.points;
@@ -229,10 +249,10 @@ export function buildRoadChunk(
     const isSecurity = seg.category === 'security';
     const isAlley = seg.category === 'alley';
     const dInfo = DISTRICTS[seg.district];
-    tmpCol.setHex(dInfo.accentHex);
-
-    const targetRoad = roadB;
+    const targetRoad = isBridge ? bridgeB : roadB;
     const baseYOff = isBridge ? 0.04 : 0.028;
+    const startApron = graph.nodes[seg.startNode].neighbors.length >= 3 ? apronRadius(graph, seg.startNode) : 0;
+    const endApron = graph.nodes[seg.endNode].neighbors.length >= 3 ? apronRadius(graph, seg.endNode) : 0;
 
     // Precompute smooth mitered right-vectors along polyline so curved roads have ZERO cracks!
     const rights: { rx: number; rz: number }[] = [];
@@ -266,6 +286,11 @@ export function buildRoadChunk(
       const v0 = accumDist / 24;
       const v1 = (accumDist + segLen) / 24;
       const uSpan = seg.width / 24;
+      // Up-facing unit normal perpendicular to the grade, including ramps.
+      const slope = (y1 - y0) / segLen;
+      const ny = 1 / Math.sqrt(1 + slope * slope);
+      const nx = -ny * slope * (p1.x - p0.x) / segLen;
+      const nz = -ny * slope * (p1.z - p0.z) / segLen;
 
       // 1. Wet asphalt road deck quad
       targetRoad.quad(
@@ -273,7 +298,7 @@ export function buildRoadChunk(
         p0.x + r0.rx * hw, y0, p0.z + r0.rz * hw,
         p1.x + r1.rx * hw, y1, p1.z + r1.rz * hw,
         p1.x - r1.rx * hw, y1, p1.z - r1.rz * hw,
-        0, 1, 0,
+        nx, ny, nz,
         0, v0, uSpan, v1
       );
 
@@ -286,7 +311,7 @@ export function buildRoadChunk(
           p0.x - r0.rx * hw, y0 - thick, p0.z - r0.rz * hw,
           p1.x - r1.rx * hw, y1 - thick, p1.z - r1.rz * hw,
           p1.x + r1.rx * hw, y1 - thick, p1.z + r1.rz * hw,
-          0, -1, 0
+          -nx, -ny, -nz
         );
         for (const s of [-1, 1]) {
           const sx0 = p0.x + r0.rx * hw * s, sz0 = p0.z + r0.rz * hw * s;
@@ -303,9 +328,31 @@ export function buildRoadChunk(
           neonB.quad(
             sx0, y0 + 0.85, sz0, sx1, y1 + 0.85, sz1,
             sx1, y1 + 1.04, sz1, sx0, y0 + 1.04, sz0,
-            r0.rx * s, 0.2, r0.rz * s, 0, 0, 1, 1,
+            -r0.rx * s, 0, -r0.rz * s, 0, 0, 1, 1,
             nr, ng, nb
           );
+          // Inside face of the parapet as seen from the upper roadway.
+          curbB.quad(
+            sx0, y0, sz0, sx1, y1, sz1,
+            sx1, y1 + 0.85, sz1, sx0, y0 + 0.85, sz0,
+            -r0.rx * s, 0, -r0.rz * s
+          );
+        }
+        // Shallow cross-girders and recessed service lights on high spans.
+        // Leave the low approach sections and drivable clearance alone.
+        if (Math.min(y0, y1) > 7 && Math.abs(slope) < 0.04) {
+          const yaw = Math.atan2(p1.x - p0.x, p1.z - p0.z);
+          for (let d = 6; d < segLen; d += 12) {
+            const t = d / segLen;
+            const x = p0.x + (p1.x - p0.x) * t, z = p0.z + (p1.z - p0.z) * t;
+            const y = y0 + (y1 - y0) * t - thick;
+            steelB.box(x, y - 0.13, z, seg.width - 0.6, 0.34, 0.55, yaw);
+            for (const side of [-1, 1]) {
+              const offset = side * hw * 0.58;
+              neonB.box(x + Math.cos(yaw) * offset, y - 0.34, z - Math.sin(yaw) * offset,
+                1.9, 0.08, 0.23, yaw, 1.22, 0.95, 0.62);
+            }
+          }
         }
         // Support piers placed strictly off lower ground roads (or into river water)
         if (k % 2 === 1 && p0.y > 4.2) {
@@ -320,22 +367,27 @@ export function buildRoadChunk(
       }
 
       // 2. Sidewalks & curbs (on non-bridge ground segments)
-      if (!isBridge && !isAlley) {
+      const from = Math.max(0, (startApron - accumDist) / segLen);
+      const to = Math.min(1, (seg.length - endApron - accumDist) / segLen);
+      if (!isBridge && !isAlley && to > from) {
         const swW = isExp ? 1.8 : 3.4;
+        // Trim sidewalk and curb faces at junctions without changing graph points.
+        const x0 = p0.x + (p1.x - p0.x) * from, z0 = p0.z + (p1.z - p0.z) * from;
+        const x1 = p0.x + (p1.x - p0.x) * to, z1 = p0.z + (p1.z - p0.z) * to;
         for (const s of [-1, 1]) {
-          const in0x = p0.x + r0.rx * hw * s, in0z = p0.z + r0.rz * hw * s;
-          const in1x = p1.x + r1.rx * hw * s, in1z = p1.z + r1.rz * hw * s;
-          const out0x = p0.x + r0.rx * (hw + swW) * s, out0z = p0.z + r0.rz * (hw + swW) * s;
-          const out1x = p1.x + r1.rx * (hw + swW) * s, out1z = p1.z + r1.rz * (hw + swW) * s;
+          const in0x = x0 + r0.rx * hw * s, in0z = z0 + r0.rz * hw * s;
+          const in1x = x1 + r1.rx * hw * s, in1z = z1 + r1.rz * hw * s;
+          const out0x = x0 + r0.rx * (hw + swW) * s, out0z = z0 + r0.rz * (hw + swW) * s;
+          const out1x = x1 + r1.rx * (hw + swW) * s, out1z = z1 + r1.rz * (hw + swW) * s;
           if (!isWaterAt((out0x + out1x) * 0.5, (out0z + out1z) * 0.5, 1)) {
             sidewalkB.quad(
               in0x, 0.04, in0z, out0x, 0.04, out0z, out1x, 0.04, out1z, in1x, 0.04, in1z,
-              0, 1, 0, 0, v0 * 2, 0.5, v1 * 2
+              0, 1, 0, 0, (accumDist + from * segLen) / 12, 0.5, (accumDist + to * segLen) / 12
             );
             // Raised curb edge or futuristic expressway neon barrier!
             const bh = (isExp || isCoastal || isSecurity) ? 0.72 : 0.24;
-            const bx0 = p0.x + r0.rx * (hw + 0.25) * s, bz0 = p0.z + r0.rz * (hw + 0.25) * s;
-            const bx1 = p1.x + r1.rx * (hw + 0.25) * s, bz1 = p1.z + r1.rz * (hw + 0.25) * s;
+            const bx0 = in0x + r0.rx * 0.25 * s, bz0 = in0z + r0.rz * 0.25 * s;
+            const bx1 = in1x + r1.rx * 0.25 * s, bz1 = in1z + r1.rz * 0.25 * s;
             curbB.quad(
               bx0, 0.02, bz0, bx1, 0.02, bz1, bx1, bh, bz1, bx0, bh, bz0,
               -r0.rx * s, 0.1, -r0.rz * s
@@ -346,7 +398,7 @@ export function buildRoadChunk(
               const nb = isSecurity ? 0.22 : 1.05;
               neonB.quad(
                 bx0, bh, bz0, bx1, bh, bz1, bx1, bh + 0.15, bz1, bx0, bh + 0.15, bz0,
-                0, 1, 0, 0, 0, 1, 1, nr, ng, nb
+                -r0.rx * s, 0, -r0.rz * s, 0, 0, 1, 1, nr, ng, nb
               );
             }
           }
@@ -356,7 +408,10 @@ export function buildRoadChunk(
       // 3. Crisp high-speed road markings (double amber centerline, white shoulders, dashed lane lines!)
       const ym0 = y0 + 0.03;
       const ym1 = y1 + 0.03;
-      const addRibbon = (latOff: number, wHalf: number, mr: number, mg: number, mb: number, tStart = 0, tEnd = 1) => {
+      const paintFrom = startApron ? (startApron + 4 - accumDist) / segLen : 0;
+      const paintTo = endApron ? (seg.length - endApron - 4 - accumDist) / segLen : 1;
+      const stripe = (latOff: number, wHalf: number, mr: number, mg: number, mb: number, tStart: number, tEnd: number) => {
+        if (tEnd <= tStart) return;
         const ax = p0.x + (p1.x - p0.x) * tStart;
         const az = p0.z + (p1.z - p0.z) * tStart;
         const ay = ym0 + (ym1 - ym0) * tStart;
@@ -372,9 +427,24 @@ export function buildRoadChunk(
           ax + arx * (latOff + wHalf), ay, az + arz * (latOff + wHalf),
           bx + brx * (latOff + wHalf), by, bz + brz * (latOff + wHalf),
           bx + brx * (latOff - wHalf), by, bz + brz * (latOff - wHalf),
-          0, 1, 0, 0, 0, 1, 1, mr, mg, mb
+          nx, ny, nz, 0, 0, 1, 1, mr, mg, mb
         );
       };
+      const addRibbon = (offset: number, half: number, r: number, g: number, b: number, a = 0, end = 1) =>
+        stripe(offset, half, r, g, b, Math.max(a, paintFrom), Math.min(end, paintTo));
+
+      // Each connected approach owns one crossing, aligned to its real heading.
+      const crossing = (distance: number) => {
+        const a = Math.max(0, (distance - 1.25 - accumDist) / segLen);
+        const b = Math.min(1, (distance + 1.25 - accumDist) / segLen);
+        if (b <= a) return;
+        const count = Math.floor((hw - 0.85) / 1.12);
+        for (let i = -count; i <= count; i++) stripe(i * 1.12, 0.29, 0.68, 0.70, 0.72, a, b);
+      };
+      if (!isExp && !isAlley && !isBridge && seg.length > startApron + endApron + 8) {
+        if (startApron) crossing(startApron + 1.8);
+        if (endApron) crossing(seg.length - endApron - 1.8);
+      }
 
       // Solid white shoulder lines (critical for high-speed edge readability!)
       const shOff = hw - 0.72;
@@ -409,6 +479,7 @@ export function buildRoadChunk(
       // Reflective road cat's-eye studs along center divider
       for (let d = 14; d < segLen - 10; d += 22) {
         const u = d / segLen;
+        if (u < paintFrom || u > paintTo) continue;
         const sx = p0.x + (p1.x - p0.x) * u;
         const sz = p0.z + (p1.z - p0.z) * u;
         const sy = ym0 + (ym1 - ym0) * u + 0.02;
@@ -418,7 +489,7 @@ export function buildRoadChunk(
       // 4. Street-level depth: cantilevered streetlights, boulevard trees in planters & glass bus shelters!
       if (!isAlley && !isTunnel) {
         const yaw = Math.atan2(p1.x - p0.x, p1.z - p0.z);
-        const lampC = new THREE.Color(dInfo.lampHex);
+        const lampC = new THREE.Color();
         const canHaveTrees = !isBridge && !isExp && seg.district !== 'industrial' && seg.district !== 'lockdown';
         for (let d = 24; d < segLen - 18; d += 52) {
           const u = d / segLen;
@@ -432,12 +503,41 @@ export function buildRoadChunk(
             const ly = p0.y + (p1.y - p0.y) * u;
             if (!isBridge && isWaterAt(lx, lz, 0.5)) continue;
             steelB.box(lx, ly + 3.4, lz, 0.24, 6.8, 0.24, yaw);
+            const downtown = seg.district === 'downtown', waterfront = seg.district === 'waterfront';
+            const commercial = !isBridge && !isExp && (downtown || waterfront || seg.district === 'financial');
+            const lantern = commercial && (seg.category === 'boulevard' || seg.id % 2 === 0);
+            const beat = Math.floor((accumDist+d)/52) + (s > 0 ? 1 : 0);
+            const tile = downtown ? beat % 3 : waterfront ? 3 + beat % 2 : 5;
+            lampC.set(lantern ? lanterns[tile][1] : dInfo.lampHex);
+            if (lantern) {
+              // Cantilever over the outside of the sidewalk, clear of the driving lanes.
+              const dx = Math.cos(yaw), dz = -Math.sin(yaw);
+              const x = lx + dx * s * .81, z = lz + dz * s * .81;
+              steelB.box(x, ly + 4.4, z, 1.45, 4.36, .21, yaw);
+              for (const sign of [-1, 1]) {
+                const nx = -dz * sign, nz = dx * sign;
+                panel(panels, x + nx*.12, ly + 4.4, z + nz*.12, nx, nz, 1.33, 4.23, 'lantern', tile, 1.78);
+              }
+              neonB.box(lx, ly + 3.8, lz, .265, 4.94, .265, yaw, lampC.r*.76, lampC.g*.76, lampC.b*.76);
+            }
             const armX = lx - rux * 1.35 * s;
             const armZ = lz - ruz * 1.35 * s;
             steelB.box(armX, ly + 6.72, armZ, 2.7, 0.16, 0.20, yaw);
             const headX = lx - rux * 2.35 * s;
             const headZ = lz - ruz * 2.35 * s;
-            neonB.box(headX, ly + 6.62, headZ, 0.85, 0.14, 0.36, yaw, lampC.r * 1.08, lampC.g * 1.08, lampC.b * 1.08);
+            neonB.box(headX, ly + 6.62, headZ, 1.14, 0.16, 0.39, yaw, .72 + lampC.r*2, .72 + lampC.g*2, .72 + lampC.b*2);
+            // Keep the light attached to the street, away from sloping bridge approaches.
+            if (!isBridge && y0 === y1) {
+              const cx = headX - rux * 1.8 * s, cz = headZ - ruz * 1.8 * s;
+              const rx = rux * 8, rz = ruz * 8, fx = -ruz * 21, fz = rux * 21;
+              const intensity = lantern ? 1.65 : .69;
+              const h = y0 + 0.017;
+              pools.quad(
+                cx-rx-fx, h, cz-rz-fz, cx+rx-fx, h, cz+rz-fz,
+                cx+rx+fx, h, cz+rz+fz, cx-rx+fx, h, cz-rz+fz,
+                0, 1, 0, 0, 0, 1, 1, .09 + lampC.r*intensity, .09 + lampC.g*intensity, .09 + lampC.b*intensity
+              );
+            }
 
             // Sculpted boulevard street trees in granite planters (every other streetlight span along sidewalks!)
             if (canHaveTrees && d + 24 < segLen - 20) {
@@ -602,17 +702,8 @@ export function buildRoadChunk(
     if (nd.x < minX || nd.x >= maxX || nd.z < minZ || nd.z >= maxZ) continue;
     if (nd.segmentIds.length === 0) continue;
 
-    // Widest connected road determines intersection apron radius
-    let maxW = 18;
-    let hasBridgeOnly = true;
-    for (const sid of nd.segmentIds) {
-      const s = graph.segments[sid];
-      if (s.width > maxW) maxW = s.width;
-      if (!s.isBridge) hasBridgeOnly = false;
-    }
-    if (hasBridgeOnly) continue;
-
-    const r = maxW * 0.55;
+    const r = apronRadius(graph, nd.id);
+    if (!r) continue;
     roadB.quad(
       nd.x - r, 0.036, nd.z - r,
       nd.x + r, 0.036, nd.z - r,
@@ -622,14 +713,8 @@ export function buildRoadChunk(
       0, 0, (r * 2) / 24, (r * 2) / 24
     );
 
-    // Crisp zebra crosswalk stripes + realistic cantilevered traffic lights at 4-way & T intersections!
+    // Cantilevered traffic lights at 4-way and T intersections.
     if (nd.neighbors.length >= 3) {
-      const cwOff = r + 1.8;
-      for (let t = -3; t <= 3; t++) {
-        const s = t * 2.1;
-        markingB.quad(nd.x + s - 0.32, 0.062, nd.z + cwOff - 1.1, nd.x + s + 0.32, 0.062, nd.z + cwOff - 1.1, nd.x + s + 0.32, 0.062, nd.z + cwOff + 1.1, nd.x + s - 0.32, 0.062, nd.z + cwOff + 1.1, 0, 1, 0, 0, 0, 1, 1, 0.72, 0.78, 0.86);
-        markingB.quad(nd.x + s - 0.32, 0.062, nd.z - cwOff - 1.1, nd.x + s + 0.32, 0.062, nd.z - cwOff - 1.1, nd.x + s + 0.32, 0.062, nd.z - cwOff + 1.1, nd.x + s - 0.32, 0.062, nd.z - cwOff + 1.1, 0, 1, 0, 0, 0, 1, 1, 0.72, 0.78, 0.86);
-      }
       // Corner cantilevered traffic signal masts with red/green lenses
       const corner = r + 1.4;
       for (const cs of [-1, 1]) {
@@ -659,14 +744,16 @@ export function buildRoadChunk(
   for (let i = 0; i < trunkB.uv.length; i++) steelB.uv.push(trunkB.uv[i]);
 
   pushMesh(roadB, mats.wetAsphaltMat);
+  pushMesh(bridgeB, mats.bridgeDeckMat);
   pushMesh(sidewalkB, mats.sidewalkMat);
   pushMesh(curbB, mats.barrierConcreteMat);
   pushMesh(markingB, mats.roadMarkingsMat);
   pushMesh(steelB, mats.poleSteelMat);
+  finishLighting(neonB, panels);
   pushMesh(neonB, mats.lampHeadMat);
+  pushMesh(pools, mats.lampPoolMat);
   pushMesh(tunnelB, mats.tunnelWallMat);
   pushMesh(foliageB, mats.foliageMat);
-  void bridgeB;
 
   return { group, disposables, colliders };
 }

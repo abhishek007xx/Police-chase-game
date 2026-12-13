@@ -14,6 +14,7 @@
 import * as THREE from 'three';
 import { CHUNK_SIZE, EXTENT, ROAD_HALF } from '../core/Config';
 import { hash01 } from '../utils/math';
+import { finishLighting, panel, shopColor, shopFor } from './StreetAtlas';
 import { mergeStaticGroupByMaterial } from '../utils/MergeByMaterial';
 import {
   CITY_LANDMARKS, CITY_DESTINATION, DISTRICTS,
@@ -317,6 +318,56 @@ export function computeChunkBuildingColliders(cx: number, cz: number, graph: Roa
   return out;
 }
 
+// A shop bay, projecting canopy and optional two-sided blade. Local +X follows
+// the facade, +Z points out into the plaza. Everything is visual-only.
+function storefront(b: BuildingLot, nx: number, nz: number, signs: ArchBuilder,
+  trim: ArchBuilder, lamps: ArchBuilder, spills: ArchBuilder): void {
+  const house = b.archetype === 8, apartment = b.archetype === 9;
+  if ((!nx && !nz) || (house && nz === 1)) return; // preserve the porch
+  const width = house ? Math.min(b.w*.74, 16) : apartment ? b.w*.92 : b.w;
+  const depth = house ? Math.min(b.d*.72, 15) : apartment ? b.d*.92 : b.d;
+  const span = nx ? depth : width;
+  const x = b.x + nx*width*.5, z = b.z + nz*depth*.5;
+  const h = house ? 3.76 : apartment ? Math.min(4.05, b.h/(Math.min(6, Math.floor(b.h/4.6))+.6)-.32) : 4.17;
+  const bays = house ? 1 : Math.max(1, Math.min(3, Math.floor(span/9)));
+  const step = Math.min(12.5, (span-1.2)/bays);
+  const seed = b.seed*379 + nx*12 + nz*19;
+  const first = shopFor(b.district, seed);
+  const light = new THREE.Color(shopColor(first));
+  const run = step*bays;
+  let previous = -1;
+  for (let k = 0; k < bays; k++) {
+    const u = (k-(bays-1)*.5)*step;
+    let tile = shopFor(b.district, seed+k*29);
+    for (let j = 1; tile === previous && j <= 4; j++) tile = shopFor(b.district, seed+k*29+j);
+    previous = tile;
+    panel(signs, x+nz*u+nx*.10, h*.5+.07, z-nx*u+nz*.10, nx, nz, step-.09, h,
+      'shop', tile, 1.55);
+  }
+  const canopy = house ? .85 : 1.26;
+  trim.box(x+nx*canopy/2, h+.16, z+nz*canopy/2, nx ? canopy : run+.35, .24, nx ? run+.35 : canopy);
+  lamps.box(x+nx*canopy, h+.12, z+nz*canopy, nx ? .08 : run+.23, .093, nx ? run+.23 : .08,
+    light.r*2.2, light.g*2.2, light.b*2.2);
+  const spread = run*.74;
+  const ox = x+nx*.4, oz = z+nz*.4;
+  const ax = nz*spread, az = -nx*spread;
+  spills.quad(ox-ax-nx*6, .063, oz-az-nz*6, ox+ax-nx*6, .063, oz+az-nz*6,
+    ox+ax+nx*6, .063, oz+az+nz*6, ox-ax+nx*6, .063, oz-az+nz*6,
+    0, 1, 0, 0, 0, 1, 1, light.r*2, light.g*2, light.b*2);
+
+  if (b.district !== 'downtown' && hash01(b.seed*49.6) < .65) return;
+  const bladeH = house ? Math.min(4.3,b.h-3.9) : Math.min(b.h*.45, 9.6);
+  const u = -run*.5+.35;
+  const projection = bladeH*.245;
+  const sx = x+nz*u+nx*(projection*.5+.14), sz = z-nx*u+nz*(projection*.5+.14);
+  const sy = h+.42+bladeH*.5;
+  trim.box(sx, sy, sz, nx ? projection+.31 : .32, bladeH+.22, nx ? .32 : projection+.31);
+  for (const side of [-1, 1]) {
+    panel(signs, sx+nz*.18*side, sy, sz-nx*.18*side, nz*side, -nx*side,
+      projection, bladeH, 'blade', first, 1.6);
+  }
+}
+
 export function buildBuildingChunk(
   cx: number,
   cz: number,
@@ -335,7 +386,9 @@ export function buildBuildingChunk(
   const tileRoofB = new ArchBuilder(false); // Real pitched terracotta shingle roofs on houses/villas!
   const roofB = new ArchBuilder(false);     // Rooftops, parapets, HVAC, pitched factory roofs
   const metalB = new ArchBuilder(false);    // Steel frames, spires, industrial stacks, silos
-  const neonB = new ArchBuilder(true);      // Selective realistic architectural lighting, house windows & signs
+  const neonB = new ArchBuilder(true);
+  const panels = new ArchBuilder(true);
+  const spills = new ArchBuilder(true);
   const plazaB = new ArchBuilder(false);    // Ground-level urban plaza pavers under buildings
   const tmpC = new THREE.Color();
   let bbPlaced = 0;
@@ -354,6 +407,7 @@ export function buildBuildingChunk(
     });
 
     const fb = getFacade(b.district);
+    const facadeStart = fb.uv.length;
     const dInfo = DISTRICTS[b.district];
     const uvScale = b.district === 'financial' ? 30 : b.district === 'industrial' ? 24 : 26;
 
@@ -501,20 +555,26 @@ export function buildBuildingChunk(
       metalB.box(b.x - hw * 0.20, 1.75, b.z + hd * 0.5 + 2.5, 0.26, 3.5, 0.26);
       metalB.box(b.x + hw * 0.20, 1.75, b.z + hd * 0.5 + 2.5, 0.26, 3.5, 0.26);
       neonB.box(b.x, 1.9, b.z + hd * 0.5 + 0.08, 1.6, 2.6, 0.14, 0.96, 0.78, 0.48); // warm home front door/transom
-      // Warm glowing home windows on all 4 sides (ground + 2nd floor!)
-      for (const fy of [2.1, hh - 2.1]) {
-        for (const wx of [-hw * 0.28, hw * 0.28]) {
-          neonB.box(b.x + wx, fy, b.z + hd * 0.5 + 0.08, 2.1, 1.5, 0.12, 0.98, 0.84, 0.56);
-          neonB.box(b.x + wx, fy, b.z - hd * 0.5 - 0.08, 2.1, 1.5, 0.12, 0.92, 0.78, 0.52);
+      // Upper-floor lights and street entrances are attached to the actual
+      // walls, which are inset from the larger residential collision lot.
+      for (const side of [-1, 1]) {
+        for (const x of [-hw*.28, 0, hw*.28]) {
+          panel(panels, b.x+x, hh-1.9, b.z+side*(hd/2+.04), 0, side, 2.9, 2.2,
+            'window', Math.floor(hash01(b.seed*91+x+side)*4), .95);
+          if (x !== 0) panel(panels, b.x+x, 2, b.z+side*(hd/2+.04), 0, side, 2.5, 2, 'window', 3, .85);
         }
-        neonB.box(b.x + hw * 0.5 + 0.08, fy, b.z, 0.12, 1.5, 2.2, 0.96, 0.82, 0.54);
-        neonB.box(b.x - hw * 0.5 - 0.08, fy, b.z, 0.12, 1.5, 2.2, 0.96, 0.82, 0.54);
+        for (const z of [-hd*.24, hd*.24]) {
+          panel(panels, b.x+side*(hw/2+.04), hh-1.9, b.z+z, side, 0, 3, 2.1,
+            'window', Math.floor(hash01(b.seed*49+z+side)*4), 1);
+          panel(panels, b.x+side*(hw/2+.04), 2, b.z+z, side, 0, 2.6, 2, 'window', 1, .85);
+        }
       }
       // Low perimeter brick garden yard wall framing the house lot!
       const yw = b.w * 0.52, yd = b.d * 0.52;
-      brickB.box(b.x, 0.7, b.z - yd, b.w * 1.04, 1.4, 0.45);
-      brickB.box(b.x - yw, 0.7, b.z, 0.45, 1.4, b.d * 1.04);
-      brickB.box(b.x + yw, 0.7, b.z, 0.45, 1.4, b.d * 1.04);
+      const wallHeight = b.district === 'downtown' ? .38 : 1.4;
+      brickB.box(b.x, wallHeight/2, b.z - yd, b.w * 1.04, wallHeight, 0.45);
+      brickB.box(b.x - yw, wallHeight/2, b.z, 0.45, wallHeight, b.d * 1.04);
+      brickB.box(b.x + yw, wallHeight/2, b.z, 0.45, wallHeight, b.d * 1.04);
     } else if (b.archetype === 9) {
       // 10. SHANGHAI RESIDENTIAL APARTMENT BLOCK WITH 3D BALCONIES & TILED ROOF (4-7 stories!)
       const wallB = hash01(b.seed * 41.9) < 0.5 ? brickB : plasterB;
@@ -527,16 +587,15 @@ export function buildBuildingChunk(
         for (const s of [-1, 1]) {
           roofB.box(b.x, fy, b.z + s * (b.d * 0.46 + 0.85), b.w * 0.76, 0.35, 1.7);
           metalB.box(b.x, fy + 0.65, b.z + s * (b.d * 0.46 + 1.65), b.w * 0.76, 0.9, 0.14);
-          // Warm apartment lights inside select balconies
           for (let wi = -1; wi <= 1; wi++) {
-            if (hash01(b.seed * 17 + fl * 13 + wi * 7 + s) < 0.58) {
-              neonB.box(b.x + wi * (b.w * 0.24), fy + 1.2, b.z + s * (b.d * 0.46 + 0.06), b.w * 0.16, 1.6, 0.12, 0.98, 0.82, 0.54);
-            }
+            const pane = Math.floor(hash01(b.seed*17 + fl*13 + wi*7 + s)*4);
+            panel(panels, b.x+wi*b.w*.24, fy+1.53, b.z+s*(b.d*.46+.045),
+              0, s, b.w*.18, 2.27, 'window', pane, .87);
+            panel(panels, b.x+s*(b.w*.46+.045), fy+1.53, b.z+wi*b.d*.25,
+              s, 0, b.d*.16, 2.1, 'window', (pane+fl)%4, .89);
           }
         }
       }
-      // Warm ground-floor neighborhood shopfront glow
-      neonB.box(b.x, 2.2, b.z + b.d * 0.47, b.w * 0.68, 2.6, 0.16, 0.98, 0.84, 0.58);
     } else {
       // 11. MODERN GLASS SHOPPING MALL & TERRACED COMMERCIAL ATRIUM PLAZA
       const baseH = b.h * 0.62;
@@ -545,25 +604,46 @@ export function buildBuildingChunk(
       // Grand cantilevered glass/steel mall entrance canopy + warm storefront strip
       metalB.box(b.x, 5.2, b.z + b.d * 0.5 + 2.4, b.w * 0.62, 0.55, 4.8);
       neonB.box(b.x, 4.85, b.z + b.d * 0.5 + 4.7, b.w * 0.60, 0.28, 0.22, 0.24, 0.90, 1.05);
-      neonB.box(b.x, 2.6, b.z + b.d * 0.5 + 0.1, b.w * 0.72, 3.2, 0.14, 0.96, 0.84, 0.64);
+
       // Rooftop glass skylight dome ridge
       tileRoofB.gableRoof(b.x, b.h, b.z, b.w * 0.52, b.d * 0.52, 4.5);
     }
 
-    // Selective vertical commercial signage ONLY on ~28% of Neon Downtown buildings (restrained & realistic!)
-    if (b.district === 'downtown' && b.h > 34 && hash01(b.seed * 61.7) < 0.28) {
-      const face = Math.floor(hash01(b.seed * 73.1) * 4);
-      const signH = Math.min(b.h * 0.42, 11 + hash01(b.seed * 43.9) * 14);
-      const signY = 9 + signH * 0.5;
-      let sx = b.x, sz = b.z, sw = 0.45, sd = 2.4;
-      if (face === 0) { sx += b.w * 0.5 + 1.4; sw = 2.4; sd = 0.42; }
-      else if (face === 1) { sx -= b.w * 0.5 + 1.4; sw = 2.4; sd = 0.42; }
-      else if (face === 2) { sz += b.d * 0.5 + 1.4; sw = 0.42; sd = 2.4; }
-      else { sz -= b.d * 0.5 + 1.4; sw = 0.42; sd = 2.4; }
-      const pal = [0x1ce8ff, 0xff46c8, 0xffc852, 0xff4258];
-      tmpC.setHex(pal[Math.floor(hash01(b.seed * 19.9) * pal.length)]);
-      metalB.box(sx, signY, sz, sw * 1.1, signH + 0.6, sd * 1.1);
-      neonB.box(sx, signY, sz, sw, signH, sd, tmpC.r, tmpC.g, tmpC.b);
+    // Stagger occupancy between towers by whole floors and window bays.
+    if (fb.uv.length > facadeStart) {
+      const cols = b.district === 'financial' ? 8 : b.district === 'industrial' ? 5 : 7;
+      const rows = b.district === 'financial' ? 24 : b.district === 'industrial' ? 10 : b.district === 'downtown' ? 20 : 18;
+      const u = Math.floor(hash01(b.seed*713)*cols)/cols;
+      const v = Math.floor(hash01(b.seed*451)*rows)/rows;
+      for (let q = facadeStart; q < fb.uv.length; q += 2) {
+        fb.uv[q] += u;
+        fb.uv[q+1] += v;
+      }
+    }
+    // Narrow corner lights sit on the actual tower footprint, below the crown.
+    if (b.archetype === 0 && b.h > 48) {
+      tmpC.setHex(hash01(b.seed*17) < .5 ? dInfo.accentHex : dInfo.secondaryHex);
+      const base = Math.min(12, b.h * .15), rise = b.h*.78-base;
+      for (const side of [-1, 1]) {
+        neonB.box(b.x+side*b.w*.44, base+rise/2, b.z+side*b.d*.44, .32, rise, .32,
+          tmpC.r*1.45, tmpC.g*1.45, tmpC.b*1.45);
+      }
+    }
+    // Omit non-rectangular bases and detached villas outside the mixed-use core.
+    if (![2, 4, 5].includes(b.archetype) && (b.archetype !== 8 || b.district === 'downtown')) {
+      const road = graph.nearestSegmentHit(b.x, b.z, 92);
+      if (road) {
+        const dx = road.x - b.x, dz = road.z - b.z;
+        const nx = Math.abs(dx) > Math.abs(dz) ? Math.sign(dx) : 0;
+        const nz = nx ? 0 : Math.sign(dz);
+        if (nx || nz) storefront(b, nx, nz, panels, metalB, neonB, spills);
+        // Two additional faces at the corners of mixed-use downtown blocks.
+        if (b.district === 'downtown' && (b.archetype === 8 || b.archetype === 9 || b.archetype === 10)) {
+          for (const side of [-1, 1]) {
+            storefront(b, nz*side, nx*side, panels, metalB, neonB, spills);
+          }
+        }
+      }
     }
 
     // Selective digital billboards (max 2 per chunk using shared PlaneGeometry)
@@ -607,7 +687,9 @@ export function buildBuildingChunk(
   for (let i = 0; i < plazaB.norm.length; i++) roofB.norm.push(plazaB.norm[i]);
   for (let i = 0; i < plazaB.uv.length; i++) roofB.uv.push(plazaB.uv[i]);
   addBatch(roofB, mats.roofMat);
+  finishLighting(neonB, panels);
   addBatch(neonB, mats.lampHeadMat);
+  addBatch(spills, mats.lampPoolMat);
 
   return { group, disposables, colliders };
 }

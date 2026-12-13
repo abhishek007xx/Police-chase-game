@@ -7,8 +7,36 @@ ever stop chasing you. There are no races, no checkpoints, no escape —
 
 > YOU CAN RUN. YOU CANNOT ESCAPE.
 
-Built with **Three.js + TypeScript + Vite**. Everything is simulated locally:
-no server, no assets to download besides the code itself (music is optional).
+Built with **Three.js + TypeScript + Vite**. Simulation runs locally. Vite
+serves the textures and starter coupe from the project. Music is optional.
+
+## Phase 3 city lighting
+
+StreetAtlas.ts draws the storefronts, residential windows and vertical signs
+once at startup. BuildingGenerator.ts places the entrances on existing lots.
+RoadGeometry.ts places district lanterns on streetlights and adds colored
+highlights to the pavement. These highlights approximate reflected light.
+Signs, windows and trim share each chunk's lighting material. The map,
+driving logic and collision shapes are independent of this artwork.
+
+## Starter coupe
+
+The new body uses the existing car's steering, brake lights, paint, neon,
+exhaust, collision dimensions and tuning. The procedural body is available
+immediately and stays visible if the local GLB fails to load. The other
+garage selections retain their existing bodies.
+
+The checked-in model runs without Blender. To regenerate it on Windows,
+run `scripts\blender.cmd --background --factory-startup --python-exit-code 1 --python scripts/build_coupe.py`
+from the project root. This replaces `public/models/coupe.glb`. Pass
+`-- local-glb/preview.glb` at the end to export a separate preview.
+
+Run `node scripts/check-coupe.mjs`, `node scripts/check-roads.mjs` and
+`node scripts/check-buildings.mjs` to verify the model, map, street panels
+and collision geometry. Run `npm run build` followed by
+`node scripts/offline-build.mjs` to embed the game, GLB and textures in
+`local-phase3/NoEscape-Phase3.html` for local browser play. A browser file
+uses its own saves, separate from the Windows app.
 
 ---
 
@@ -448,7 +476,7 @@ rises and falls back to the procedural score if files are missing.
 src/
   main.ts               entry point, frame loop, debug hooks (window.NE)
   Game.ts               orchestrator: modes, camera, adrenaline system
-                        (slow-mo, hit-stop, trauma shake, FOV pulses),
+                        (slow-mo, hit-stop, FOV pulses),
                         busted/wrecked logic, threat-arrow projection,
                         escalation warnings, records, traffic wiring
   core/
@@ -526,7 +554,7 @@ src/
 ### Settings
 
 Graphics quality (LOW/MED/HIGH/ULTRA), adaptive resolution, pursuit density
-(LOW 70 / MEDIUM 120 / FULL 200 pursuers), camera shake amount, reduced
+(LOW 70 / MEDIUM 120 / FULL 200 pursuers), reduced
 flashing mode, music/SFX/engine volumes, minimap and FPS overlay toggles.
 All persisted in `localStorage`.
 

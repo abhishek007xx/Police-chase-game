@@ -4,6 +4,7 @@
 
 import * as THREE from 'three';
 import { hash01 } from '../utils/math';
+import { streetAtlas } from './StreetAtlas';
 import type { DistrictId } from '../types';
 
 export class EnvironmentMaterials {
@@ -15,9 +16,10 @@ export class EnvironmentMaterials {
   readonly sidewalkMat: THREE.MeshStandardMaterial;
   readonly curbMat: THREE.MeshStandardMaterial;
   readonly barrierConcreteMat: THREE.MeshStandardMaterial;
-  readonly roadMarkingsMat: THREE.MeshBasicMaterial;
+  readonly roadMarkingsMat: THREE.MeshLambertMaterial;
   readonly poleSteelMat: THREE.MeshStandardMaterial;
   readonly lampHeadMat: THREE.MeshBasicMaterial;
+  readonly lampPoolMat: THREE.MeshBasicMaterial;
   readonly darkSteelMat: THREE.MeshStandardMaterial;
   readonly roofMat: THREE.MeshStandardMaterial;
   readonly tunnelWallMat: THREE.MeshStandardMaterial;
@@ -97,7 +99,7 @@ export class EnvironmentMaterials {
       normalMap: photoAspNorm ?? undefined,
       normalScale: new THREE.Vector2(1.05, 1.05),
       metalness: 0.16,
-      roughness: 0.80,
+      roughness: 0.72,
       envMapIntensity: 0.90,
     }));
     this.bridgeDeckMat = this.track(new THREE.MeshStandardMaterial({
@@ -118,10 +120,11 @@ export class EnvironmentMaterials {
       color: 0x3b4352, metalness: 0.15, roughness: 0.82, envMapIntensity: 0.42,
     }));
     this.barrierConcreteMat = this.track(new THREE.MeshStandardMaterial({
-      color: 0x333c4c, metalness: 0.28, roughness: 0.62, envMapIntensity: 0.55,
+      color: 0x555e6d, emissive: 0x101421, metalness: 0.04, roughness: 0.83, envMapIntensity: 0.44,
     }));
-    this.roadMarkingsMat = this.track(new THREE.MeshBasicMaterial({
-      vertexColors: true, side: THREE.DoubleSide,
+    // One-sided paint picks up headlights and sirens without glowing under bridges.
+    this.roadMarkingsMat = this.track(new THREE.MeshLambertMaterial({
+      vertexColors: true, color: 0xd5d6d3, emissive: 0x252832,
       polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
     }));
     this.poleSteelMat = this.track(new THREE.MeshStandardMaterial({
@@ -130,7 +133,37 @@ export class EnvironmentMaterials {
     this.railSteelMat = this.track(new THREE.MeshStandardMaterial({
       color: 0x5c687a, metalness: 0.84, roughness: 0.28, envMapIntensity: 1.1,
     }));
-    this.lampHeadMat = this.track(new THREE.MeshBasicMaterial({ vertexColors: true }));
+    this.lampHeadMat = this.track(new THREE.MeshBasicMaterial({
+      map: this.track(streetAtlas()), vertexColors: true,
+    }));
+    // Bake the lamp falloff once. Road chunks share this small texture, so
+    // adding a fixture does not add a light to every lit material in the city.
+    const pool = document.createElement('canvas');
+    pool.width = 128;
+    pool.height = 256;
+    const ctx = pool.getContext('2d')!;
+    // Soft pavement spill plus a broken longitudinal highlight. Keep the
+    // grain fixed in world space instead of sparkling as the camera turns.
+    const pixels = ctx.createImageData(pool.width, pool.height);
+    for (let j = 0; j < pool.height; j++) {
+      const v = (j + .5) / 128 - 1;
+      const wobble = (hash01(j * 13.2) - .5) * .085;
+      for (let i = 0; i < pool.width; i++) {
+        const u = (i + .5) / 64 - 1;
+        const scatter = hash01(j*51 + Math.floor(i/4)*83.6);
+        const diffuse = Math.max(0, 1 - Math.hypot(u, v*1.5)) ** 2;
+        const sheen = Math.exp(-((u + wobble) ** 2) * 46) * (1 - Math.abs(v)) ** 1.3;
+        const offset = (j * pool.width + i) * 4;
+        pixels.data[offset + 1] = 255 * (.52*diffuse + (.12 + scatter*.67)*sheen);
+        pixels.data[offset + 3] = 255;
+      }
+    }
+    ctx.putImageData(pixels, 0, 0);
+    this.lampPoolMat = this.track(new THREE.MeshBasicMaterial({
+      alphaMap: this.track(new THREE.CanvasTexture(pool)), vertexColors: true, depthWrite: false,
+      transparent: true, blending: THREE.AdditiveBlending, opacity: 0.18,
+      fog: false,
+    }));
     this.darkSteelMat = this.track(new THREE.MeshStandardMaterial({
       color: 0x1d2534, metalness: 0.72, roughness: 0.32, envMapIntensity: 1.05,
     }));

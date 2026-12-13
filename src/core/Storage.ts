@@ -40,20 +40,31 @@ export const EMPTY_RECORDS: Records = {
   runs: 0, lastTime: 0,
 };
 
+// Limit older saves to settings the current game still supports.
+function currentSettings(saved: Partial<Settings>): Settings {
+  const values = { ...DEFAULT_SETTINGS };
+  for (const key of Object.keys(values) as (keyof Settings)[]) {
+    if (typeof saved[key] === typeof values[key]) {
+      Object.assign(values, { [key]: saved[key] });
+    }
+  }
+  return values;
+}
+
 export function loadSettings(): Settings {
   try {
     const disk = getDesktopApi()?.readSaveSync?.()?.settings;
-    if (disk) return { ...DEFAULT_SETTINGS, ...disk };
+    if (disk) return currentSettings(disk);
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
-    const s = JSON.parse(raw);
-    return { ...DEFAULT_SETTINGS, ...s };
+    return currentSettings(JSON.parse(raw));
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
 }
 
-export function saveSettings(s: Settings): void {
+export function saveSettings(settings: Settings): void {
+  const s = currentSettings(settings);
   try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); } catch { /* ignore */ }
   syncDiskSave({ settings: s });
 }

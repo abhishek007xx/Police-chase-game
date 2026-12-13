@@ -1,5 +1,5 @@
 // Nighttime Shanghai atmospheric lighting, PMREM neon reflections,
-// cosmic midnight sky dome with giant photorealistic moon, 3,200 twinkling stars,
+// cosmic midnight sky dome with a textured moon, 3,200 twinkling stars,
 // and smooth per-district atmospheric fog mood transitions.
 
 import * as THREE from 'three';
@@ -160,27 +160,29 @@ export class LightingManager {
             vec3 d = normalize(vDir);
             float h = d.y;
             vec3 zenith  = vec3(0.014, 0.024, 0.072);
-            vec3 midSky  = vec3(0.038, 0.064, 0.158);
-            vec3 horizon = vec3(0.095, 0.118, 0.228);
+            vec3 midSky  = vec3(0.025, 0.038, 0.115);
+            vec3 horizon = vec3(0.056, 0.076, 0.172);
             vec3 col = mix(horizon, midSky, smoothstep(0.0, 0.19, h));
             col = mix(col, zenith, smoothstep(0.16, 0.65, h));
 
             // Shanghai metropolitan horizon neon glow (cyan/blue Pudong side + magenta Puxi side)
-            float hBand = exp(-pow((h - 0.025) * 9.8, 2.0));
-            float duskSide = 0.5 + 0.5 * smoothstep(-0.7, 0.7, d.z * 0.5 - d.x * 0.6);
-            col += vec3(0.16, 0.06, 0.19) * hBand * duskSide;
-            col += vec3(0.04, 0.13, 0.22) * hBand * (1.0 - duskSide);
+            float distanceToGlow = (h - 0.025) * 8.5;
+            float hBand = exp(-distanceToGlow * distanceToGlow);
+            float duskSide = smoothstep(-0.7, 0.7, d.z * 0.5 - d.x * 0.6);
+            col += mix(vec3(0.012,0.164,0.29), vec3(0.215,0.022,0.215), duskSide) * hBand;
 
             // Sweeping Milky Way galaxy ribbon across upper night sky
             vec3 galNormal = normalize(vec3(0.56, 0.54, -0.62));
             float galDist = abs(dot(d, galNormal));
-            float galMask = smoothstep(0.40, 0.0, galDist) * smoothstep(0.04, 0.24, h);
+            float galMask = (1.0 - smoothstep(0.0, 0.40, galDist)) * smoothstep(0.04, 0.24, h);
+            if (galMask > 0.001) {
             vec3 warp = vec3(fbm(d * 3.1), fbm(d * 3.1 + 5.2), fbm(d * 3.1 + 11.7));
             float neb1 = fbm(d * 5.0 + warp * 1.4);
             float neb2 = fbm(d * 9.0 - warp * 1.1);
             vec3 galCol = mix(vec3(0.42, 0.22, 0.82), vec3(0.22, 0.72, 0.96), smoothstep(0.32, 0.72, neb1));
             galCol = mix(galCol, vec3(0.82, 0.28, 0.70), smoothstep(0.42, 0.78, neb2) * 0.72);
             col += galCol * galMask * (0.38 + 0.62 * neb1);
+            }
 
             if (h < 0.0) col = vec3(0.06, 0.09, 0.17);
             gl_FragColor = vec4(col, 1.0);
@@ -190,7 +192,7 @@ export class LightingManager {
     sky.frustumCulled = false;
     this.skyGroup.add(sky);
 
-    // Giant textured super-moon framing the Pudong skyline
+    // Keep the moon visible without overwhelming the rooftop lights.
     const moonTex = this.makeMoonTexture();
     this.moonMat = new THREE.MeshBasicMaterial({
       map: moonTex, color: 0xf4f8ff, fog: false, transparent: true, opacity: 0.96, depthWrite: false,
@@ -206,6 +208,7 @@ export class LightingManager {
     );
     moonHalo.position.z = -5;
     moonGroup.add(moonHalo, moonDisc);
+    moonGroup.scale.setScalar(.62);
     moonGroup.position.set(520, 680, 2350);
     moonGroup.lookAt(0, 60, 0);
     this.skyGroup.add(moonGroup);

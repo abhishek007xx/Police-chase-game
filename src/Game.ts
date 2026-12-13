@@ -1,5 +1,5 @@
 // NO ESCAPE: HEAT INFINITY - game orchestrator.
-// Modes, camera, adrenaline system (slow-mo, trauma shake, flashes),
+// Modes, camera, adrenaline system (slow-mo, flashes),
 // busted/wrecked logic, escalation warnings, records, instant restart.
 
 import * as THREE from 'three';
@@ -103,7 +103,6 @@ export class Game {
   camModeIdx = 0;
   private camPos = new THREE.Vector3(0, 6, -14);
   private camLook = new THREE.Vector3();
-  private trauma = 0;
   private fov = 64;
 
   // slow motion
@@ -375,7 +374,6 @@ export class Game {
     this.bustT = 0;
     this.revivals = REVIVAL.startCount;
     this.revivalKillsAcc = 0;
-    this.trauma = 0;
     this.timeScale = 1;
     this.slowmoT = 0;
     this.slowmoCd = 0;
@@ -705,7 +703,6 @@ export class Game {
       this.audio.driftBoostRoar();
       this.fovPulse = Math.max(this.fovPulse, 7.5);
       this.fxPulse = Math.max(this.fxPulse, 0.35);
-      this.trauma = Math.min(1, this.trauma + 0.10);
       this.addCombo(320, 'DRIFT SLINGSHOT!', 16);
       this.ui.toast('DRIFT SLINGSHOT!  +SPEED +NITRO', 'gold');
     }
@@ -750,7 +747,6 @@ export class Game {
 
     // jump / land feedback + airborne roadblock/spike clear bonuses
     if (p.airborne && !this.prevAirborne && p.vy > 3) {
-      this.trauma = Math.min(1, this.trauma + 0.18);
       this.ui.toast('AIRBORNE');
       this.audio.nitroWhoosh();
       this.addCombo(200, 'AIRBORNE', OVERDRIVE.gainJump);
@@ -791,7 +787,6 @@ export class Game {
       }
       if (p.landedHard) {
         // Zero landing hull penalty — big air is pure fun!
-        this.trauma = Math.min(1, this.trauma + 0.22);
         this.audio.landHard();
         this.effects.spawnSmoke(p.x, p.y + 0.35, p.z, 5, false, 0.45);
       }
@@ -842,7 +837,6 @@ export class Game {
       this.effects.empWave(ring.x, ring.z, 10);
       this.fovPulse = Math.max(this.fovPulse, 8.5);
       this.fxPulse = Math.max(this.fxPulse, 0.48);
-      this.trauma = Math.min(1, this.trauma + 0.14);
       this.addCombo(500, 'SKY RING BOOST!', 18);
     }
 
@@ -902,7 +896,6 @@ export class Game {
     if (p.gearShiftEvent === 1) {
       this.backfireT = 0.14;
       this.audio.gearPop(true);
-      this.trauma = Math.min(1, this.trauma + 0.04);
       const fx = Math.sin(p.heading), fz = Math.cos(p.heading);
       this.effects.spawnSpark(p.x - fx * 2.5, 0.32, p.z - fz * 2.5, 6, 1.5, 5, true);
     }
@@ -918,7 +911,6 @@ export class Game {
     // nitro start
     if (p.nitroActive && !this.prevNitro) {
       this.audio.nitroWhoosh();
-      this.trauma = Math.min(1, this.trauma + 0.12);
     }
     this.prevNitro = p.nitroActive;
 
@@ -1049,12 +1041,10 @@ export class Game {
         this.kills++;
         p.nitro = Math.min(PLAYER.nitroMax, p.nitro + 35);
         this.addCombo(1200, 'RIVAL TAKEDOWN', 26);
-        this.trauma = Math.min(1, this.trauma + 0.35);
       } else if (ev.type === 'shunt') {
         this.effects.spawnSpark(ev.x, ev.y, ev.z, 18, 4, 9, false);
         this.audio.crash(Math.min(1.1, ev.impact / 22));
         this.addCombo(500, 'RIVAL SHUNT', 12);
-        this.trauma = Math.min(1, this.trauma + 0.20);
       } else {
         this.effects.spawnSpark(ev.x, ev.y, ev.z, 10, 3, 6, false);
       }
@@ -1092,7 +1082,6 @@ export class Game {
       this.effects.spawnSpark(p.x, p.y + 1.1, p.z, 28, 6, 12, false);
       this.effects.empWave(this.escapeGate.x, this.escapeGate.z, 24);
       this.audio.crash(1.1);
-      this.trauma = Math.min(1, this.trauma + 0.35);
     } else if (gateRes === 'breached') {
       this.routeTrail.push({ x: this.escapeGate.x, z: this.escapeGate.z });
       this.score += 5000;
@@ -1104,7 +1093,6 @@ export class Game {
       this.triggerSlowmo(1.35, 2.0);
       this.fxPulse = 1.0;
       this.fovPulse = 12;
-      this.trauma = Math.min(1, this.trauma + 0.55);
       this.gameOver('ESCAPED!');
     }
 
@@ -1345,21 +1333,18 @@ export class Game {
         case 'crash':
           if (e.impact > 5) {
             this.audio.crash(e.impact);
-            this.trauma = Math.min(1, this.trauma + e.impact * 0.011);
             if (e.player && e.impact > 16) this.ui.redFlash(0.16);
             if (e.player && e.impact > 18) this.fxPulse = Math.max(this.fxPulse, 0.35);
           }
           break;
         case 'counterpit':
           this.counterPits++;
-          this.trauma = Math.min(1, this.trauma + 0.28);
           this.fxPulse = Math.max(this.fxPulse, 0.45);
           this.audio.takedownHit();
           this.addCombo(350, 'COUNTER-PIT', OVERDRIVE.gainCounterPit);
           break;
         case 'pit': {
           // they got us — the spin is on, the save is on the driver (zero freeze!)
-          this.trauma = Math.min(1, this.trauma + 0.42);
           this.audio.crash(Math.max(10, e.impact));
           this.audio.warnKlaxon();
           this.ui.redFlash(0.24);
@@ -1376,14 +1361,12 @@ export class Game {
           break;
         case 'barrier':
           this.audio.barrierBreak();
-          this.trauma = Math.min(1, this.trauma + 0.06);
           break;
         case 'breaker': {
           // pursuit breaker: area-of-effect takedown of the swarm behind it
           const n = this.director.breakerBlast(e.x, e.z);
           this.kills += n;
           this.checkRevivalRecharge(n);
-          this.trauma = Math.min(1, this.trauma + 0.38);
           this.audio.wreckBoom();
           this.audio.barrierBreak();
           this.effects.spawnFlash(e.x, 3, e.z, 16);
@@ -1398,7 +1381,6 @@ export class Game {
         case 'nearmiss': {
           this.nearMiss++;
           this.player.nitro = Math.min(PLAYER.nitroMax, this.player.nitro + PLAYER.nearMissNitro);
-          this.trauma = Math.min(1, this.trauma + 0.06);
           this.fovPulse = Math.max(this.fovPulse, 6.5);
           this.audio.nearMissWhoosh(e.impact);
           const lbl = this.player.speed * 3.6 >= 260 ? 'HYPER MISS!' : 'RAZOR MISS';
@@ -1408,7 +1390,6 @@ export class Game {
         case 'dronehit':
           this.audio.droneBoom();
           this.ui.redFlash(0.24);
-          this.trauma = Math.min(1, this.trauma + 0.28);
           break;
         case 'warn':
           this.ui.warning('REINFORCEMENTS INBOUND', 'MULTIPLE CONTACTS CLOSING', false);
@@ -1463,7 +1444,6 @@ export class Game {
           this.audio.warnKlaxon();
           break;
         case 'spike':
-          this.trauma = Math.min(1, this.trauma + 0.45);
           this.ui.redFlash(0.35);
           this.ui.warning('TIRES SHREDDED', 'GRIP AND SPEED DEGRADED — SURVIVE IT', false, true);
           this.audio.droneBoom();
@@ -1507,12 +1487,10 @@ export class Game {
         case 'dronehit':
           this.audio.droneBoom();
           this.ui.redFlash(0.24);
-          this.trauma = Math.min(1, this.trauma + 0.28);
           break;
         case 'cop_emp_hit':
           this.audio.empBlast();
           this.ui.redFlash(0.22);
-          this.trauma = Math.min(1, this.trauma + 0.34);
           this.fxPulse = Math.max(this.fxPulse, 0.6);
           break;
         case 'heli_spike':
@@ -1534,7 +1512,6 @@ export class Game {
         case 'strike_boom':
           this.effects.strikeBlast(e.x, e.z, STRIKE.radius);
           this.audio.wreckBoom();
-          this.trauma = Math.min(1, this.trauma + (e.hitPlayer ? 0.65 : 0.25));
           this.fxPulse = Math.max(this.fxPulse, e.hitPlayer ? 0.95 : 0.45);
           if (e.hitPlayer) {
             this.ui.redFlash(0.32);
@@ -1585,7 +1562,6 @@ export class Game {
     this.audio.music.setOverdrive(true);
     this.fxPulse = 1.0;
     this.fovPulse = 10;
-    this.trauma = Math.min(1, this.trauma + 0.45);
     this.ui.warning('OVERDRIVE ENGAGED', 'ARMORED HYPER-BOOST — SMASH THROUGH THE SWARM', true, true);
     this.ui.toast('OVERDRIVE! 300+ KM/H', 'gold');
   }
@@ -1603,7 +1579,6 @@ export class Game {
     this.effects.empWave(p.x, p.z, EMP.radius);
     this.audio.empBlast();
     this.fxPulse = Math.max(this.fxPulse, 0.85);
-    this.trauma = Math.min(1, this.trauma + 0.35);
     if (res.hits + res.drones > 0) {
       this.empTotalHits += res.hits + res.drones;
       this.addCombo(250 + res.hits * 80 + res.drones * 180, 'EMP SHOCKWAVE', 10);
@@ -1754,7 +1729,6 @@ export class Game {
     this.audio.empBlast();
     this.fovPulse = Math.max(this.fovPulse, 11);
     this.fxPulse = 0.92;
-    this.trauma = Math.min(1, this.trauma + 0.45);
   }
 
   // ------------------------------------------------------------------
@@ -1858,16 +1832,9 @@ export class Game {
     this.camPos.y = damp(this.camPos.y, ty, lam, dtRaw);
     this.camPos.z = damp(this.camPos.z, tz, lam, dtRaw);
 
-    // shake (trauma system)
-    this.trauma = Math.max(0, this.trauma - dtRaw * 1.45);
-    const rumble = clamp(p.speed / 98, 0, 1) * 0.025 + driftW * 0.02;
-    const shakeAmp = (this.trauma * this.trauma + rumble) * (this.settings.shake / 100) * def.shakeMul;
     const t = performance.now() / 1000;
-    const sx = Math.sin(t * 61) * shakeAmp * 0.9;
-    const sy = Math.sin(t * 53 + 1.7) * shakeAmp * 0.7;
-    const sr = Math.sin(t * 47 + 0.5) * shakeAmp * 0.45;
 
-    cam.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
+    cam.position.copy(this.camPos);
     const lookAhead = def.look;
     this.camLook.set(
       p.x + fx * lookAhead + p.vx * 0.1,
@@ -1876,7 +1843,7 @@ export class Game {
     );
     cam.lookAt(this.camLook);
     // subtle dutch tilt while sliding
-    cam.rotation.z += sr - Math.sign(p.driftAngle) * driftW * 0.02;
+    cam.rotation.z -= Math.sign(p.driftAngle) * driftW * 0.02;
 
     // FOV: progressive NFS warp at 250-400+ km/h
     this.fovPulse = damp(this.fovPulse, 0, 7, dtRaw);
@@ -1929,12 +1896,14 @@ export class Game {
   private syncVisuals(dt: number, time: number, playing: boolean): void {
     void playing;
     const p = this.player;
+    const surfaceY = this.city.groundHeightAt(p.x, p.z, p.y);
+    const clearance = Math.max(0, p.y - surfaceY);
     const driftN = clamp01(Math.abs(p.driftAngle) / 0.6);
     this.meshes.syncPlayer(
       p.x, p.y, p.z, p.heading, p.roll, p.pitch,
       p.wheelSpin, p.steerAngle,
       p.inBrake > 0 && p.vF > 1, p.nitroActive, time, driftN,
-      p.overdriveActive, this.backfireT, p.driftBoostT > 0
+      p.overdriveActive, this.backfireT, p.driftBoostT > 0, clearance
     );
     this.meshes.syncPolice(this.director.police, time, Math.max(0.004, Math.min(0.05, dt)), this.settings.reducedFlash, p.x, p.z);
     this.meshes.syncRivals(this.rivals.rivals, time);
@@ -1944,20 +1913,20 @@ export class Game {
     this.effects.syncStrikes(this.director.strikes, performance.now() / 1000);
     this.effects.syncEmpBeams(this.director.activeEmpBeams, performance.now() / 1000);
 
-    // blob shadows (bridge-elevation aware!)
+    // Contact shadows follow heading and stay on the deck during jumps.
     const list = this.shadowScratch;
     list.length = 0;
     if (this.settings.quality >= 1) {
-      list.push({ x: p.x, z: p.z, s: 2.6, y: this.city.groundHeightAt(p.x, p.z, p.y) });
+      list.push({ x: p.x, z: p.z, s: 2.6 / (1 + clearance * 0.18), y: surfaceY, heading: p.heading });
       for (const pol of this.director.police) {
         if (!pol.active || pol.state === 'GONE' || pol.hidden) continue;
         if (Math.abs(pol.x - p.x) > 220 || Math.abs(pol.z - p.z) > 220) continue;
-        list.push({ x: pol.x, z: pol.z, s: pol.r * 1.35, y: pol.y });
+        list.push({ x: pol.x, z: pol.z, s: pol.r * 1.35, y: pol.y, heading: pol.heading });
       }
       for (const rv of this.rivals.rivals) {
         if (!rv.active) continue;
         if (Math.abs(rv.x - p.x) > 260 || Math.abs(rv.z - p.z) > 260) continue;
-        list.push({ x: rv.x, z: rv.z, s: rv.r * 1.35, y: rv.y });
+        list.push({ x: rv.x, z: rv.z, s: rv.r * 1.35, y: rv.y, heading: rv.heading });
       }
       for (const h of this.director.helis) {
         if (h.active) list.push({ x: h.x, z: h.z, s: 5.5, y: this.city.groundHeightAt(h.x, h.z) });
@@ -1965,7 +1934,7 @@ export class Game {
     }
     this.meshes.syncShadows(list);
   }
-  private shadowScratch: { x: number; z: number; s: number; y?: number }[] = [];
+  private shadowScratch: { x: number; z: number; s: number; y: number; heading?: number }[] = [];
 
   // ------------------------------------------------------------------
   private gameOver(reason: 'WRECKED' | 'BUSTED' | 'ESCAPED!' | 'RAMPAGE COMPLETE'): void {

@@ -61,9 +61,9 @@ export class UI {
       'gameover', 'go-reason', 'go-sub', 'go-rank', 'go-route-map', 'go-newbest', 'go-rep', 'go-time', 'go-grid', 'go-retry', 'go-menu',
       'fatal', 'fatal-msg',
       'fx-flash', 'fx-damage', 'fx-slowmo',
-      'set-quality', 'set-adaptive', 'set-density', 'set-shake', 'set-flash',
+      'set-quality', 'set-adaptive', 'set-density', 'set-flash',
       'set-music', 'set-sfx', 'set-engine', 'set-minimap', 'set-maprot', 'set-fps',
-      'val-shake', 'val-music', 'val-sfx', 'val-engine',
+      'val-music', 'val-sfx', 'val-engine',
     ];
     for (const id of ids) {
       this.el[id] = document.getElementById(id)!;
@@ -182,7 +182,6 @@ export class UI {
       });
       el.addEventListener('change', () => this.uiSelect());
     };
-    slider('set-shake', 'shake', 'val-shake');
     slider('set-music', 'musicVol', 'val-music');
     slider('set-sfx', 'sfxVol', 'val-sfx');
     slider('set-engine', 'engineVol', 'val-engine');
@@ -196,8 +195,6 @@ export class UI {
     this.setSeg('set-minimap', s.minimap ? '1' : '0');
     this.setSeg('set-maprot', s.minimapRotate ? '1' : '0');
     this.setSeg('set-fps', s.showFps ? '1' : '0');
-    (this.el['set-shake'] as HTMLInputElement).value = String(s.shake);
-    this.el['val-shake'].textContent = s.shake + '%';
     (this.el['set-music'] as HTMLInputElement).value = String(s.musicVol);
     this.el['val-music'].textContent = s.musicVol + '%';
     (this.el['set-sfx'] as HTMLInputElement).value = String(s.sfxVol);
