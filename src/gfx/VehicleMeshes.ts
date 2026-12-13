@@ -126,10 +126,12 @@ export class VehicleMeshes {
   private freeSlots = new Map<PoliceType, number[]>();
   private tmpE = new THREE.Euler(0, 0, 0, 'YXZ');
 
-  // dynamic red/blue police siren lights (pooled for closest units)
+  // dynamic red/blue police siren lights (pooled for closest units) + wet-road siren pools (1 instanced draw call!)
   private sirenLights: THREE.PointLight[] = [];
   private nearSirenCops: (PoliceEnt | null)[] = [null, null, null, null];
   private nearSirenDists: number[] = [Infinity, Infinity, Infinity, Infinity];
+  private sirenPools!: THREE.InstancedMesh;
+  private sirenPoolCol = new THREE.Color();
   sirenLightsEnabled = true;
 
   private drones!: THREE.InstancedMesh;
@@ -167,6 +169,15 @@ export class VehicleMeshes {
   private pDiscMat!: THREE.MeshBasicMaterial;
   private pBrakeGlow!: THREE.Sprite;
   private pFlames: THREE.Mesh[] = [];
+  private pHeadCones: THREE.Mesh[] = [];
+  private tailRibbonMesh!: THREE.Mesh;
+  private tailRibbonPos!: Float32Array;
+  private tailRibbonCol!: Float32Array;
+  private tailHistL: { x: number; y: number; z: number }[] = [];
+  private tailHistR: { x: number; y: number; z: number }[] = [];
+  private tailLastX = 0;
+  private tailLastZ = 0;
+  private tailInit = false;
   private bmwBadgeTex: THREE.CanvasTexture | null = null;
   private bmwPlateTex: THREE.CanvasTexture | null = null;
 
@@ -178,6 +189,7 @@ export class VehicleMeshes {
   // helicopters (pool of 2 for Heat 5+ air support)
   private heliUnits: {
     group: THREE.Group;
+    hullGroup: THREE.Group;
     rotor: THREE.Mesh;
     tailRotor: THREE.Mesh;
     strip: THREE.Mesh;
@@ -213,8 +225,87 @@ export class VehicleMeshes {
     this.buildTraffic(scene);
     this.buildRivals(scene);
     this.playerGroup = this.buildPlayer(scene);
+    this.buildTailRibbons(scene);
     this.heliUnits.push(this.buildHeli(scene), this.buildHeli(scene));
     this.buildCheckpoint(scene);
+    // Async Blender 5.3.1 police fleet, tactical chopper & sculpted alloy wheel swap (zero extra draw calls!)
+    this.loadPoliceFleetGLB();
+  }
+
+  private loadPoliceFleetGLB(): void {
+    if (typeof window === 'undefined') return;
+    new GLTFLoader().load('./models/police_fleet.glb', (gltf) => {
+      const types: PoliceType[] = ['SEDAN', 'INTERCEPTOR', 'SUV', 'SUPER', 'TRUCK', 'BIKE'];
+      const byName = new Map<string, THREE.BufferGeometry>();
+      gltf.scene.traverse((obj) => {
+        if (obj instanceof THREE.Mesh && obj.geometry) {
+          byName.set(obj.name, obj.geometry);
+        }
+      });
+      for (const t of types) {
+        const bGeo = byName.get(`${t}_Body`);
+        const cGeo = byName.get(`${t}_Cabin`);
+        const body = this.bodies.get(t);
+        const cabin = this.cabins.get(t);
+        if (bGeo && body) {
+          const old = body.geometry;
+          body.geometry = bGeo;
+          old.dispose();
+        }
+        if (cGeo && cabin) {
+          const old = cabin.geometry;
+          cabin.geometry = cGeo;
+          old.dispose();
+        }
+      }
+      const wGeo = byName.get('POLICE_Wheel');
+      if (wGeo && this.wheelsMesh) {
+        const old = this.wheelsMesh.geometry;
+        this.wheelsMesh.geometry = wGeo;
+        old.dispose();
+      }
+      const heliBodyGeo = byName.get('HELI_Body');
+      const heliGlassGeo = byName.get('HELI_Glass');
+      if (heliBodyGeo && heliGlassGeo) {
+        const hBodyMat = new THREE.MeshPhysicalMaterial({
+          color: 0x0e1524, metalness: 0.78, roughness: 0.28, clearcoat: 0.85, envMapIntensity: 1.5,
+        });
+        const hGlassMat = new THREE.MeshPhysicalMaterial({
+          color: 0x0b1a2e, metalness: 0.90, roughness: 0.08, clearcoat: 1.0, envMapIntensity: 2.0,
+        });
+        for (const u of this.heliUnits) {
+          u.hullGroup.clear();
+          u.hullGroup.add(new THREE.Mesh(heliBodyGeo, hBodyMat));
+          u.hullGroup.add(new THREE.Mesh(heliGlassGeo, hGlassMat));
+        }
+      }
+    }, undefined, () => { /* graceful procedural fallback */ });
+  }
+
+  private buildTailRibbons(scene: THREE.Scene): void {
+    const N = 26;
+    const triCount = (N - 1) * 2 * 2; // 2 ribbons, 2 tris per quad
+    this.tailRibbonPos = new Float32Array(triCount * 3 * 3);
+    this.tailRibbonCol = new Float32Array(triCount * 3 * 3);
+    const geo = new THREE.BufferGeometry();
+    const posAttr = new THREE.BufferAttribute(this.tailRibbonPos, 3);
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    const colAttr = new THREE.BufferAttribute(this.tailRibbonCol, 3);
+    colAttr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('position', posAttr);
+    geo.setAttribute('color', colAttr);
+    const mat = new THREE.MeshBasicMaterial({
+      vertexColors: true, transparent: true, opacity: 0.92,
+      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+    });
+    this.tailRibbonMesh = new THREE.Mesh(geo, mat);
+    this.tailRibbonMesh.frustumCulled = false;
+    this.tailRibbonMesh.renderOrder = 4;
+    scene.add(this.tailRibbonMesh);
+    for (let i = 0; i < N; i++) {
+      this.tailHistL.push({ x: 0, y: -10, z: 0 });
+      this.tailHistR.push({ x: 0, y: -10, z: 0 });
+    }
   }
 
   // ------------------------------------------------------------------
@@ -461,6 +552,21 @@ export class VehicleMeshes {
       scene.add(l);
       this.sirenLights.push(l);
     }
+
+    // NFS Unbound/Heat dynamic red & blue police siren wet-road reflection pools (1 instanced draw call for up to 32 nearby cops!)
+    const spGeo = new THREE.PlaneGeometry(1, 1);
+    spGeo.rotateX(-Math.PI / 2);
+    const spMat = new THREE.MeshBasicMaterial({
+      alphaMap: this.footprint, color: 0xffffff, transparent: true, opacity: 0.44,
+      blending: THREE.AdditiveBlending, depthWrite: false,
+    });
+    this.sirenPools = new THREE.InstancedMesh(spGeo, spMat, 32);
+    this.sirenPools.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(32 * 3), 3);
+    this.sirenPools.frustumCulled = false;
+    this.sirenPools.matrixAutoUpdate = false;
+    this.sirenPools.renderOrder = 2;
+    this.sirenPools.count = 0;
+    scene.add(this.sirenPools);
   }
 
   allocSlot(type: PoliceType): number {
@@ -525,6 +631,7 @@ export class VehicleMeshes {
     const counts = new Map<PoliceType, number>();
     for (const t of this.bodies.keys()) counts.set(t, 0);
     let wheelCount = 0;
+    let sirenPoolCount = 0;
     const sMax = this.sirenLights.length;
     for (let s = 0; s < sMax; s++) {
       this.nearSirenCops[s] = null;
@@ -643,6 +750,28 @@ export class VehicleMeshes {
         barR.setColorAt(i, SCRATCH_BAR_R);
         band.setColorAt(i, BAND_COLORS[p.type]);
 
+        // Wet-road siren light-bleed pool painting red & blue reflections around pursuing cruisers (up to 32 closest!)
+        if (dPlayer < 140 && sirenPoolCount < 32) {
+          const fade = Math.max(0.15, 1 - dPlayer / 140);
+          const scaleW = p.type === 'TRUCK' ? 11.5 : p.type === 'BIKE' ? 6.2 : 9.4;
+          const scaleL = p.type === 'TRUCK' ? 15.5 : p.type === 'BIKE' ? 8.5 : 13.0;
+          this.tmpQ.setFromAxisAngle(this.up, p.heading);
+          this.tmpP.set(p.x, p.y + 0.062, p.z);
+          this.tmpS.set(scaleW, 1, scaleL);
+          this.tmpM4.compose(this.tmpP, this.tmpQ, this.tmpS);
+          this.sirenPools.setMatrixAt(sirenPoolCount, this.tmpM4);
+          if (p.role === 'RHINO') {
+            this.sirenPoolCol.lerpColors(RHINO_BAR, RED, 1 - mix);
+          } else if (p.type === 'SUPER') {
+            this.sirenPoolCol.lerpColors(GOLD_BAR, MAG_BAR, 1 - mix);
+          } else {
+            this.sirenPoolCol.lerpColors(SCRATCH_SIREN_BLUE, SCRATCH_SIREN_RED, mix);
+          }
+          this.sirenPoolCol.multiplyScalar(fade * (reducedFlash ? 0.55 : 0.92));
+          this.sirenPools.setColorAt(sirenPoolCount, this.sirenPoolCol);
+          sirenPoolCount++;
+        }
+
         // track closest units for live siren point lights
         if (this.sirenLightsEnabled && dPlayer < this.nearSirenDists[sMax - 1]) {
           let pos = sMax - 1;
@@ -675,6 +804,9 @@ export class VehicleMeshes {
 
     this.wheelsMesh.count = wheelCount;
     this.wheelsMesh.instanceMatrix.needsUpdate = true;
+    this.sirenPools.count = sirenPoolCount;
+    this.sirenPools.instanceMatrix.needsUpdate = true;
+    if (this.sirenPools.instanceColor) this.sirenPools.instanceColor.needsUpdate = true;
 
     for (const [t, body] of this.bodies) {
       const cabin = this.cabins.get(t)!;
@@ -1007,6 +1139,7 @@ export class VehicleMeshes {
     this.pWheels.length = 0;
     this.pWheelSpinners.length = 0;
     this.pHeadSpots.length = 0;
+    this.pHeadCones.length = 0;
     this.pFlames.length = 0;
 
     this.pStripMat = new THREE.MeshBasicMaterial({ color: this.customNeonHex });
@@ -1580,9 +1713,15 @@ export class VehicleMeshes {
       g.add(exHole);
     }
 
-    // ---- Calibrated Cool-White BMW Laser Headlight Spotlights (preserves wet neon asphalt reflections!) ----
+    // ---- Calibrated Cool-White BMW Laser Headlight Spotlights + Soft Volumetric Mist Cones ----
+    const coneGeo = new THREE.ConeGeometry(2.05, 16.5, 16, 1, true);
+    coneGeo.translate(0, -8.25, 0);
+    coneGeo.rotateX(-Math.PI / 2); // apex at headlight, flares forward along +Z
+    const coneMat = new THREE.MeshBasicMaterial({
+      color: 0x9ce2ff, alphaMap: this.footprint, transparent: true, opacity: 0.046,
+      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+    });
     for (const s of [-1, 1]) {
-      // Light the road directly without a transparent cylinder in the hood camera.
       const spot = new THREE.SpotLight(0xeef6ff, 54, 108, 0.42, 0.88, 1.35);
       spot.position.set(s * 0.65, 0.58, noseZ - 0.10);
       const tgt = new THREE.Object3D();
@@ -1591,6 +1730,13 @@ export class VehicleMeshes {
       spot.target = tgt;
       g.add(spot);
       this.pHeadSpots.push(spot);
+
+      const cone = new THREE.Mesh(coneGeo, coneMat);
+      cone.position.set(s * 0.68, 0.56, noseZ + 0.05);
+      cone.rotation.x = 0.032; // slight downward road angle
+      cone.renderOrder = 3;
+      g.add(cone);
+      this.pHeadCones.push(cone);
     }
 
     this.pNitroMat = new THREE.MeshBasicMaterial({
@@ -1615,6 +1761,7 @@ export class VehicleMeshes {
       ...this.pWheels,
       ...this.pFlames,
       ...this.pHeadSpots,
+      ...this.pHeadCones,
       this.pBrakeGlow,
     ]);
     mergeStaticGroupByMaterial(g, skipDynamic);
@@ -1625,7 +1772,8 @@ export class VehicleMeshes {
     roll: number, pitch: number,
     wheelSpin: number, steerAngle: number,
     braking: boolean, nitro: boolean, time: number, drift: number,
-    overdrive = false, backfire = 0, driftBoost = false, clearance = 0
+    overdrive = false, backfire = 0, driftBoost = false, clearance = 0,
+    speed = 0, hoodCam = false
   ): void {
     this.playerGroup.position.set(x, y, z);
     this.tmpQ.setFromAxisAngle(this.up, heading);
@@ -1634,6 +1782,7 @@ export class VehicleMeshes {
     this.tmpQ2.setFromAxisAngle(this.axisX, pitch);
     this.tmpQ.multiply(this.tmpQ2);
     this.playerGroup.quaternion.copy(this.tmpQ);
+    for (const c of this.pHeadCones) c.visible = !hoodCam;
 
     // wheels: front steering knuckles turn left/right while inner 10-spoke spinners spin (M-caliper stays fixed!)
     for (let i = 0; i < this.pWheels.length; i++) {
@@ -1678,20 +1827,95 @@ export class VehicleMeshes {
         f.scale.set(s, s, s * (1.1 + 0.4 * Math.sin(time * 40)));
       }
     }
+
+    // ---- NFS Unbound stretched OLED taillight speed ribbons (zero per-frame allocations!) ----
+    if (this.tailRibbonMesh) {
+      const N = this.tailHistL.length;
+      const sinH = Math.sin(heading), cosH = Math.cos(heading);
+      const lxOff = -0.82, rxOff = 0.82, tailZ = -2.50, tailY = y + 0.78;
+      const lx = x + cosH * lxOff + sinH * tailZ;
+      const lz = z - sinH * lxOff + cosH * tailZ;
+      const rx = x + cosH * rxOff + sinH * tailZ;
+      const rz = z - sinH * rxOff + cosH * tailZ;
+      const jumped = !this.tailInit || Math.hypot(x - this.tailLastX, z - this.tailLastZ) > 18;
+      this.tailLastX = x;
+      this.tailLastZ = z;
+      this.tailInit = true;
+      if (jumped) {
+        for (let i = 0; i < N; i++) {
+          this.tailHistL[i].x = lx; this.tailHistL[i].y = tailY; this.tailHistL[i].z = lz;
+          this.tailHistR[i].x = rx; this.tailHistR[i].y = tailY; this.tailHistR[i].z = rz;
+        }
+      } else {
+        for (let i = N - 1; i > 0; i--) {
+          this.tailHistL[i].x = this.tailHistL[i - 1].x;
+          this.tailHistL[i].y = this.tailHistL[i - 1].y;
+          this.tailHistL[i].z = this.tailHistL[i - 1].z;
+          this.tailHistR[i].x = this.tailHistR[i - 1].x;
+          this.tailHistR[i].y = this.tailHistR[i - 1].y;
+          this.tailHistR[i].z = this.tailHistR[i - 1].z;
+        }
+        this.tailHistL[0].x = lx; this.tailHistL[0].y = tailY; this.tailHistL[0].z = lz;
+        this.tailHistR[0].x = rx; this.tailHistR[0].y = tailY; this.tailHistR[0].z = rz;
+      }
+
+      const speedFactor = THREE.MathUtils.clamp((speed - 28) / 38, 0, 1);
+      const boostFactor = overdrive ? 1.0 : (nitro || driftBoost) ? 0.85 : drift * 0.75 + (braking ? 0.55 : 0);
+      const intensity = Math.min(1.0, Math.max(speedFactor * 0.72, boostFactor * (speed > 14 ? 0.92 : 0)));
+      this.tailRibbonMesh.visible = intensity > 0.03;
+      if (this.tailRibbonMesh.visible) {
+        const cr = overdrive ? 1.55 : 1.45;
+        const cg = overdrive ? 0.92 : braking ? 0.16 : nitro ? 0.22 : 0.12;
+        const cb = overdrive ? 0.26 : nitro ? 0.52 : 0.20;
+        const halfH = 0.075 + intensity * 0.055;
+        let ptr = 0;
+        const writeRibbon = (hist: { x: number; y: number; z: number }[]) => {
+          for (let i = 0; i < N - 1; i++) {
+            const p0 = hist[i], p1 = hist[i + 1];
+            const f0 = Math.pow(1 - i / (N - 1), 1.65) * intensity;
+            const f1 = Math.pow(1 - (i + 1) / (N - 1), 1.65) * intensity;
+            const h0 = halfH * (1 - (i / N) * 0.6);
+            const h1 = halfH * (1 - ((i + 1) / N) * 0.6);
+            const pos = this.tailRibbonPos;
+            const col = this.tailRibbonCol;
+            // Tri 1
+            pos[ptr] = p0.x; pos[ptr + 1] = p0.y - h0; pos[ptr + 2] = p0.z;
+            col[ptr] = cr * f0; col[ptr + 1] = cg * f0; col[ptr + 2] = cb * f0; ptr += 3;
+            pos[ptr] = p0.x; pos[ptr + 1] = p0.y + h0; pos[ptr + 2] = p0.z;
+            col[ptr] = cr * f0; col[ptr + 1] = cg * f0; col[ptr + 2] = cb * f0; ptr += 3;
+            pos[ptr] = p1.x; pos[ptr + 1] = p1.y + h1; pos[ptr + 2] = p1.z;
+            col[ptr] = cr * f1; col[ptr + 1] = cg * f1; col[ptr + 2] = cb * f1; ptr += 3;
+            // Tri 2
+            pos[ptr] = p0.x; pos[ptr + 1] = p0.y - h0; pos[ptr + 2] = p0.z;
+            col[ptr] = cr * f0; col[ptr + 1] = cg * f0; col[ptr + 2] = cb * f0; ptr += 3;
+            pos[ptr] = p1.x; pos[ptr + 1] = p1.y + h1; pos[ptr + 2] = p1.z;
+            col[ptr] = cr * f1; col[ptr + 1] = cg * f1; col[ptr + 2] = cb * f1; ptr += 3;
+            pos[ptr] = p1.x; pos[ptr + 1] = p1.y - h1; pos[ptr + 2] = p1.z;
+            col[ptr] = cr * f1; col[ptr + 1] = cg * f1; col[ptr + 2] = cb * f1; ptr += 3;
+          }
+        };
+        writeRibbon(this.tailHistL);
+        writeRibbon(this.tailHistR);
+        (this.tailRibbonMesh.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+        (this.tailRibbonMesh.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+      }
+    }
   }
 
   // ------------------------------------------------------------------
   private buildHeli(scene: THREE.Scene) {
     const g = new THREE.Group();
+    const hullGroup = new THREE.Group();
     const bodyMat = new THREE.MeshStandardMaterial({ color: 0x0a0f1c, metalness: 0.7, roughness: 0.35, emissive: 0x101828, emissiveIntensity: 0.5 });
     const body = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.8, 5.4), bodyMat);
-    g.add(body);
+    hullGroup.add(body);
     const nose = new THREE.Mesh(new THREE.BoxGeometry(2.0, 1.2, 1.6), bodyMat);
     nose.position.set(0, -0.1, 3.2);
-    g.add(nose);
+    hullGroup.add(nose);
     const tail = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 4.4), bodyMat);
     tail.position.set(0, 0.2, -4.4);
-    g.add(tail);
+    hullGroup.add(tail);
+    g.add(hullGroup);
     // lightbar strip (soft smooth emergency beacon)
     const strip = new THREE.Mesh(
       new THREE.BoxGeometry(2.7, 0.18, 0.5),
@@ -1732,7 +1956,7 @@ export class VehicleMeshes {
     g.add(cone);
     g.visible = false;
     scene.add(g);
-    return { group: g, rotor, tailRotor, strip, spot, cone };
+    return { group: g, hullGroup, rotor, tailRotor, strip, spot, cone };
   }
 
   syncHelis(helis: HeliState[], time: number, reducedFlash: boolean): void {

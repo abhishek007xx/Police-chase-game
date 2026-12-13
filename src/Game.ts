@@ -1906,7 +1906,8 @@ export class Game {
       p.x, p.y, p.z, p.heading, p.roll, p.pitch,
       p.wheelSpin, p.steerAngle,
       p.inBrake > 0 && p.vF > 1, p.nitroActive, time, driftN,
-      p.overdriveActive, this.backfireT, p.driftBoostT > 0, clearance
+      p.overdriveActive, this.backfireT, p.driftBoostT > 0, clearance,
+      p.speed, CAM_MODES[this.camModeIdx] === 'HOOD'
     );
     this.meshes.syncPolice(this.director.police, time, Math.max(0.004, Math.min(0.05, dt)), this.settings.reducedFlash, p.x, p.z);
     this.meshes.syncRivals(this.rivals.rivals, time);
