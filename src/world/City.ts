@@ -64,6 +64,7 @@ export class City {
   private aerialPods: { x: number; y: number; z: number; alongX: boolean; dir: number; speed: number }[] = [];
   private skywayTrafficMesh: THREE.InstancedMesh | null = null;
   private skywayCars: { x: number; y: number; z: number; minX: number; maxX: number; dir: number; speed: number }[] = [];
+  private steamMat: THREE.ShaderMaterial | null = null;
   private gantrySpecs: { x: number; z: number; alongX: boolean; title: string; sub: string; bg: string; accent: string }[] = [];
 
   private animM4 = new THREE.Matrix4();
@@ -132,16 +133,18 @@ export class City {
     // Synchronously warm up detailed chunks around the starting gateway so frame 1 is 100% rich!
     this.streamer.warmup(this.startPoint.x, this.startPoint.z);
 
-    // Async Blender 5.3.1 instanced city props (palms, rooftop masts, hero crowns, street kit, elevated highways & hero megatowers!)
+    // Async Blender 5.3.1 instanced city props (palms, rooftop masts, hero crowns, street kit, sidewalk life, elevated highways & hero megatowers!)
     this.loadBlenderCityProps();
     this.loadBlenderHeroCrowns();
     this.loadBlenderStreetKit();
+    this.loadBlenderSidewalkLife();
     this.loadBlenderElevatedHighways();
     this.loadBlenderHeroMegatowers();
-    // Living high-altitude aerial traffic, elevated expressway traffic & glowing cat's-eye highway studs!
+    // Living high-altitude aerial traffic, elevated expressway traffic, highway studs & rising manhole steam vents!
     this.buildAerialTraffic();
     this.buildSkywayTraffic();
     this.buildHighwayStuds();
+    this.buildSteamVents();
   }
 
   private loadBlenderHeroCrowns(): void {
@@ -399,6 +402,262 @@ export class City {
       addInst('Bollard_Steel', steelMat, bollards);
       addInst('Bollard_Glow', instGlowMat, bollards, true);
     }, undefined, () => { /* optional street kit */ });
+  }
+
+  // ------------------------------------------------------------------
+  // Blender 5.3.1 Living Sidewalk Street-Life Kit (100% off driving lanes!):
+  // Midnight street-food stalls, sidewalk lay-by parked cars, illuminated planters & neon-umbrella crowds!
+  // ------------------------------------------------------------------
+  private loadBlenderSidewalkLife(): void {
+    if (typeof window === 'undefined') return;
+    const loader = new GLTFLoader();
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const pos = new THREE.Vector3();
+    const sc = new THREE.Vector3(1, 1, 1);
+    const up = new THREE.Vector3(0, 1, 0);
+    const col = new THREE.Color();
+
+    const parked: { x: number; z: number; rot: number; hex: number }[] = [];
+    const stalls: { x: number; z: number; rot: number; hex: number }[] = [];
+    const planters: { x: number; z: number; rot: number; hex: number }[] = [];
+    const peds: { x: number; z: number; rot: number; hex: number }[] = [];
+
+    const carPalette = [0x1c2536, 0x262a38, 0x1a2c3a, 0x321c2a, 0x2a303c];
+    const umbPalette = [0x00e8ff, 0xff3bd8, 0xffb834, 0x70a8ff, 0xe8f4ff];
+
+    for (let si = 0; si < this.graph.segments.length; si++) {
+      const seg = this.graph.segments[si];
+      if (seg.isBridge || seg.isTunnel || seg.category === 'expressway' || seg.category === 'alley') continue;
+      if (seg.district !== 'downtown' && seg.district !== 'financial' && seg.district !== 'waterfront') continue;
+      const hw = seg.width * 0.5;
+      const pts = seg.points;
+      for (let k = 0; k < pts.length - 1; k++) {
+        const p0 = pts[k], p1 = pts[k + 1];
+        const segLen = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+        if (segLen < 140) continue;
+        const rux = (p1.z - p0.z) / segLen;
+        const ruz = -(p1.x - p0.x) / segLen;
+        const yaw = Math.atan2(p1.x - p0.x, p1.z - p0.z);
+
+        // 1. Illuminated granite planters near block ends (strictly on sidewalk!)
+        for (const frac of [0.15, 0.85]) {
+          for (const side of [-1, 1]) {
+            const px = p0.x + (p1.x - p0.x) * frac + rux * (hw + 2.35) * side;
+            const pz = p0.z + (p1.z - p0.z) * frac + ruz * (hw + 2.35) * side;
+            if (isWaterAt(px, pz, 2.5)) continue;
+            planters.push({
+              x: px, z: pz, rot: yaw + Math.PI * 0.5,
+              hex: seg.district === 'financial' ? 0x00e8ff : seg.district === 'waterfront' ? 0xffcf58 : 0xff3bd8,
+            });
+          }
+        }
+
+        // 2. Midnight Shanghai/Tokyo Noodle & Street-Food Stalls (Downtown & Waterfront wide sidewalks!)
+        if (seg.district === 'downtown' || seg.district === 'waterfront') {
+          for (const frac of [0.23, 0.77]) {
+            const side = ((si + k + (frac > 0.5 ? 1 : 0)) & 1) === 0 ? 1 : -1;
+            const sx = p0.x + (p1.x - p0.x) * frac + rux * (hw + 3.85) * side;
+            const sz = p0.z + (p1.z - p0.z) * frac + ruz * (hw + 3.85) * side;
+            if (isWaterAt(sx, sz, 3)) continue;
+            const sh = hash01(sx * 0.13 + sz * 0.27);
+            stalls.push({
+              x: sx, z: sz,
+              rot: yaw + (side > 0 ? -Math.PI * 0.5 : Math.PI * 0.5),
+              hex: sh < 0.58 ? 0xffaa38 : sh < 0.84 ? 0xff44c8 : 0x00e8ff,
+            });
+            // 2-3 neon-umbrella midnight pedestrians gathered right at the street-food stall!
+            for (let pi = 0; pi < 2; pi++) {
+              const jAlong = (pi - 0.5) * 2.1 + (hash01(sx + pi * 17) - 0.5) * 0.6;
+              const jOut = (hw + 2.35) * side;
+              const ux = (p1.x - p0.x) / segLen, uz = (p1.z - p0.z) / segLen;
+              const pedX = p0.x + (p1.x - p0.x) * frac + ux * jAlong + rux * jOut;
+              const pedZ = p0.z + (p1.z - p0.z) * frac + uz * jAlong + ruz * jOut;
+              const uCol = umbPalette[Math.floor(hash01(pedX * 0.31 + pedZ * 0.19) * umbPalette.length)];
+              peds.push({ x: pedX, z: pedZ, rot: hash01(pedX + pedZ) * Math.PI * 2, hex: uCol });
+            }
+          }
+        }
+
+        // 3. Sleek Cyberpunk Curb-Parked Cars neatly tucked on sidewalk lay-bys (ZERO asphalt lane overlap!)
+        for (const frac of [0.41, 0.59]) {
+          const side = ((si + (frac > 0.5 ? 1 : 0)) & 1) === 0 ? -1 : 1;
+          if (hash01(si * 23.7 + frac * 91.3) > 0.62) continue;
+          const cx = p0.x + (p1.x - p0.x) * frac + rux * (hw + 2.85) * side;
+          const cz = p0.z + (p1.z - p0.z) * frac + ruz * (hw + 2.85) * side;
+          if (isWaterAt(cx, cz, 2.5)) continue;
+          const pCol = carPalette[Math.floor(hash01(cx * 0.19 + cz * 0.11) * carPalette.length)];
+          parked.push({ x: cx, z: cz, rot: yaw + (side < 0 ? Math.PI : 0), hex: pCol });
+        }
+
+        // 4. Financial Core commuters walking along sidewalks with holographic umbrellas!
+        if (seg.district === 'financial' && hash01(si * 41.3 + k) < 0.72) {
+          for (const frac of [0.28, 0.72]) {
+            const side = frac < 0.5 ? 1 : -1;
+            const px = p0.x + (p1.x - p0.x) * frac + rux * (hw + 2.95) * side;
+            const pz = p0.z + (p1.z - p0.z) * frac + ruz * (hw + 2.95) * side;
+            if (isWaterAt(px, pz, 2.5)) continue;
+            const uCol = umbPalette[Math.floor(hash01(px * 0.23 + pz * 0.37) * umbPalette.length)];
+            peds.push({ x: px, z: pz, rot: yaw, hex: uCol });
+          }
+        }
+      }
+    }
+
+    loader.load('./models/cyber_sidewalk_life.glb', (gltf) => {
+      const geoByName = new Map<string, THREE.BufferGeometry>();
+      gltf.scene.traverse((obj) => {
+        const m = obj as THREE.Mesh;
+        if (m.isMesh && m.geometry) {
+          m.updateWorldMatrix(true, false);
+          const g = m.geometry.clone();
+          g.applyMatrix4(m.matrixWorld);
+          geoByName.set(m.name, g);
+        }
+      });
+
+      const bodyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.72, roughness: 0.28, envMapIntensity: 1.15 });
+      const glassMat = new THREE.MeshStandardMaterial({ color: 0x0b1220, metalness: 0.90, roughness: 0.12, envMapIntensity: 1.4 });
+      const lightsMat = new THREE.MeshBasicMaterial({ color: 0xff3b4a });
+      const frameMat = new THREE.MeshStandardMaterial({ color: 0x262d3c, metalness: 0.65, roughness: 0.42, envMapIntensity: 0.85 });
+      const concMat = new THREE.MeshStandardMaterial({ color: 0x3b4354, metalness: 0.14, roughness: 0.76, envMapIntensity: 0.45 });
+      const folMat = this.materials.foliageMat;
+      const coatMat = new THREE.MeshStandardMaterial({ color: 0x161b28, metalness: 0.18, roughness: 0.72 });
+      const glowMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+      const umbMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.82 });
+
+      const addInst = (
+        name: string,
+        mat: THREE.Material,
+        items: { x: number; z: number; rot: number; hex: number }[],
+        useCol = false,
+        colBoost = 1.0,
+        yOff = 0.22
+      ) => {
+        const geo = geoByName.get(name);
+        if (!geo || items.length === 0) return;
+        const inst = new THREE.InstancedMesh(geo, mat, items.length);
+        inst.layers.set(1);
+        if (useCol) inst.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(items.length * 3), 3);
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i];
+          q.setFromAxisAngle(up, it.rot);
+          m4.compose(pos.set(it.x, yOff, it.z), q, sc);
+          inst.setMatrixAt(i, m4);
+          if (useCol) inst.setColorAt(i, col.setHex(it.hex).multiplyScalar(colBoost));
+        }
+        inst.instanceMatrix.needsUpdate = true;
+        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+        inst.frustumCulled = false;
+        inst.matrixAutoUpdate = false;
+        inst.updateMatrix();
+        this.group.add(inst);
+      };
+
+      addInst('Parked_Car_Body', bodyMat, parked, true, 1.0, 0.22);
+      addInst('Parked_Car_Glass', glassMat, parked, false, 1.0, 0.22);
+      addInst('Parked_Car_Lights', lightsMat, parked, false, 1.0, 0.22);
+      addInst('Food_Stall_Frame', frameMat, stalls, false, 1.0, 0.22);
+      addInst('Food_Stall_Glow', glowMat, stalls, true, 1.55, 0.22);
+      addInst('Planter_Conc', concMat, planters, false, 1.0, 0.22);
+      addInst('Planter_Foliage', folMat, planters, false, 1.0, 0.22);
+      addInst('Planter_Glow', glowMat, planters, true, 1.35, 0.22);
+      addInst('Ped_Coat', coatMat, peds, false, 1.0, 0.22);
+      addInst('Ped_Umbrella', umbMat, peds, true, 1.25, 0.22);
+    }, undefined, () => { /* optional sidewalk street life */ });
+  }
+
+  // ------------------------------------------------------------------
+  // GPU-Animated Cyberpunk Manhole Steam Vents rising along Midnight Boulevards (1 draw call, Layer 1!)
+  // ------------------------------------------------------------------
+  private buildSteamVents(): void {
+    const origins: { x: number; z: number; tint: [number, number, number] }[] = [];
+    for (let si = 0; si < this.graph.segments.length && origins.length < 140; si++) {
+      const seg = this.graph.segments[si];
+      if (seg.isBridge || seg.isTunnel || seg.width < 20 || seg.points.length !== 2) continue;
+      if (seg.district !== 'downtown' && seg.district !== 'financial' && seg.district !== 'industrial') continue;
+      if (hash01(si * 31.7 + 5) > 0.45) continue;
+      const p0 = seg.points[0], p1 = seg.points[1];
+      const len = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+      if (len < 120) continue;
+      const rux = (p1.z - p0.z) / len, ruz = -(p1.x - p0.x) / len;
+      const side = (si & 1) === 0 ? 1 : -1;
+      const frac = 0.25 + hash01(si * 17.3) * 0.5;
+      const vx = p0.x + (p1.x - p0.x) * frac + rux * (seg.width * 0.5 + 0.85) * side;
+      const vz = p0.z + (p1.z - p0.z) * frac + ruz * (seg.width * 0.5 + 0.85) * side;
+      if (isWaterAt(vx, vz, 3)) continue;
+      const tint: [number, number, number] =
+        seg.district === 'industrial' ? [1.0, 0.62, 0.28] :
+        seg.district === 'downtown' && (si & 2) ? [0.95, 0.42, 0.88] :
+        [0.45, 0.82, 1.0];
+      origins.push({ x: vx, z: vz, tint });
+    }
+    if (origins.length === 0) return;
+
+    const PUFFS_PER_VENT = 6;
+    const total = origins.length * PUFFS_PER_VENT;
+    const pos = new Float32Array(total * 3);
+    const col = new Float32Array(total * 3);
+    const phase = new Float32Array(total);
+    let idx = 0;
+    for (let i = 0; i < origins.length; i++) {
+      const o = origins[i];
+      for (let p = 0; p < PUFFS_PER_VENT; p++) {
+        pos[idx * 3] = o.x;
+        pos[idx * 3 + 1] = 0.15;
+        pos[idx * 3 + 2] = o.z;
+        col[idx * 3] = o.tint[0];
+        col[idx * 3 + 1] = o.tint[1];
+        col[idx * 3 + 2] = o.tint[2];
+        phase[idx] = (p / PUFFS_PER_VENT) + hash01(i * 19.3 + p * 7.1) * 0.16;
+        idx++;
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
+    geo.setAttribute('aPhase', new THREE.BufferAttribute(phase, 1));
+
+    this.steamMat = new THREE.ShaderMaterial({
+      uniforms: { uTime: { value: 0 } },
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      vertexShader: /* glsl */ `
+        attribute vec3 aColor;
+        attribute float aPhase;
+        uniform float uTime;
+        varying vec3 vCol;
+        varying float vAlpha;
+        void main() {
+          float life = fract(aPhase + uTime * 0.19);
+          vec3 p = position;
+          p.y += life * 6.2;
+          p.x += sin(uTime * 0.8 + aPhase * 12.0) * life * 1.4;
+          p.z += cos(uTime * 0.7 + aPhase * 9.0) * life * 1.1;
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          float dist = max(6.0, -mv.z);
+          gl_PointSize = clamp((195.0 + life * 320.0) / dist, 3.0, 96.0);
+          vCol = aColor;
+          vAlpha = sin(life * 3.14159) * smoothstep(260.0, 35.0, dist) * 0.15;
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: /* glsl */ `
+        varying vec3 vCol;
+        varying float vAlpha;
+        void main() {
+          vec2 d = gl_PointCoord - 0.5;
+          float r2 = dot(d, d);
+          if (r2 > 0.25) discard;
+          float soft = exp(-r2 * 14.0);
+          gl_FragColor = vec4(vCol, soft * vAlpha);
+        }`,
+    });
+    const pts = new THREE.Points(geo, this.steamMat);
+    pts.layers.set(1);
+    pts.frustumCulled = false;
+    pts.renderOrder = 3;
+    this.group.add(pts);
   }
 
   // ------------------------------------------------------------------
@@ -1513,6 +1772,7 @@ export class City {
       sl.rotation.z = Math.cos(time * (0.38 + i * 0.10) + i * 1.4) * 0.34;
     }
     if (this.trainNetwork) this.trainNetwork.update(time);
+    if (this.steamMat) this.steamMat.uniforms.uTime.value = time;
 
     // Floating Stunt Boost Sky-Rings
     for (let i = 0; i < this.skyRings.length; i++) {

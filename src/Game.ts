@@ -17,6 +17,8 @@ import { RivalRacers } from './ai/RivalRacers';
 import { Physics } from './physics/Physics';
 import { Traffic } from './world/Traffic';
 import { AudioEngine } from './audio/AudioEngine';
+import { PoliceRadio } from './audio/PoliceRadio';
+import { districtInfoAt } from './world/Districts';
 import { UI } from './ui/UI';
 import { Input } from './core/Input';
 import { loadSettings, saveSettings, loadRecords, saveRecords } from './core/Storage';
@@ -49,6 +51,7 @@ export class Game {
   physics = new Physics();
   traffic = new Traffic();
   audio = new AudioEngine();
+  radio = new PoliceRadio();
   ui = new UI();
   input = new Input();
 
@@ -310,6 +313,7 @@ export class Game {
       case 'adaptive': this.renderer.setAdaptive(s.adaptive); break;
       case 'musicVol': case 'sfxVol': case 'engineVol':
         this.audio.setVolumes(s.musicVol / 100, s.sfxVol / 100, s.engineVol / 100);
+        this.radio.setMuted(s.sfxVol <= 0);
         break;
       case 'minimap': this.ui.showMinimap(s.minimap); break;
       case 'showFps': if (!s.showFps) this.ui.setFps(null); break;
@@ -471,6 +475,8 @@ export class Game {
     this.audio.music.setOverdrive(false);
     this.audio.musicTier(0);
     this.audio.duckMusic();
+    this.radio.setMuted(this.settings.sfxVol <= 0);
+    this.radio.onStart(performance.now() / 1000);
 
     // snap the camera behind the car
     this.snapCamera();
@@ -513,6 +519,7 @@ export class Game {
     this.ui.hidePanels();
     this.audio.music.setOverdrive(false);
     this.audio.musicTier(0);
+    this.radio.reset();
   }
 
   resume(): void {
@@ -1167,6 +1174,8 @@ export class Game {
         })() : {}),
       });
       this.evaluateContracts();
+      const dInfo = districtInfoAt(p.x, p.z);
+      this.radio.onUpdate(nowSec, dInfo.id, dInfo.name, this.director.heat, p.speed * 3.6, this.gps.remainingDist);
       this.ui.updateCombo(
         this.comboMult,
         this.comboPts,
@@ -1683,6 +1692,7 @@ export class Game {
 
   private onPlayerTakedown(kind: TakedownKind): void {
     this.kills++;
+    this.radio.onTakedown(performance.now() / 1000, this.kills);
     this.checkRevivalRecharge(1);
     this.player.nitro = Math.min(PLAYER.nitroMax, this.player.nitro + PLAYER.wreckNitro);
     this.player.empCd = Math.max(0, this.player.empCd - EMP.killRefund);
@@ -1836,8 +1846,8 @@ export class Game {
     const fz = lookBack ? -fzRaw : fzRaw;
     const lx = fz, lz = -fx;
 
-    // target position (low aggressive crouch at hyper-speed like NFS Heat)
-    const driftOffset = clamp(p.vL * 0.035, -0.75, 0.75);
+    // target position (low aggressive crouch at hyper-speed + silky lateral drift camera swing like NFS Heat!)
+    const driftOffset = clamp(p.vL * 0.055, -1.25, 1.25);
     const speedPull = clamp(p.speed / 95, 0, 1) * 1.8;
     const speedDrop = clamp01((p.speed - 45) / 55) * 0.42;
     const tx = p.x - fx * (def.dist + speedPull) + lx * driftOffset;

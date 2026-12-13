@@ -133,6 +133,7 @@ export class VehicleMeshes {
   private nearSirenDists: number[] = [Infinity, Infinity, Infinity, Infinity];
   private sirenPools!: THREE.InstancedMesh;
   private sirenPoolCol = new THREE.Color();
+  private policeShadows!: THREE.InstancedMesh;
   private policeFleetLoaded = false;
   sirenLightsEnabled = true;
 
@@ -170,6 +171,7 @@ export class VehicleMeshes {
   private pUnderMat!: THREE.MeshBasicMaterial;
   private pDiscMat!: THREE.MeshBasicMaterial;
   private pBrakeGlow!: THREE.Sprite;
+  private pContactShadow!: THREE.Mesh;
   private pFlames: THREE.Mesh[] = [];
   private pHeadCones: THREE.Mesh[] = [];
   private tailRibbonMesh!: THREE.Mesh;
@@ -197,6 +199,7 @@ export class VehicleMeshes {
     strip: THREE.Mesh;
     spot: THREE.SpotLight;
     cone: THREE.Mesh;
+    groundPool: THREE.Mesh;
   }[] = [];
   heliLightOn = false;
 
@@ -620,6 +623,18 @@ export class VehicleMeshes {
     this.sirenPools.renderOrder = 2;
     this.sirenPools.count = 0;
     scene.add(this.sirenPools);
+
+    // Grounded dark AO contact shadow skirt under every nearby police vehicle (1 draw call, Layer 1!)
+    const pShadMat = new THREE.MeshBasicMaterial({
+      alphaMap: this.footprint, color: 0x02040a, transparent: true, opacity: 0.78, depthWrite: false,
+    });
+    this.policeShadows = new THREE.InstancedMesh(spGeo, pShadMat, 160);
+    this.policeShadows.layers.set(1);
+    this.policeShadows.frustumCulled = false;
+    this.policeShadows.matrixAutoUpdate = false;
+    this.policeShadows.renderOrder = 1;
+    this.policeShadows.count = 0;
+    scene.add(this.policeShadows);
   }
 
   allocSlot(type: PoliceType): number {
@@ -685,6 +700,7 @@ export class VehicleMeshes {
     for (const t of this.bodies.keys()) counts.set(t, 0);
     let wheelCount = 0;
     let sirenPoolCount = 0;
+    let shadowCount = 0;
     const sMax = this.sirenLights.length;
     for (let s = 0; s < sMax; s++) {
       this.nearSirenCops[s] = null;
@@ -736,6 +752,15 @@ export class VehicleMeshes {
 
       // ---- wheels (2 centerline wheels for BIKE, 6 heavy wheels for 6x6 SWAT TRUCK, 4 for cars/SUVs!) ----
       const dPlayer = Math.hypot(p.x - px, p.z - pz);
+      // Soft dark AO contact shadow directly beneath every active police chassis within 220m
+      if (dPlayer < 220 && shadowCount < 160) {
+        const spec = POLICE_TYPES[p.type];
+        this.tmpQ.setFromAxisAngle(this.up, p.heading);
+        this.tmpP.set(p.x, Math.max(0.042, p.y + 0.042), p.z);
+        this.tmpS.set(spec.w * 1.48, 1, spec.l * 1.24);
+        this.tmpM4.compose(this.tmpP, this.tmpQ, this.tmpS);
+        this.policeShadows.setMatrixAt(shadowCount++, this.tmpM4);
+      }
       if (!wrecked && dPlayer < 175 && wheelCount < 1090) {
         const [rad, halfW] = WHEEL_DIM[p.type];
         const axleX = POLICE_TYPES[p.type].w / 2 + 0.02;
@@ -860,6 +885,8 @@ export class VehicleMeshes {
     this.sirenPools.count = sirenPoolCount;
     this.sirenPools.instanceMatrix.needsUpdate = true;
     if (this.sirenPools.instanceColor) this.sirenPools.instanceColor.needsUpdate = true;
+    this.policeShadows.count = shadowCount;
+    this.policeShadows.instanceMatrix.needsUpdate = true;
 
     for (const [t, body] of this.bodies) {
       const cabin = this.cabins.get(t)!;
@@ -1807,6 +1834,17 @@ export class VehicleMeshes {
       this.pFlames.push(flame);
     }
 
+    // Grounded soft dark AO contact shadow directly underneath the BMW M3 GTR chassis & tires!
+    const aoGeo = new THREE.PlaneGeometry(2.75, 5.55);
+    aoGeo.rotateX(-Math.PI / 2);
+    const aoMat = new THREE.MeshBasicMaterial({
+      alphaMap: this.footprint, color: 0x020308, transparent: true, opacity: 0.84, depthWrite: false,
+    });
+    this.pContactShadow = new THREE.Mesh(aoGeo, aoMat);
+    this.pContactShadow.position.set(0, 0.045, 0.02);
+    this.pContactShadow.renderOrder = 1;
+    g.add(this.pContactShadow);
+
     // Batch all static BMW body sub-parts by shared material (-90+ draw calls, preserves live paint/brake/neon/wheel anims!)
     const skipDynamic = new Set<THREE.Object3D>([
       this.proceduralBody,
@@ -1816,6 +1854,7 @@ export class VehicleMeshes {
       ...this.pHeadSpots,
       ...this.pHeadCones,
       this.pBrakeGlow,
+      this.pContactShadow,
     ]);
     mergeStaticGroupByMaterial(g, skipDynamic);
   }
@@ -1867,6 +1906,14 @@ export class VehicleMeshes {
       this.pUnderMat.color.setHex(this.customNeonHex).lerp(RED, drift * 0.35);
     }
     this.pUnderMat.opacity *= 0.82 * (1 - THREE.MathUtils.smoothstep(clearance, 0.05, 0.8));
+    // Grounded contact shadow fades and shrinks smoothly as the BMW launches airborne over ramps!
+    if (this.pContactShadow) {
+      const groundFactor = 1 - THREE.MathUtils.smoothstep(clearance, 0.08, 2.4);
+      (this.pContactShadow.material as THREE.MeshBasicMaterial).opacity = 0.84 * groundFactor;
+      const shScale = 0.72 + 0.28 * groundFactor;
+      this.pContactShadow.scale.set(shScale, 1, shScale);
+      this.pContactShadow.visible = !hoodCam && groundFactor > 0.02;
+    }
     // nitro / overdrive / drift-slingshot / gear-shift backfire flames
     const flameOn = nitro || overdrive || driftBoost || backfire > 0;
     if (overdrive || driftBoost) this.pNitroMat.color.setHex(0xffd266);
@@ -1999,17 +2046,27 @@ export class VehicleMeshes {
     scene.add(target);
     spot.target = target;
     scene.add(spot);
-    // fake volumetric cone
-    const coneGeo = new THREE.ConeGeometry(6.5, 20, 16, 1, true);
-    coneGeo.translate(0, -10, 0);
+    // Dramatic volumetric pursuit searchlight cone slicing down to the wet asphalt + ground spotlight pool!
+    const coneGeo = new THREE.ConeGeometry(9.2, 36, 18, 1, true);
+    coneGeo.translate(0, -18, 0);
     const cone = new THREE.Mesh(coneGeo, new THREE.MeshBasicMaterial({
-      color: 0x9fc0ff, transparent: true, opacity: 0.06, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+      color: 0xb4dcff, alphaMap: this.footprint, transparent: true, opacity: 0.14,
+      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
     }));
     cone.position.y = -0.6;
     g.add(cone);
+    const poolGeo = new THREE.PlaneGeometry(18.5, 18.5);
+    poolGeo.rotateX(-Math.PI / 2);
+    const groundPool = new THREE.Mesh(poolGeo, new THREE.MeshBasicMaterial({
+      color: 0xd4ecff, alphaMap: this.footprint, transparent: true, opacity: 0.36,
+      blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    groundPool.visible = false;
+    groundPool.renderOrder = 2;
+    scene.add(groundPool);
     g.visible = false;
     scene.add(g);
-    return { group: g, hullGroup, rotor, tailRotor, strip, spot, cone };
+    return { group: g, hullGroup, rotor, tailRotor, strip, spot, cone, groundPool };
   }
 
   syncHelis(helis: HeliState[], time: number, reducedFlash: boolean): void {
@@ -2024,17 +2081,21 @@ export class VehicleMeshes {
       u.group.rotation.y = Math.atan2(u.group.position.x - h.tx, u.group.position.z - h.tz);
       u.group.rotation.z = Math.sin(time * 0.9 + idx) * 0.06;
       u.spot.position.set(h.x, h.y - 0.5, h.z);
-      u.spot.target.position.set(h.x, h.y - 20.5, h.z);
-      u.spot.intensity = 110;
+      u.spot.target.position.set(h.x, 0, h.z);
+      u.spot.intensity = 145;
       u.rotor.rotation.y = time * 26 + idx;
       u.tailRotor.rotation.x = time * 30;
       const flash = reducedFlash ? 0.6 + 0.4 * Math.sin(time * 2) : (0.5 + 0.5 * Math.sin(time * 3.6 + idx * 1.7));
       u.strip.visible = flash > 0.3;
-      (u.cone.material as THREE.MeshBasicMaterial).opacity = 0.05 + 0.02 * Math.sin(time * 1.4);
+      (u.cone.material as THREE.MeshBasicMaterial).opacity = 0.12 + 0.03 * Math.sin(time * 1.8);
+      u.groundPool.visible = true;
+      u.groundPool.position.set(h.x, 0.065, h.z);
+      (u.groundPool.material as THREE.MeshBasicMaterial).opacity = 0.30 + 0.08 * Math.sin(time * 2.4);
     }
     for (let i = idx; i < this.heliUnits.length; i++) {
       this.heliUnits[i].group.visible = false;
       this.heliUnits[i].spot.intensity = 0;
+      this.heliUnits[i].groundPool.visible = false;
     }
     this.heliLightOn = anyActive;
   }
