@@ -141,6 +141,7 @@ export class Game {
 
     this.city = new City();
     this.city.build(this.renderer.scene, this.renderer.renderer);
+    this.city.materials.bindMirrorReflections(this.renderer.mirrorUniforms);
     this.city.setQuality(this.settings.quality);
     this.effects = new Effects(this.renderer.scene);
     const qp = QUALITY_PRESETS[clamp(this.settings.quality, 0, 3)];

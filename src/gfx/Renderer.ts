@@ -99,6 +99,12 @@ const NeonGradeShader = {
     }`,
 };
 
+export interface MirrorReflectionUniforms {
+  uMirrorMap: { value: THREE.Texture | null };
+  uMirrorMatrix: { value: THREE.Matrix4 };
+  uMirrorEnabled: { value: number };
+}
+
 export class Renderer {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
@@ -107,11 +113,25 @@ export class Renderer {
   bloom: UnrealBloomPass;
   grade: ShaderPass;
   smaa: SMAAPass;
+  readonly mirrorUniforms: MirrorReflectionUniforms;
 
   renderScale = 1;
   targetScale = 1;
   adaptiveOn = true;
   private bloomOn = true;
+  private mirrorEnabled = true;
+  private mirrorTarget: THREE.WebGLRenderTarget;
+  private mirrorCamera: THREE.PerspectiveCamera;
+  private mirrorDummyTex: THREE.DataTexture;
+  private mPos = new THREE.Vector3();
+  private mFwd = new THREE.Vector3();
+  private mTgt = new THREE.Vector3();
+  private mBias = new THREE.Matrix4().set(
+    0.5, 0,   0,   0.5,
+    0,   0.5, 0,   0.5,
+    0,   0,   0.5, 0.5,
+    0,   0,   0,   1
+  );
   private w = 1; private h = 1;
   private slowStreak = 0;
   private fastStreak = 0;
@@ -162,6 +182,23 @@ export class Renderer {
     this.composer.addPass(this.grade);
     this.smaa = new SMAAPass(1, 1);
     this.composer.addPass(this.smaa);
+
+    // Half-resolution real-time mirrored wet-road reflection pass (Watch Dogs: Legion / NFS Heat style!)
+    this.mirrorDummyTex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1, THREE.RGBAFormat);
+    this.mirrorDummyTex.needsUpdate = true;
+    this.mirrorTarget = new THREE.WebGLRenderTarget(320, 180, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      type: THREE.HalfFloatType,
+      depthBuffer: true,
+      stencilBuffer: false,
+    });
+    this.mirrorCamera = new THREE.PerspectiveCamera(62, 1, 0.3, 1800);
+    this.mirrorUniforms = {
+      uMirrorMap: { value: this.mirrorDummyTex },
+      uMirrorMatrix: { value: new THREE.Matrix4() },
+      uMirrorEnabled: { value: 0 },
+    };
   }
 
   compileScene(): void {
@@ -179,6 +216,11 @@ export class Renderer {
     this.bloom.radius = 0.44;
     this.bloom.threshold = 0.85;
     this.smaa.enabled = q >= 1;
+    this.mirrorEnabled = q >= 2;
+    if (!this.mirrorEnabled) {
+      this.mirrorUniforms.uMirrorEnabled.value = 0;
+      this.mirrorUniforms.uMirrorMap.value = this.mirrorDummyTex;
+    }
     const gradeAmt = q === 0 ? 0.6 : q === 3 ? 1.0 : 0.85;
     this.grade.uniforms.uAmount.value = gradeAmt;
     this.resize(this.w, this.h);
@@ -200,6 +242,9 @@ export class Renderer {
     this.renderer.setSize(rw, rh, false);
     this.composer.setPixelRatio(1);
     this.composer.setSize(rw, rh);
+    const mw = Math.max(256, Math.floor(rw * 0.45));
+    const mh = Math.max(144, Math.floor(rh * 0.45));
+    this.mirrorTarget.setSize(mw, mh);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
@@ -259,6 +304,45 @@ export class Renderer {
   }
 
   render(): void {
+    // Half-res planar mirrored road reflection pass on High/Ultra (backface culling hides road deck from below for free!)
+    if (this.mirrorEnabled && this.camera.position.y > 0.35) {
+      const planeY = 0.02;
+      this.camera.updateMatrixWorld();
+      this.camera.getWorldPosition(this.mPos);
+      this.camera.getWorldDirection(this.mFwd);
+
+      this.mirrorCamera.fov = this.camera.fov;
+      this.mirrorCamera.aspect = this.camera.aspect;
+      this.mirrorCamera.updateProjectionMatrix();
+      this.mirrorCamera.position.set(this.mPos.x, planeY * 2 - this.mPos.y, this.mPos.z);
+      this.mirrorCamera.up.set(0, 1, 0);
+      this.mTgt.set(
+        this.mPos.x + this.mFwd.x * 100,
+        planeY * 2 - (this.mPos.y + this.mFwd.y * 100),
+        this.mPos.z + this.mFwd.z * 100
+      );
+      this.mirrorCamera.lookAt(this.mTgt);
+      this.mirrorCamera.updateMatrixWorld(true);
+
+      this.mirrorUniforms.uMirrorMatrix.value
+        .copy(this.mBias)
+        .multiply(this.mirrorCamera.projectionMatrix)
+        .multiply(this.mirrorCamera.matrixWorldInverse);
+
+      const prevTarget = this.renderer.getRenderTarget();
+      this.mirrorUniforms.uMirrorEnabled.value = 0;
+      this.mirrorUniforms.uMirrorMap.value = this.mirrorDummyTex;
+      this.renderer.setRenderTarget(this.mirrorTarget);
+      this.renderer.clear();
+      this.renderer.render(this.scene, this.mirrorCamera);
+      this.renderer.setRenderTarget(prevTarget);
+      this.mirrorUniforms.uMirrorMap.value = this.mirrorTarget.texture;
+      this.mirrorUniforms.uMirrorEnabled.value = 1;
+    } else {
+      this.mirrorUniforms.uMirrorEnabled.value = 0;
+      this.mirrorUniforms.uMirrorMap.value = this.mirrorDummyTex;
+    }
+
     // composer path always (bloom toggled internally; grade always on)
     this.composer.render();
   }

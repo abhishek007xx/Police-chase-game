@@ -68,11 +68,11 @@ class MeshBuilder {
     }
   }
 
-  // Axis-aligned or yaw-rotated 3D box (6 faces, 12 tris)
+  // Axis-aligned or yaw-rotated 3D box (6 faces, 12 tris; optional uRep tiles along local Z length)
   box(
     cx: number, cy: number, cz: number,
     w: number, h: number, d: number,
-    rotY = 0, r = 1, g = 1, b = 1
+    rotY = 0, r = 1, g = 1, b = 1, uRep = 1
   ): void {
     const hw = w * 0.5, hh = h * 0.5, hd = d * 0.5;
     const c = Math.cos(rotY), s = Math.sin(rotY);
@@ -86,17 +86,17 @@ class MeshBuilder {
     const x01 = tx(-hw,  hd), z01 = tz(-hw,  hd);
 
     // Top (+Y)
-    this.quad(x00, y1, z00, x01, y1, z01, x11, y1, z11, x10, y1, z10, 0, 1, 0, 0, 0, 1, 1, r, g, b);
+    this.quad(x00, y1, z00, x01, y1, z01, x11, y1, z11, x10, y1, z10, 0, 1, 0, 0, 0, uRep, 1, r, g, b);
     // Bottom (-Y) — critical for solid urban tunnel roofs & overhead crossbeams!
-    this.quad(x00, y0, z00, x10, y0, z10, x11, y0, z11, x01, y0, z01, 0, -1, 0, 0, 0, 1, 1, r, g, b);
+    this.quad(x00, y0, z00, x10, y0, z10, x11, y0, z11, x01, y0, z01, 0, -1, 0, 0, 0, 1, uRep, r, g, b);
     // Front (+Z local)
     this.quad(x01, y0, z01, x11, y0, z11, x11, y1, z11, x01, y1, z01, s, 0, c, 0, 0, 1, 1, r, g, b);
     // Back (-Z local)
     this.quad(x10, y0, z10, x00, y0, z00, x00, y1, z00, x10, y1, z10, -s, 0, -c, 0, 0, 1, 1, r, g, b);
     // Right (+X local)
-    this.quad(x11, y0, z11, x10, y0, z10, x10, y1, z10, x11, y1, z11, c, 0, -s, 0, 0, 1, 1, r, g, b);
+    this.quad(x11, y0, z11, x10, y0, z10, x10, y1, z10, x11, y1, z11, c, 0, -s, 0, 0, uRep, 1, r, g, b);
     // Left (-X local)
-    this.quad(x00, y0, z00, x01, y0, z01, x01, y1, z01, x00, y1, z00, -c, 0, s, 0, 0, 1, 1, r, g, b);
+    this.quad(x00, y0, z00, x01, y0, z01, x01, y1, z01, x00, y1, z00, -c, 0, s, 0, 0, uRep, 1, r, g, b);
   }
 
   // Faceted triangle helper with auto-computed outward normal
@@ -604,7 +604,7 @@ export function buildRoadChunk(
         neonB.box(bx, by + 42.6, bz, (hw + 2.0) * 2, 0.5, 0.5, yaw, 0.18, 0.94, 1.18);
       }
 
-      // 6. Realistic Illuminated Urban Underpass Enclosure (overhead bridge deck, ceiling LED bays, portal lintels & side walls!)
+      // 6. Tokyo Xtreme Racer Shutokou Urban Underpass (tiled concrete walls, structural ribs, rhythmic sodium/cyan light bays & floor pools!)
       if (isTunnel) {
         const mx = (p0.x + p1.x) * 0.5;
         const mz = (p0.z + p1.z) * 0.5;
@@ -612,28 +612,64 @@ export function buildRoadChunk(
         const fx = (p1.x - p0.x) / segLen, fz = (p1.z - p0.z) / segLen;
         const tLen = Math.max(40, segLen - 52);
         const tunH = 9.2;
-        // Solid reinforced concrete underpass roof slab + upper deck parapet
-        tunnelB.box(mx, tunH + 1.1, mz, seg.width + 4.4, 2.2, tLen, yaw);
-        // Overhead structural ribs & recessed luminous ceiling light panels every 22m!
-        for (let d = -tLen * 0.45; d <= tLen * 0.45; d += 22) {
+        const tileRep = Math.max(2, Math.round(tLen / 12));
+        // Solid reinforced concrete underpass roof slab + upper deck parapet (tiled panels!)
+        tunnelB.box(mx, tunH + 1.1, mz, seg.width + 4.4, 2.2, tLen, yaw, 1, 1, 1, tileRep);
+        // Tight rhythmic Shutokou ceiling steel ribs, side concrete pilasters & warm-sodium / cyan light bays every 14m!
+        let bayIdx = 0;
+        for (let d = -tLen * 0.46; d <= tLen * 0.46; d += 14) {
           const rx = mx + fx * d, rz = mz + fz * d;
-          steelB.box(rx, tunH - 0.18, rz, seg.width + 1.0, 0.36, 0.9, yaw);
-          neonB.box(rx, tunH - 0.38, rz, seg.width * 0.52, 0.14, 1.4, yaw, 1.0, 0.86, 0.62);
+          const isCyanBay = (bayIdx & 3) === 2;
+          const lr = isCyanBay ? 0.30 : 1.45;
+          const lg = isCyanBay ? 1.25 : 0.96;
+          const lb = isCyanBay ? 1.55 : 0.46;
+          // Overhead box-girder rib + twin recessed linear fluorescent bays
+          steelB.box(rx, tunH - 0.22, rz, seg.width + 0.8, 0.44, 0.72, yaw);
+          neonB.box(rx - r0.rx * (hw * 0.42), tunH - 0.42, rz - r0.rz * (hw * 0.42), seg.width * 0.34, 0.14, 2.8, yaw, lr, lg, lb);
+          neonB.box(rx + r0.rx * (hw * 0.42), tunH - 0.42, rz + r0.rz * (hw * 0.42), seg.width * 0.34, 0.14, 2.8, yaw, lr, lg, lb);
+          // Side wall structural pilasters + amber cat's-eye wall markers
+          for (const s of [-1, 1]) {
+            const px = rx + r0.rx * (hw + 0.02) * s;
+            const pz = rz + r0.rz * (hw + 0.02) * s;
+            steelB.box(px, tunH * 0.5, pz, 0.42, tunH - 0.3, 0.64, yaw);
+            neonB.box(px - r0.rx * 0.22 * s, 1.35, pz - r0.rz * 0.22 * s, 0.12, 0.42, 0.36, yaw, 1.45, 0.72, 0.16);
+          }
+          // Luminous pool cast straight onto wet tunnel asphalt under each ceiling light bay!
+          if (y0 === y1) {
+            const prx = r0.rx * (hw * 0.86), prz = r0.rz * (hw * 0.86);
+            const pfx = fx * 8.5, pfz = fz * 8.5;
+            const py = y0 + 0.018;
+            pools.quad(
+              rx - prx - pfx, py, rz - prz - pfz,
+              rx + prx - pfx, py, rz + prz - pfz,
+              rx + prx + pfx, py, rz + prz + pfz,
+              rx - prx + pfx, py, rz - prz + pfz,
+              0, 1, 0, 0, 0, 1, 1,
+              lr * 0.52, lg * 0.52, lb * 0.52
+            );
+          }
+          bayIdx++;
         }
-        // Entrance & exit architectural portal headers with safety amber warning strips
+        // Entrance & exit architectural portal headers with dual cyber/amber warning strips
         for (const endS of [-1, 1]) {
           const px = mx + fx * (tLen * 0.5) * endS;
           const pz = mz + fz * (tLen * 0.5) * endS;
           curbB.box(px, tunH + 2.4, pz, seg.width + 5.2, 1.8, 2.2, yaw);
-          neonB.box(px, tunH + 0.15, pz, seg.width + 1.2, 0.32, 0.4, yaw, 1.08, 0.72, 0.22);
+          neonB.box(px, tunH + 0.15, pz, seg.width + 1.2, 0.34, 0.42, yaw, 1.35, 0.82, 0.24);
+          neonB.box(px, tunH - 0.35, pz, seg.width + 0.4, 0.16, 0.32, yaw, 0.22, 1.15, 1.45);
         }
         for (const s of [-1, 1]) {
           const wx = mx + r0.rx * (hw + 1.1) * s;
           const wz = mz + r0.rz * (hw + 1.1) * s;
-          tunnelB.box(wx, tunH * 0.5, wz, 2.0, tunH, tLen, yaw);
+          // Tiled Shutokou concrete & lower wainscoting wall (12m panel repeat!)
+          tunnelB.box(wx, tunH * 0.5, wz, 2.0, tunH, tLen, yaw, 1, 1, 1, tileRep);
+          // Raised sidewalk service curb + horizontal cable conduit along upper wall
+          steelB.box(mx + r0.rx * (hw - 0.12) * s, 0.38, mz + r0.rz * (hw - 0.12) * s, 0.55, 0.76, tLen * 0.98, yaw);
+          steelB.box(mx + r0.rx * (hw + 0.04) * s, 7.1, mz + r0.rz * (hw + 0.04) * s, 0.26, 0.32, tLen * 0.96, yaw);
+          // Crisp warm-amber guide strip + subtle lower cyan accent line
           neonB.box(
-            mx + r0.rx * (hw + 0.05) * s, 4.8, mz + r0.rz * (hw + 0.05) * s,
-            0.18, 0.24, tLen * 0.94, yaw, 0.98, 0.82, 0.52
+            mx + r0.rx * (hw + 0.04) * s, 3.65, mz + r0.rz * (hw + 0.04) * s,
+            0.14, 0.18, tLen * 0.94, yaw, 1.25, 0.88, 0.44
           );
           const alongX = Math.abs(p1.x - p0.x) > Math.abs(p1.z - p0.z);
           if (alongX) {

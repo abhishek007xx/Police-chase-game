@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { hash01 } from '../utils/math';
 import { streetAtlas } from './StreetAtlas';
 import type { DistrictId } from '../types';
+import type { MirrorReflectionUniforms } from '../gfx/Renderer';
 
 export class EnvironmentMaterials {
   // Ground, Beach, Piers & Roads
@@ -42,6 +43,12 @@ export class EnvironmentMaterials {
   readonly neonBillboardMats: THREE.MeshBasicMaterial[] = [];
   readonly cyberLedMat: THREE.MeshBasicMaterial;
   private wetRoadUniforms = { uTime: { value: 0 } };
+  private mirrorUniforms: MirrorReflectionUniforms = {
+    uMirrorMap: { value: null },
+    uMirrorMatrix: { value: new THREE.Matrix4() },
+    uMirrorEnabled: { value: 0 },
+  };
+  private roomAtlasTex: THREE.Texture | null = null;
 
   // Controlled Architectural Accent Materials
   readonly neonCyan: THREE.MeshBasicMaterial;
@@ -99,6 +106,9 @@ export class EnvironmentMaterials {
       mat.customProgramCacheKey = () => cacheKey;
       mat.onBeforeCompile = (shader) => {
         shader.uniforms.uWetTime = this.wetRoadUniforms.uTime;
+        shader.uniforms.uMirrorMap = this.mirrorUniforms.uMirrorMap;
+        shader.uniforms.uMirrorMatrix = this.mirrorUniforms.uMirrorMatrix;
+        shader.uniforms.uMirrorEnabled = this.mirrorUniforms.uMirrorEnabled;
         shader.vertexShader = shader.vertexShader
           .replace(
             '#include <common>',
@@ -111,32 +121,59 @@ export class EnvironmentMaterials {
         shader.fragmentShader = shader.fragmentShader
           .replace(
             '#include <common>',
-            '#include <common>\nuniform float uWetTime;\nvarying vec3 vWetWorldPos;'
+            `#include <common>
+            uniform float uWetTime;
+            uniform sampler2D uMirrorMap;
+            uniform mat4 uMirrorMatrix;
+            uniform float uMirrorEnabled;
+            varying vec3 vWetWorldPos;`
           )
           .replace(
             '#include <dithering_fragment>',
             `
-            // Stretched wet-puddle cyberpunk neon road reflections (Ref 1 & 3 specular shimmer)
+            // True half-res mirrored wet-road reflections (Watch Dogs: Legion / NFS Heat) + Low/Med fallback!
             {
               vec3 viewW = normalize(cameraPosition - vWetWorldPos);
               float ndotv = clamp(viewW.y, 0.0, 1.0);
-              float fres = pow(1.0 - ndotv, 3.6);
-              float wetness = clamp(1.0 - roughnessFactor * 1.18, 0.0, 1.0);
-              float puddleMask = smoothstep(0.24, 0.90, wetness);
+              float fres = pow(1.0 - ndotv, 2.8);
+              float wetness = clamp(1.0 - roughnessFactor * 1.16, 0.0, 1.0);
+              float puddleMask = smoothstep(0.18, 0.90, wetness);
               vec2 wp = vWetWorldPos.xz;
-              // Longitudinal neon reflection streaks along the wet rain-slicked avenue
-              float streakA = sin(wp.x * 0.24 + sin(wp.y * 0.032) * 1.3) * 0.5 + 0.5;
-              float streakB = sin(wp.y * 0.20 - cos(wp.x * 0.035) * 1.3) * 0.5 + 0.5;
-              float ripple = sin(wp.x * 1.6 + wp.y * 1.4 + uWetTime * 1.0) * 0.08 + 0.92;
-              float band = smoothstep(0.46, 0.98, streakA * 0.55 + streakB * 0.45) * ripple;
-              float colorSel = sin(wp.x * 0.045 - wp.y * 0.038) * 0.5 + 0.5;
-              vec3 cyanGlow = vec3(0.03, 0.64, 0.94);
-              vec3 magGlow  = vec3(0.92, 0.12, 0.72);
-              vec3 ambGlow  = vec3(0.92, 0.48, 0.14);
-              vec3 reflCol = mix(cyanGlow, magGlow, smoothstep(0.25, 0.75, colorSel));
-              reflCol = mix(reflCol, ambGlow, smoothstep(0.84, 0.98, streakA * streakB) * 0.45);
-              float distFade = exp(-length(cameraPosition - vWetWorldPos) * 0.0024);
-              gl_FragColor.rgb += reflCol * (0.06 + 0.94 * fres) * (0.10 + 0.90 * puddleMask) * band * 0.26 * distFade;
+              float distFade = exp(-length(cameraPosition - vWetWorldPos) * 0.0020);
+
+              if (uMirrorEnabled > 0.5) {
+                vec4 mClip = uMirrorMatrix * vec4(vWetWorldPos, 1.0);
+                if (mClip.w > 0.1) {
+                  vec2 mUv = mClip.xy / mClip.w;
+                  // Micro-ripple distortion: razor-crisp inside puddles, softly diffused on damp aggregate tarmac
+                  float ripA = sin(wp.x * 1.55 + wp.y * 0.65 + uWetTime * 0.7);
+                  float ripB = cos(wp.y * 1.35 - wp.x * 0.55 - uWetTime * 0.5);
+                  vec2 distOff = vec2(ripA, ripB) * mix(0.014, 0.0022, puddleMask);
+                  float vSpread = mix(0.016, 0.0045, puddleMask);
+                  vec2 uv0 = clamp(mUv + distOff, vec2(0.003), vec2(0.997));
+                  vec2 uv1 = clamp(mUv + distOff + vec2(0.0, vSpread), vec2(0.003), vec2(0.997));
+                  vec2 uv2 = clamp(mUv + distOff - vec2(0.0, vSpread), vec2(0.003), vec2(0.997));
+                  vec3 mir = (texture2D(uMirrorMap, uv0).rgb * 0.52 +
+                              texture2D(uMirrorMap, uv1).rgb * 0.24 +
+                              texture2D(uMirrorMap, uv2).rgb * 0.24);
+                  // Guard against NaN / runaway HDR bloom while boosting vibrant neon sign reflections
+                  mir = clamp(mir, vec3(0.0), vec3(2.4));
+                  float mirLum = dot(mir, vec3(0.299, 0.587, 0.114));
+                  mir = mix(vec3(mirLum), mir, 1.18);
+                  float edgeFade = smoothstep(0.0, 0.06, mUv.x) * smoothstep(1.0, 0.94, mUv.x) *
+                                   smoothstep(0.0, 0.05, mUv.y) * smoothstep(1.0, 0.94, mUv.y);
+                  float reflAmt = (0.14 + 0.72 * fres) * (0.12 + 0.88 * puddleMask) * edgeFade * distFade;
+                  gl_FragColor.rgb += mir * reflAmt * 0.88;
+                }
+              } else {
+                // Lightweight procedural fallback for Low / Medium presets
+                float streakA = sin(wp.x * 0.24 + sin(wp.y * 0.032) * 1.3) * 0.5 + 0.5;
+                float streakB = sin(wp.y * 0.20 - cos(wp.x * 0.035) * 1.3) * 0.5 + 0.5;
+                float band = smoothstep(0.46, 0.98, streakA * 0.55 + streakB * 0.45);
+                float colorSel = sin(wp.x * 0.045 - wp.y * 0.038) * 0.5 + 0.5;
+                vec3 reflCol = mix(vec3(0.03, 0.64, 0.94), vec3(0.92, 0.12, 0.72), smoothstep(0.25, 0.75, colorSel));
+                gl_FragColor.rgb += reflCol * (0.06 + 0.94 * fres) * (0.10 + 0.90 * puddleMask) * band * 0.24 * distFade;
+              }
             }
             #include <dithering_fragment>
             `
@@ -145,28 +182,28 @@ export class EnvironmentMaterials {
     };
 
     this.wetAsphaltMat = this.track(new THREE.MeshStandardMaterial({
-      color: 0x56647c,
+      color: 0x465268,
       map: photoAspDiff ?? asphalt.map,
       roughnessMap: photoAspRough ?? asphalt.roughnessMap,
       normalMap: photoAspNorm ?? undefined,
-      normalScale: new THREE.Vector2(0.70, 0.70),
-      metalness: 0.14,
+      normalScale: new THREE.Vector2(0.72, 0.72),
+      metalness: 0.12,
       roughness: 0.90,
-      envMapIntensity: 0.92,
+      envMapIntensity: 0.68,
     }));
-    attachWetNeonReflections(this.wetAsphaltMat, 'wet-cyber-asphalt-v2');
+    attachWetNeonReflections(this.wetAsphaltMat, 'wet-cyber-asphalt-v3');
 
     this.bridgeDeckMat = this.track(new THREE.MeshStandardMaterial({
-      color: 0x5c6a82,
+      color: 0x4e5a72,
       map: photoAspDiff ?? asphalt.map,
       roughnessMap: photoAspRough ?? asphalt.roughnessMap,
       normalMap: photoAspNorm ?? undefined,
       normalScale: new THREE.Vector2(0.65, 0.65),
-      metalness: 0.16,
+      metalness: 0.14,
       roughness: 0.88,
-      envMapIntensity: 0.98,
+      envMapIntensity: 0.74,
     }));
-    attachWetNeonReflections(this.bridgeDeckMat, 'wet-cyber-bridge-v2');
+    attachWetNeonReflections(this.bridgeDeckMat, 'wet-cyber-bridge-v3');
 
     this.curbMat = this.track(new THREE.MeshStandardMaterial({
       color: 0x4b5566, metalness: 0.16, roughness: 0.74,
@@ -225,9 +262,29 @@ export class EnvironmentMaterials {
     this.roofMat = this.track(new THREE.MeshStandardMaterial({
       color: 0x222938, metalness: 0.24, roughness: 0.86, envMapIntensity: 0.36,
     }));
+    // Tokyo Xtreme Racer Shutokou textured reinforced concrete + lower ceramic wainscoting tunnel walls
+    const tunnelDiff = loadPhotoTex('./textures/tunnel_concrete_diff.jpg', 1, 1, true);
+    const tunnelNorm = loadPhotoTex('./textures/tunnel_concrete_norm.jpg', 1, 1, false);
     this.tunnelWallMat = this.track(new THREE.MeshStandardMaterial({
-      color: 0x262e3e, metalness: 0.22, roughness: 0.72,
+      color: 0x9aa8c0,
+      map: tunnelDiff ?? undefined,
+      normalMap: tunnelNorm ?? undefined,
+      normalScale: new THREE.Vector2(1.05, 1.05),
+      metalness: 0.16,
+      roughness: 0.62,
+      envMapIntensity: 0.82,
     }));
+
+    // 4x4 1-point perspective 3D cyberpunk room atlas for Spider-Man-style Interior Mapping!
+    if (texLoader) {
+      const roomTex = this.track(texLoader.load('./textures/room_interiors.jpg'));
+      roomTex.colorSpace = THREE.SRGBColorSpace;
+      roomTex.wrapS = roomTex.wrapT = THREE.ClampToEdgeWrapping;
+      roomTex.minFilter = THREE.LinearMipmapLinearFilter;
+      roomTex.magFilter = THREE.LinearFilter;
+      roomTex.anisotropy = 4;
+      this.roomAtlasTex = roomTex;
+    }
     this.glassSkyMat = this.track(new THREE.MeshStandardMaterial({
       color: 0x22466e, emissive: 0x0d2846, emissiveIntensity: 0.50,
       metalness: 0.86, roughness: 0.14, envMapIntensity: 1.35,
@@ -648,11 +705,11 @@ export class EnvironmentMaterials {
           ag.fillStyle = colStr; ag.fillRect(x + 1, y + 1, ww - 2, wh - 2);
           eg.fillStyle = colStr; eg.fillRect(x + 1, y + 1, ww - 2, wh - 2);
 
-          // Interior room depth / upper ceiling shadow bar
+          // Subtle window header trim (kept light so 3D interior mapping ceiling LEDs shine cleanly!)
           if (!isLobby) {
-            const bh = wh * (0.26 + hash01(r * 7 + c * 11) * 0.30);
-            ag.fillStyle = 'rgba(14,18,28,0.58)'; ag.fillRect(x + 1, y + 1, ww - 2, bh);
-            eg.fillStyle = 'rgba(0,0,0,0.68)'; eg.fillRect(x + 1, y + 1, ww - 2, bh);
+            const bh = wh * 0.14;
+            ag.fillStyle = 'rgba(14,18,28,0.34)'; ag.fillRect(x + 1, y + 1, ww - 2, bh);
+            eg.fillStyle = 'rgba(0,0,0,0.30)'; eg.fillRect(x + 1, y + 1, ww - 2, bh);
           }
         }
       }
@@ -672,7 +729,7 @@ export class EnvironmentMaterials {
     emissiveMap.anisotropy = 4;
 
     const isGlass = district === 'financial' || district === 'waterfront' || district === 'expressway' || district === 'downtown';
-    return this.track(new THREE.MeshStandardMaterial({
+    const mat = this.track(new THREE.MeshStandardMaterial({
       color: 0xa4b4d2,
       map,
       emissiveMap,
@@ -682,6 +739,77 @@ export class EnvironmentMaterials {
       roughness: isGlass ? 0.18 : district === 'industrial' ? 0.58 : 0.46,
       envMapIntensity: isGlass ? 1.55 : 0.72,
     }));
+
+    // Marvel's Spider-Man style 3D Interior Mapping Parallax Shader (zero extra geometry!)
+    if (this.roomAtlasTex) {
+      const atlas = this.roomAtlasTex;
+      const gridVec = new THREE.Vector2(cols, rows);
+      mat.customProgramCacheKey = () => `facade-interior-v1-${district}`;
+      mat.onBeforeCompile = (shader) => {
+        shader.uniforms.uRoomAtlas = { value: atlas };
+        shader.uniforms.uRoomGrid = { value: gridVec };
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+            varying vec3 vIntWorldPos;
+            varying vec3 vIntWorldNormal;
+            varying vec2 vIntUv;`
+          )
+          .replace(
+            '#include <project_vertex>',
+            `#include <project_vertex>
+            vIntWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+            vIntWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
+            vIntUv = uv;`
+          );
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+            uniform sampler2D uRoomAtlas;
+            uniform vec2 uRoomGrid;
+            varying vec3 vIntWorldPos;
+            varying vec3 vIntWorldNormal;
+            varying vec2 vIntUv;`
+          )
+          .replace(
+            '#include <emissivemap_fragment>',
+            `#include <emissivemap_fragment>
+            // 3D Ray-Box Interior Mapping behind every lit skyscraper window pane
+            {
+              float emPeak = max(totalEmissiveRadiance.r, max(totalEmissiveRadiance.g, totalEmissiveRadiance.b));
+              float winMask = smoothstep(0.08, 0.28, emPeak);
+              float wallVert = 1.0 - smoothstep(0.25, 0.55, abs(vIntWorldNormal.y));
+              if (winMask * wallVert > 0.01) {
+                vec3 N = normalize(vIntWorldNormal);
+                vec3 B = vec3(0.0, 1.0, 0.0);
+                vec3 T = normalize(cross(B, N));
+                vec3 Vw = normalize(vIntWorldPos - cameraPosition);
+                vec3 vr = vec3(dot(Vw, T), dot(Vw, B), max(abs(dot(Vw, -N)), 0.08));
+                vec2 gUv = vIntUv * uRoomGrid;
+                vec2 cellId = floor(gUv);
+                vec2 fUv = fract(gUv);
+                vec3 pos = vec3(fUv * 2.0 - 1.0, 0.0);
+                vec3 invR = 1.0 / (sign(vr) * max(abs(vr), vec3(0.0001)));
+                vec3 tMax = (step(vec3(0.0), vr) * vec3(2.0, 2.0, 1.0) - vec3(1.0, 1.0, 0.0) - pos) * invR;
+                float tHit = min(tMax.x, min(tMax.y, tMax.z));
+                vec3 hit = pos + vr * tHit;
+                float persp = 1.0 / (1.0 + clamp(hit.z, 0.0, 1.2));
+                vec2 localRoomUv = clamp(hit.xy * persp * 0.5 + 0.5, vec2(0.018), vec2(0.982));
+                float rnd = fract(sin(dot(cellId, vec2(127.1, 311.7))) * 43758.5453);
+                float rIdx = floor(rnd * 16.0);
+                vec2 atlasUv = (vec2(mod(rIdx, 4.0), floor(rIdx * 0.25)) + localRoomUv) * 0.25;
+                vec3 roomRgb = texture2D(uRoomAtlas, atlasUv).rgb;
+                vec3 styledRoom = roomRgb * (0.55 + totalEmissiveRadiance * 0.85) * 1.48;
+                totalEmissiveRadiance = mix(totalEmissiveRadiance, styledRoom, winMask * wallVert * 0.86);
+              }
+            }`
+          );
+      };
+    }
+
+    return mat;
   }
 
   private buildBillboardMaterials(): void {
@@ -731,6 +859,14 @@ export class EnvironmentMaterials {
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 4;
     return tex;
+  }
+
+  bindMirrorReflections(uniforms: MirrorReflectionUniforms): void {
+    this.mirrorUniforms.uMirrorMap = uniforms.uMirrorMap;
+    this.mirrorUniforms.uMirrorMatrix = uniforms.uMirrorMatrix;
+    this.mirrorUniforms.uMirrorEnabled = uniforms.uMirrorEnabled;
+    this.wetAsphaltMat.needsUpdate = true;
+    this.bridgeDeckMat.needsUpdate = true;
   }
 
   update(time: number, fogColor?: THREE.Color): void {
