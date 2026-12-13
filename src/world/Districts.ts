@@ -170,6 +170,22 @@ export const CITY_LANDMARKS: CityLandmark[] = [
   },
 ];
 
+// Close-up sculpted Blender 5.3.1 Hero Megatower plazas (strictly off-road, off-train, off-skyway!)
+export const HERO_MEGATOWER_PADS: {
+  kind: 'twister' | 'portal' | 'pagoda';
+  x: number;
+  z: number;
+  rot: number;
+  accentHex: number;
+  facade: 'diagrid_glass' | 'corporate_smoked' | 'artdeco_bronze';
+}[] = [
+  { kind: 'twister', x: -1690, z: -1870, rot: 0.35, accentHex: 0x00f0ff, facade: 'diagrid_glass' },
+  { kind: 'portal',  x:  -110, z:   100, rot: 0.00, accentHex: 0x26d8ff, facade: 'corporate_smoked' },
+  { kind: 'pagoda',  x:   115, z:   500, rot: 0.00, accentHex: 0xffc852, facade: 'artdeco_bronze' },
+  { kind: 'twister', x: -1555, z:  1520, rot: 1.15, accentHex: 0x38d8ff, facade: 'diagrid_glass' },
+  { kind: 'pagoda',  x: -1910, z:  -900, rot: 0.78, accentHex: 0xff3bd8, facade: 'artdeco_bronze' },
+];
+
 // ------------------------------------------------------------------
 // Huangpu-inspired curved river channel separating West Puxi (Downtown/Waterfront)
 // from East Pudong (Financial/Expressway), opening into Northern Waterfront Harbor Bay.

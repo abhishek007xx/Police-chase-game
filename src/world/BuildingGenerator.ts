@@ -17,11 +17,11 @@ import { hash01 } from '../utils/math';
 import { finishLighting, panel, shopColor, shopFor } from './StreetAtlas';
 import { mergeStaticGroupByMaterial } from '../utils/MergeByMaterial';
 import {
-  CITY_LANDMARKS, CITY_DESTINATION, DISTRICTS,
+  CITY_LANDMARKS, HERO_MEGATOWER_PADS, CITY_DESTINATION, DISTRICTS,
   districtIdAt, isWaterAt,
 } from './Districts';
 import type { RoadGraph } from './RoadGraph';
-import type { EnvironmentMaterials } from './Materials';
+import type { EnvironmentMaterials, FacadeStyleId } from './Materials';
 import type { Aabb, DistrictId } from '../types';
 
 const SHARED_BILLBOARD_GEO = new THREE.PlaneGeometry(1, 1);
@@ -208,24 +208,31 @@ class ArchBuilder {
 }
 
 // ------------------------------------------------------------------
-// Deterministic lot placement for a 300x300m chunk (leaves coastal West/North beaches clear!)
+// Dense Real-City Deterministic Zoning for a 300x300m chunk:
+// - Dense 6x6 (50m) wall-to-wall urban blocks in Downtown, Financial & Waterfront
+// - ZERO random suburban houses in Downtown, Financial, Industrial or Inner Waterfront!
+// - Residential Coastal Villas (archetype 8) strictly zoned to the West Coastal Beachfront (x < -2100)!
+// - 15 genuinely distinct architectural archetypes (0..14)
 // ------------------------------------------------------------------
 export function computeChunkLots(cx: number, cz: number, graph: RoadGraph): BuildingLot[] {
   const lots: BuildingLot[] = [];
   const minX = cx * CHUNK_SIZE;
   const minZ = cz * CHUNK_SIZE;
-  const SUB = 5;
-  const cell = CHUNK_SIZE / SUB; // 60m
+  const centerDist = districtIdAt(minX + CHUNK_SIZE * 0.5, minZ + CHUNK_SIZE * 0.5);
+  const denseUrban = centerDist === 'downtown' || centerDist === 'financial' || centerDist === 'waterfront';
+  const SUB = denseUrban ? 6 : 5;
+  const cell = CHUNK_SIZE / SUB; // 50m dense urban blocks, 60m outer districts
 
   for (let gx = 0; gx < SUB; gx++) {
     for (let gz = 0; gz < SUB; gz++) {
       const seed = hash01((cx * 73 + gx) * 131.7 + (cz * 97 + gz) * 53.3 + 17);
-      const jx = (hash01(seed * 91.3 + gx) - 0.5) * 10;
-      const jz = (hash01(seed * 47.9 + gz) - 0.5) * 10;
+      const jit = denseUrban ? 6.5 : 10.0;
+      const jx = (hash01(seed * 91.3 + gx) - 0.5) * jit;
+      const jz = (hash01(seed * 47.9 + gz) - 0.5) * jit;
       const px = minX + (gx + 0.5) * cell + jx;
       const pz = minZ + (gz + 0.5) * cell + jz;
 
-      // Stay clear of perimeter walls AND keep western sandy beach (x < -2560) & northern harbor beach (z > 2360, x < -420) completely open!
+      // Stay clear of perimeter walls AND keep western sandy beach (x < -2560) & northern harbor beach (z > 2360, x < -420) open!
       if (px < -2550 || px > EXTENT - 42 || pz < -EXTENT + 42 || pz > EXTENT - 42) continue;
       if (pz > 2360 && px < -400) continue;
       if (isWaterAt(px, pz, 26)) continue;
@@ -233,23 +240,29 @@ export function computeChunkLots(cx: number, cz: number, graph: RoadGraph): Buil
       let nearLm = false;
       for (let li = 0; li < CITY_LANDMARKS.length; li++) {
         const lm = CITY_LANDMARKS[li];
-        if (Math.hypot(px - lm.x, pz - lm.z) < 98) { nearLm = true; break; }
+        if (Math.hypot(px - lm.x, pz - lm.z) < 96) { nearLm = true; break; }
+      }
+      if (!nearLm) {
+        for (let hi = 0; hi < HERO_MEGATOWER_PADS.length; hi++) {
+          const hm = HERO_MEGATOWER_PADS[hi];
+          if (Math.hypot(px - hm.x, pz - hm.z) < 58) { nearLm = true; break; }
+        }
       }
       if (nearLm) continue;
 
       const district = districtIdAt(px, pz);
       const openChance =
-        district === 'expressway' ? 0.42 :
-        district === 'waterfront' ? 0.30 :
-        district === 'lockdown'   ? 0.28 :
-        district === 'industrial' ? 0.22 :
-        district === 'financial'  ? 0.18 : 0.14;
+        district === 'expressway' ? 0.28 :
+        district === 'lockdown'   ? 0.18 :
+        district === 'industrial' ? 0.16 :
+        district === 'waterfront' ? 0.14 :
+        district === 'financial'  ? 0.06 : 0.04; // Downtown & Financial packed tight like Shinjuku/Pudong!
       if (seed < openChance) continue;
 
       const clear = graph.clearanceFromRoads(px, pz, 56);
-      if (clear < 15.5) continue;
+      if (clear < 13.8) continue;
 
-      const maxSpan = Math.min(44, (clear - 4.5) * 1.45);
+      const maxSpan = Math.min(denseUrban ? 42 : 44, (clear - 3.6) * 1.56);
       if (maxSpan < 14) continue;
 
       const s1 = hash01(seed * 19.7 + 3);
@@ -257,49 +270,79 @@ export function computeChunkLots(cx: number, cz: number, graph: RoadGraph): Buil
       const s3 = hash01(seed * 71.9 + 29);
       const sArch = hash01(seed * 113.3 + gx * 7 + gz * 13);
 
-      const w = Math.min(maxSpan, 16 + s1 * 26);
-      const d = Math.min(maxSpan, 16 + s2 * 26);
+      const minLot = denseUrban ? 20 : 16;
+      const w = Math.min(maxSpan, minLot + s1 * 24);
+      const d = Math.min(maxSpan, minLot + s2 * 24);
 
-      // Pick district-authentic architectural archetype (0..10 — includes Real Residential Houses, Villas, Balcony Apartments & Malls!)
+      // Strict real-world urban zoning across 15 architectural archetypes (0..14)!
+      // Archetype 8 (Detached Coastal Villa) ONLY exists on the dedicated West Coastal Beachfront (x < -2100)!
       let archetype = 0;
       let h = 50;
       if (district === 'financial') {
-        // Sloped-Crown (0), Jin Mao Pagoda (1), Octagonal Glass (2), Podium+Tower (3), Twin-Slab (5), Glass Mall Atrium (10)
-        archetype = sArch < 0.22 ? 0 : sArch < 0.44 ? 1 : sArch < 0.64 ? 2 : sArch < 0.80 ? 3 : sArch < 0.90 ? 5 : 10;
-        h = archetype === 10 ? (22 + s3 * 16) : (92 + s3 * 165);
-      } else if (district === 'downtown') {
-        // Real Residential Houses/Villas (8), Balcony Apartments (9), Puxi Heritage (6), Mall Plaza (10), Podium+Tower (3), L-Courtyard (4), Sloped Modern (0)
+        // Sloped IFC (0), Jin Mao Art-Deco (1), Diagrid Octagon (2), Podium+Tower (3), Twin-Slab Arch (5), Glass Mall (10), X-Truss Exoskeleton (11), Brutalist Megatower (12)
         archetype =
-          sArch < 0.18 ? 8 :
-          sArch < 0.36 ? 9 :
-          sArch < 0.54 ? 6 :
-          sArch < 0.64 ? 10 :
-          sArch < 0.78 ? 3 :
-          sArch < 0.90 ? 4 : 0;
-        h = archetype === 8 ? (7.5 + s3 * 3.5)
-          : archetype === 9 ? (18 + s3 * 16)
-          : archetype === 10 ? (18 + s3 * 12)
-          : archetype === 6 ? (22 + s3 * 24)
-          : (38 + s3 * 76);
+          sArch < 0.14 ? 0 :
+          sArch < 0.28 ? 1 :
+          sArch < 0.44 ? 2 :
+          sArch < 0.58 ? 3 :
+          sArch < 0.70 ? 5 :
+          sArch < 0.78 ? 10 :
+          sArch < 0.90 ? 11 : 12;
+        h = archetype === 10 ? (24 + s3 * 18) : (96 + s3 * 175);
+      } else if (district === 'downtown') {
+        // ZERO SUBURBAN HOUSES! Shinjuku Stacked Neon (13), Cyber Brutalist Megablock (12), X-Truss Tower (11), Terraced Sky-Garden/Deck (14), Modern Urban High-Rise (9), Bund/Puxi Heritage (6), Glass Atrium Mall (10), Podium+Tower (3), L-Courtyard (4), Sloped Modern (0)
+        archetype =
+          sArch < 0.20 ? 13 :
+          sArch < 0.34 ? 12 :
+          sArch < 0.46 ? 9 :
+          sArch < 0.56 ? 10 :
+          sArch < 0.66 ? 14 :
+          sArch < 0.75 ? 3 :
+          sArch < 0.83 ? 11 :
+          sArch < 0.90 ? 6 :
+          sArch < 0.95 ? 4 : 0;
+        h = archetype === 13 ? (20 + s3 * 28)
+          : archetype === 14 ? (18 + s3 * 22)
+          : archetype === 10 ? (20 + s3 * 16)
+          : archetype === 6  ? (22 + s3 * 22)
+          : archetype === 9  ? (26 + s3 * 28)
+          : archetype === 12 ? (52 + s3 * 74)
+          : (44 + s3 * 84);
       } else if (district === 'industrial') {
-        // Sawtooth Factories (7), Cylindrical Silos (2), Brick Worker Townhouses (8), Service Blocks (4)
-        archetype = sArch < 0.48 ? 7 : sArch < 0.72 ? 2 : sArch < 0.86 ? 8 : 4;
-        h = archetype === 8 ? (7.5 + s3 * 3.0) : archetype === 7 ? (13 + s3 * 16) : (18 + s3 * 24);
+        // ZERO SUBURBAN HOUSES! Sawtooth Factories (7), Cylindrical Refinery Silos (2), Brutalist Cargo Depot (12), Industrial Service Block (4)
+        archetype = sArch < 0.48 ? 7 : sArch < 0.74 ? 2 : sArch < 0.88 ? 12 : 4;
+        h = archetype === 7 ? (14 + s3 * 18) : archetype === 12 ? (22 + s3 * 22) : (18 + s3 * 26);
       } else if (district === 'waterfront') {
-        // Coastal Beachfront Villas/Houses (8), Balcony Marina Apartments (9), Bund Heritage (6), Podium Towers (3), Octagonal (2)
-        archetype = sArch < 0.28 ? 8 : sArch < 0.50 ? 9 : sArch < 0.68 ? 6 : sArch < 0.84 ? 3 : 2;
-        h = archetype === 8 ? (7.2 + s3 * 3.8)
-          : archetype === 9 ? (16 + s3 * 18)
-          : archetype === 6 ? (22 + s3 * 24)
-          : (40 + s3 * 70);
+        // Dedicated Coastal Beachfront Villa Neighborhood ONLY at x < -2100! Inner Waterfront = Marina Towers, Bund Heritage, Diagrid Hotels & Glass Plazas!
+        const isBeachNeighborhood = px < -2100 && pz > -1600 && pz < 2100;
+        if (isBeachNeighborhood && sArch < 0.55) {
+          archetype = 8;
+          h = 7.4 + s3 * 3.8;
+        } else {
+          archetype =
+            sArch < 0.22 ? 6 :
+            sArch < 0.42 ? 9 :
+            sArch < 0.60 ? 2 :
+            sArch < 0.76 ? 3 :
+            sArch < 0.88 ? 14 : 11;
+          h = archetype === 6 ? (22 + s3 * 24)
+            : archetype === 9 ? (24 + s3 * 26)
+            : archetype === 14 ? (20 + s3 * 22)
+            : (46 + s3 * 82);
+        }
       } else if (district === 'lockdown') {
-        // Brutalist Monoliths (0), Stepped Fortress Bunkers (1), Security Compounds (4)
-        archetype = sArch < 0.40 ? 0 : sArch < 0.75 ? 1 : 4;
-        h = 38 + s3 * 72;
+        // Brutalist Monoliths (12), Stepped Fortress Bunkers (1), Sloped Citadels (0), X-Truss Security Towers (11)
+        archetype = sArch < 0.36 ? 12 : sArch < 0.64 ? 1 : sArch < 0.84 ? 0 : 11;
+        h = 44 + s3 * 86;
       } else {
-        // Expressway Suburbs: Detached Houses (8), Balcony Apartments (9), Glass Mall (10), Corporate Towers (0, 2, 3)
-        archetype = sArch < 0.24 ? 8 : sArch < 0.44 ? 9 : sArch < 0.58 ? 10 : sArch < 0.76 ? 0 : sArch < 0.90 ? 2 : 3;
-        h = archetype === 8 ? (7.2 + s3 * 3.6) : archetype === 9 ? (16 + s3 * 16) : archetype === 10 ? (18 + s3 * 14) : (34 + s3 * 64);
+        // Expressway Corridor: Corporate Glass Parks, Modern High-Rises, Shopping Plazas & Terraced Offices (zero stray shacks!)
+        archetype =
+          sArch < 0.22 ? 9 :
+          sArch < 0.40 ? 10 :
+          sArch < 0.56 ? 0 :
+          sArch < 0.72 ? 2 :
+          sArch < 0.86 ? 3 : 14;
+        h = archetype === 10 ? (20 + s3 * 16) : archetype === 9 ? (22 + s3 * 24) : (38 + s3 * 72);
       }
 
       lots.push({ x: px, z: pz, w, d, h, district, archetype, seed });
@@ -341,10 +384,22 @@ export function towerShaftFor(b: BuildingLot): TowerShaft | null {
     return { x: b.x, z: b.z, w: b.w, d: b.d, yBase: 0, yTop: b.h, flatRoof: false };
   }
   if (b.archetype === 9) {
-    return { x: b.x, z: b.z, w: b.w * 0.92, d: b.d * 0.92, yBase: 0, yTop: b.h, flatRoof: false };
+    return { x: b.x, z: b.z, w: b.w * 0.92, d: b.d * 0.92, yBase: 0, yTop: b.h, flatRoof: b.district === 'downtown' || b.district === 'financial' };
   }
   if (b.archetype === 10) {
     return { x: b.x, z: b.z, w: b.w * 0.74, d: b.d * 0.74, yBase: b.h * 0.62, yTop: b.h, flatRoof: false };
+  }
+  if (b.archetype === 11) {
+    return { x: b.x, z: b.z, w: b.w * 0.88, d: b.d * 0.88, yBase: 0, yTop: b.h, flatRoof: true };
+  }
+  if (b.archetype === 12) {
+    return { x: b.x, z: b.z, w: b.w * 0.96, d: b.d * 0.96, yBase: b.h * 0.26, yTop: b.h, flatRoof: true };
+  }
+  if (b.archetype === 13) {
+    return { x: b.x, z: b.z, w: b.w * 0.94, d: b.d * 0.94, yBase: 0, yTop: b.h, flatRoof: true };
+  }
+  if (b.archetype === 14) {
+    return { x: b.x, z: b.z, w: b.w * 0.72, d: b.d * 0.72, yBase: b.h * 0.48, yTop: b.h, flatRoof: true };
   }
   return null;
 }
@@ -421,13 +476,14 @@ export function buildBuildingChunk(
   const colliders: Aabb[] = [];
 
   const facadeBuilders: Partial<Record<DistrictId, ArchBuilder>> = {};
+  const archBuilders: Partial<Record<FacadeStyleId, ArchBuilder>> = {};
   const stoneB = new ArchBuilder(false);    // Bund / Puxi heritage limestone & granite podiums!
-  const brickB = new ArchBuilder(false);    // Real Poly Haven brick walls for houses & apartments!
-  const plasterB = new ArchBuilder(false);  // Real Poly Haven cream/terracotta villa stucco walls!
-  const tileRoofB = new ArchBuilder(false); // Real pitched terracotta shingle roofs on houses/villas!
+  const brickB = new ArchBuilder(false);    // Real Poly Haven brick walls for industrial & coastal villas!
+  const plasterB = new ArchBuilder(false);  // Real Poly Haven villa stucco walls!
+  const tileRoofB = new ArchBuilder(false); // Real pitched terracotta shingle roofs on coastal villas!
   const roofB = new ArchBuilder(false);     // Rooftops, parapets, HVAC, pitched factory roofs
-  const metalB = new ArchBuilder(false);    // Steel frames, spires, industrial stacks, silos
-  const ledB = new ArchBuilder(false);      // Towering cyberpunk pixel-LED matrix facade walls
+  const metalB = new ArchBuilder(false);    // Steel frames, X-truss exoskeletons, spires, stacks
+  const ledB = new ArchBuilder(false);      // Curated steel-framed cyberpunk pixel-LED media walls
   const neonB = new ArchBuilder(true);
   const panels = new ArchBuilder(true);
   const spills = new ArchBuilder(true);
@@ -440,6 +496,11 @@ export function buildBuildingChunk(
     if (!b) { b = new ArchBuilder(false); facadeBuilders[d] = b; }
     return b;
   };
+  const getArchFacade = (style: FacadeStyleId): ArchBuilder => {
+    let b = archBuilders[style];
+    if (!b) { b = new ArchBuilder(false); archBuilders[style] = b; }
+    return b;
+  };
 
   for (let i = 0; i < lots.length; i++) {
     const b = lots[i];
@@ -448,7 +509,30 @@ export function buildBuildingChunk(
       minZ: b.z - b.d * 0.5, maxZ: b.z + b.d * 0.5,
     });
 
-    const fb = getFacade(b.district);
+    // Pick genuinely varied PBR architectural facade material per building (12 distinct families — ZERO clone towers!)
+    const pickArchStyle = (): FacadeStyleId | null => {
+      if (b.district === 'industrial' || b.district === 'lockdown') {
+        return b.archetype === 12 ? 'cyber_brutalist' : null;
+      }
+      if (b.archetype === 1) return 'artdeco_bronze';
+      if (b.archetype === 2) return 'diagrid_glass';
+      if (b.archetype === 10) return 'glass_atrium';
+      if (b.archetype === 12) return 'cyber_brutalist';
+      if (b.archetype === 13) return 'shinjuku_neon';
+      if (b.archetype === 9) return 'modern_residential';
+      if (b.archetype === 11) return hash01(b.seed * 59.3) < 0.5 ? 'corporate_smoked' : 'diagrid_glass';
+      if (b.archetype === 14) return hash01(b.seed * 67.1) < 0.5 ? 'white_futuristic' : 'glass_atrium';
+      const r = hash01(b.seed * 173.9);
+      if (b.district === 'financial') {
+        return r < 0.28 ? 'corporate_smoked' : r < 0.54 ? 'diagrid_glass' : r < 0.78 ? 'white_futuristic' : 'artdeco_bronze';
+      }
+      if (b.district === 'downtown') {
+        return r < 0.30 ? 'shinjuku_neon' : r < 0.55 ? 'corporate_smoked' : r < 0.78 ? 'white_futuristic' : 'modern_residential';
+      }
+      return r < 0.35 ? 'white_futuristic' : r < 0.70 ? 'corporate_smoked' : 'modern_residential';
+    };
+    const archStyle = pickArchStyle();
+    const fb = archStyle ? getArchFacade(archStyle) : getFacade(b.district);
     const facadeStart = fb.uv.length;
     const dInfo = DISTRICTS[b.district];
     const uvScale = b.district === 'financial' ? 30 : b.district === 'industrial' ? 24 : 26;
@@ -626,37 +710,94 @@ export function buildBuildingChunk(
       brickB.box(b.x - yw, wallHeight/2, b.z, 0.45, wallHeight, b.d * 1.04);
       brickB.box(b.x + yw, wallHeight/2, b.z, 0.45, wallHeight, b.d * 1.04);
     } else if (b.archetype === 9) {
-      // 10. SHANGHAI RESIDENTIAL APARTMENT BLOCK WITH 3D BALCONIES & TILED ROOF (4-7 stories!)
-      const wallB = hash01(b.seed * 41.9) < 0.5 ? brickB : plasterB;
-      wallB.walls(b.x, 0, b.z, b.w * 0.92, b.h, b.d * 0.92, 12);
-      tileRoofB.gableRoof(b.x, b.h, b.z, b.w * 0.98, b.d * 0.98, 3.6);
-      // Protruding 3D concrete floor balconies + warm apartment window strips on every floor!
-      const floors = Math.max(3, Math.min(6, Math.floor(b.h / 4.6)));
+      // 10. MODERN URBAN HIGH-RISE APARTMENT TOWER WITH 3D BALCONIES (flat modern penthouse in Downtown/Financial!)
+      const isUrbanCore = b.district === 'downtown' || b.district === 'financial';
+      const wallB = isUrbanCore ? fb : (hash01(b.seed * 41.9) < 0.5 ? fb : plasterB);
+      wallB.walls(b.x, 0, b.z, b.w * 0.92, b.h, b.d * 0.92, 22);
+      if (isUrbanCore) {
+        roofB.rooftopDetail(b.x, b.h, b.z, b.w * 0.92, b.d * 0.92, b.seed);
+      } else {
+        tileRoofB.gableRoof(b.x, b.h, b.z, b.w * 0.98, b.d * 0.98, 3.6);
+      }
+      // Protruding 3D concrete floor balconies + dark glass balustrades
+      const floors = Math.max(3, Math.min(6, Math.floor(b.h / 5.4)));
       for (let fl = 1; fl <= floors; fl++) {
         const fy = fl * (b.h / (floors + 0.6));
         for (const s of [-1, 1]) {
-          roofB.box(b.x, fy, b.z + s * (b.d * 0.46 + 0.85), b.w * 0.76, 0.35, 1.7);
-          metalB.box(b.x, fy + 0.65, b.z + s * (b.d * 0.46 + 1.65), b.w * 0.76, 0.9, 0.14);
-          for (let wi = -1; wi <= 1; wi++) {
-            const pane = Math.floor(hash01(b.seed*17 + fl*13 + wi*7 + s)*4);
-            panel(panels, b.x+wi*b.w*.24, fy+1.53, b.z+s*(b.d*.46+.045),
-              0, s, b.w*.18, 2.27, 'window', pane, .87);
-            panel(panels, b.x+s*(b.w*.46+.045), fy+1.53, b.z+wi*b.d*.25,
-              s, 0, b.d*.16, 2.1, 'window', (pane+fl)%4, .89);
-          }
+          roofB.box(b.x, fy, b.z + s * (b.d * 0.46 + 0.75), b.w * 0.72, 0.32, 1.5);
+          metalB.box(b.x, fy + 0.60, b.z + s * (b.d * 0.46 + 1.48), b.w * 0.72, 0.85, 0.12);
         }
       }
-    } else {
-      // 11. MODERN GLASS SHOPPING MALL & TERRACED COMMERCIAL ATRIUM PLAZA
+    } else if (b.archetype === 10) {
+      // 11. MODERN GLASS ATRIUM SHOPPING MALL & COMMERCIAL PLAZA
       const baseH = b.h * 0.62;
-      stoneB.walls(b.x, 0, b.z, b.w, baseH, b.d, 18);
+      getArchFacade('glass_atrium').walls(b.x, 0, b.z, b.w, baseH, b.d, 20);
       fb.walls(b.x, baseH, b.z, b.w * 0.74, b.h - baseH, b.d * 0.74, 22);
-      // Grand cantilevered glass/steel mall entrance canopy + warm storefront strip
       metalB.box(b.x, 5.2, b.z + b.d * 0.5 + 2.4, b.w * 0.62, 0.55, 4.8);
-      neonB.box(b.x, 4.85, b.z + b.d * 0.5 + 4.7, b.w * 0.60, 0.28, 0.22, 0.24, 0.90, 1.05);
-
-      // Rooftop glass skylight dome ridge
-      tileRoofB.gableRoof(b.x, b.h, b.z, b.w * 0.52, b.d * 0.52, 4.5);
+      neonB.box(b.x, 4.85, b.z + b.d * 0.5 + 4.7, b.w * 0.60, 0.24, 0.20, 0.20, 0.92, 1.15);
+      roofB.rooftopDetail(b.x, b.h, b.z, b.w * 0.74, b.d * 0.74, b.seed);
+    } else if (b.archetype === 11) {
+      // 12. EXTERNAL STEEL X-TRUSS EXOSKELETON SKYSCRAPER (Bank of China / HSBC Hong Kong iconic silhouette!)
+      const sw = b.w * 0.88, sd = b.d * 0.88;
+      fb.walls(b.x, 0, b.z, sw, b.h, sd, uvScale);
+      roofB.rooftopDetail(b.x, b.h, b.z, sw, sd, b.seed);
+      // Heavy exterior vertical corner mega-columns + periodic horizontal truss belt rings!
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          metalB.box(b.x + sx * (sw * 0.5 + 0.35), b.h * 0.5, b.z + sz * (sd * 0.5 + 0.35), 1.1, b.h + 1.5, 1.1);
+        }
+      }
+      const belts = Math.max(3, Math.min(7, Math.floor(b.h / 24)));
+      for (let k = 1; k <= belts; k++) {
+        const by = (k / (belts + 0.4)) * b.h;
+        metalB.box(b.x, by, b.z + sd * 0.5 + 0.32, sw + 1.2, 1.1, 0.75);
+        metalB.box(b.x, by, b.z - sd * 0.5 - 0.32, sw + 1.2, 1.1, 0.75);
+        metalB.box(b.x + sw * 0.5 + 0.32, by, b.z, 0.75, 1.1, sd + 1.2);
+        metalB.box(b.x - sw * 0.5 - 0.32, by, b.z, 0.75, 1.1, sd + 1.2);
+      }
+    } else if (b.archetype === 12) {
+      // 13. CYBERPUNK 2077 CANTILEVERED BRUTALIST MEGABUILDING (sloped armored base + massive overhanging block + glowing core!)
+      const baseH = b.h * 0.26;
+      stoneB.walls(b.x, 0, b.z, b.w * 0.84, baseH, b.d * 0.84, 18);
+      // Cantilevered upper megablock wider than its armored base!
+      const mw = b.w * 0.96, md = b.d * 0.96;
+      fb.walls(b.x, baseH, b.z, mw, b.h - baseH, md, 26);
+      roofB.box(b.x, baseH + 0.4, b.z, mw + 0.8, 0.9, md + 0.8);
+      roofB.rooftopDetail(b.x, b.h, b.z, mw, md, b.seed);
+      // Bold vertical exposed exterior elevator core spine + acid-yellow/cyan megabuilding number band!
+      metalB.box(b.x, b.h * 0.55, b.z + md * 0.5 + 0.55, mw * 0.22, b.h * 0.86, 1.1);
+      tmpC.setHex(b.district === 'lockdown' ? 0xff2842 : hash01(b.seed * 73.1) < 0.5 ? 0xf5d028 : 0xff2bd6);
+      neonB.box(b.x, baseH + 1.1, b.z + md * 0.5 + 0.32, mw * 0.88, 0.45, 0.24, tmpC.r * 1.5, tmpC.g * 1.5, tmpC.b * 1.5);
+      neonB.box(b.x, baseH + 1.1, b.z - md * 0.5 - 0.32, mw * 0.88, 0.45, 0.24, tmpC.r * 1.5, tmpC.g * 1.5, tmpC.b * 1.5);
+    } else if (b.archetype === 13) {
+      // 14. SHINJUKU / PUXI STACKED MULTI-STORY NEON COMMERCIAL BLOCK (recessed arcade + cantilevered commercial floors + rooftop cage!)
+      const sw = b.w * 0.94, sd = b.d * 0.94;
+      fb.walls(b.x, 0, b.z, sw, b.h, sd, 20);
+      roofB.rooftopDetail(b.x, b.h, b.z, sw, sd, b.seed);
+      // Projecting 2nd-floor & 4th-floor commercial signage ledges wrapping the building cleanly
+      const ledgeCount = b.h > 28 ? 2 : 1;
+      for (let li = 1; li <= ledgeCount; li++) {
+        const ly = li * 9.5;
+        if (ly >= b.h - 4) break;
+        metalB.box(b.x, ly, b.z, sw + 1.1, 0.48, sd + 1.1);
+        tmpC.setHex(li === 1 ? 0xff3bd8 : 0x00f0ff);
+        neonB.box(b.x, ly + 0.12, b.z + sd * 0.5 + 0.58, sw * 0.92, 0.22, 0.16, tmpC.r * 1.55, tmpC.g * 1.55, tmpC.b * 1.55);
+        neonB.box(b.x, ly + 0.12, b.z - sd * 0.5 - 0.58, sw * 0.92, 0.22, 0.16, tmpC.r * 1.55, tmpC.g * 1.55, tmpC.b * 1.55);
+        neonB.box(b.x + sw * 0.5 + 0.58, ly + 0.12, b.z, 0.16, 0.22, sd * 0.92, tmpC.r * 1.55, tmpC.g * 1.55, tmpC.b * 1.55);
+        neonB.box(b.x - sw * 0.5 - 0.58, ly + 0.12, b.z, 0.16, 0.22, sd * 0.92, tmpC.r * 1.55, tmpC.g * 1.55, tmpC.b * 1.55);
+      }
+    } else {
+      // 15. STEPPED CASCADING SKY-GARDEN & CYBER TERRACED MID-RISE (3 asymmetric setbacks with glowing horizontal terrace rails!)
+      const h1 = b.h * 0.48, h2 = b.h * 0.28, h3 = b.h * 0.24;
+      fb.walls(b.x, 0, b.z, b.w, h1, b.d, 22);
+      roofB.box(b.x, h1 + 0.3, b.z, b.w + 0.5, 0.6, b.d + 0.5);
+      fb.walls(b.x, h1, b.z, b.w * 0.84, h2, b.d * 0.84, 22);
+      roofB.box(b.x, h1 + h2 + 0.3, b.z, b.w * 0.86, 0.6, b.d * 0.86);
+      fb.walls(b.x, h1 + h2, b.z, b.w * 0.72, h3, b.d * 0.72, 22);
+      roofB.rooftopDetail(b.x, b.h, b.z, b.w * 0.72, b.d * 0.72, b.seed);
+      tmpC.setHex(0x00e8ff);
+      neonB.box(b.x, h1 + 0.62, b.z + b.d * 0.5 + 0.12, b.w * 0.94, 0.20, 0.16, tmpC.r * 1.4, tmpC.g * 1.4, tmpC.b * 1.4);
+      neonB.box(b.x, h1 + 0.62, b.z - b.d * 0.5 - 0.12, b.w * 0.94, 0.20, 0.16, tmpC.r * 1.4, tmpC.g * 1.4, tmpC.b * 1.4);
     }
 
     // Stagger occupancy between towers by whole floors and window bays.
@@ -690,6 +831,32 @@ export function buildBuildingChunk(
       const topH = shaft.yTop - 0.5;
       const rise = topH - base;
       const glow = b.h > 55 ? 1.55 : 1.32;
+      // Physical 3D Architectural Relief: Corner Steel Curtain-Wall Piers, Mid-Bay Vertical Fins & Sky-Lobby Collar!
+      if (rise > 14 && b.h > 42 && shaft.w > 11 && shaft.d > 11) {
+        const finH = shaft.yTop - shaft.yBase;
+        const finMid = shaft.yBase + finH * 0.5;
+        // 4 structural corner steel piers projecting out from the glass curtain wall
+        for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]] as [number, number][]) {
+          metalB.box(shaft.x + sx * (shaft.w * 0.5 + 0.14), finMid, shaft.z + sz * (shaft.d * 0.5 + 0.14), 0.72, finH, 0.72);
+        }
+        // Mid-face vertical architectural mullions on wider skyscraper facades (breaks flat box silhouette!)
+        if (shaft.w >= 18) {
+          for (const sz of [-1, 1]) {
+            metalB.box(shaft.x, finMid, shaft.z + sz * (shaft.d * 0.5 + 0.18), 0.65, finH, 0.68);
+          }
+        }
+        if (shaft.d >= 18) {
+          for (const sx of [-1, 1]) {
+            metalB.box(shaft.x + sx * (shaft.w * 0.5 + 0.18), finMid, shaft.z, 0.68, finH, 0.65);
+          }
+        }
+        // Mechanical Sky-Lobby projecting dark-steel cornice notch at ~58% tower height on tall skyscrapers
+        if (b.h > 62) {
+          const mechY = shaft.yBase + finH * 0.58;
+          metalB.box(shaft.x, mechY, shaft.z, shaft.w + 1.1, 2.2, shaft.d + 1.1);
+        }
+      }
+
       // Full-height glowing vertical corner strips mounted directly on actual shaft corners!
       if (rise > 6) {
         const allFour = b.h > 44 && hash01(b.seed * 61.1) < 0.55;
@@ -731,7 +898,67 @@ export function buildBuildingChunk(
         const dx = road.x - b.x, dz = road.z - b.z;
         const nx = Math.abs(dx) > Math.abs(dz) ? Math.sign(dx) : 0;
         const nz = nx ? 0 : Math.sign(dz);
-        if (nx || nz) storefront(b, nx, nz, panels, metalB, neonB, spills);
+        if (nx || nz) {
+          storefront(b, nx, nz, panels, metalB, neonB, spills);
+          // 3D Ground-Floor Grand Entrance Canopy & Colonnade Piers anchoring tall skyscrapers onto the sidewalk!
+          if (b.h > 36 && (b.district === 'financial' || b.district === 'downtown' || b.district === 'waterfront')) {
+            const span = nx ? b.d : b.w;
+            const depth = nx ? b.w : b.d;
+            const canW = Math.min(span * 0.72, 18.0);
+            const canD = 3.2;
+            const canH = 5.4;
+            const cx0 = b.x + nx * (depth * 0.5 + canD * 0.5 - 0.15);
+            const cz0 = b.z + nz * (depth * 0.5 + canD * 0.5 - 0.15);
+            // Cantilevered dark-steel entrance canopy roof slab
+            metalB.box(cx0, canH, cz0, nx ? canD : canW, 0.55, nx ? canW : canD);
+            // Recessed subtle warm-white / cyan under-canopy architectural light strip
+            tmpC.setHex(b.district === 'financial' ? 0x8ce8ff : b.district === 'waterfront' ? 0xffe0a8 : 0xff7ce2);
+            neonB.box(
+              b.x + nx * (depth * 0.5 + canD - 0.35), canH - 0.32, b.z + nz * (depth * 0.5 + canD - 0.35),
+              nx ? 0.18 : canW * 0.90, 0.14, nx ? canW * 0.90 : 0.18,
+              tmpC.r * 1.15, tmpC.g * 1.15, tmpC.b * 1.15
+            );
+            // 4 Physical 3D colonnade piers grounding the skyscraper facade into the sidewalk!
+            const colOut = depth * 0.5 + canD - 0.55;
+            const colStep = canW * 0.30;
+            for (const f of [-1.5, -0.5, 0.5, 1.5]) {
+              const px = b.x + nx * colOut + nz * (f * colStep);
+              const pz = b.z + nz * colOut - nx * (f * colStep);
+              metalB.box(px, canH * 0.5, pz, 0.62, canH, 0.62);
+            }
+          }
+
+          // Tokyo / Shanghai Perpendicular (90-degree) Vertical Neon Blade-Sign jutting out from building corner!
+          if ((b.district === 'downtown' || b.district === 'waterfront') &&
+              b.h > 28 && Math.hypot(dx, dz) < 46 && hash01(b.seed * 173.9) < 0.44) {
+            const span = nx ? b.d : b.w;
+            const depth = nx ? b.w : b.d;
+            const cornerSide = hash01(b.seed * 89.3) < 0.5 ? 1 : -1;
+            const bladeH = Math.min(13.5, Math.max(7.2, b.h * 0.24));
+            const bladeW = 1.9;
+            const yMid = 10.5 + hash01(b.seed * 53.7) * Math.min(12, b.h * 0.25);
+            // Mount projecting 2.4m perpendicularly out from the avenue-facing corner on twin steel L-brackets
+            const edgeT = (span * 0.5 - 1.2) * cornerSide;
+            const outDist = depth * 0.5 + 1.55;
+            const bx = b.x + nx * outDist + nz * edgeT;
+            const bz = b.z + nz * outDist - nx * edgeT;
+            // Twin steel mounting struts into building wall
+            for (const by of [yMid - bladeH * 0.34, yMid + bladeH * 0.34]) {
+              metalB.box(
+                b.x + nx * (depth * 0.5 + 0.85) + nz * edgeT, by,
+                b.z + nz * (depth * 0.5 + 0.85) - nx * edgeT,
+                nx ? 1.7 : 0.24, 0.24, nx ? 0.24 : 1.7
+              );
+            }
+            // Steel blade housing cabinet (perpendicular to wall so oncoming drivers read it straight-on!)
+            metalB.box(bx, yMid, bz, nx ? bladeW + 0.28 : 0.34, bladeH + 0.32, nx ? 0.34 : bladeW + 0.28);
+            const signTile = shopFor(b.district, b.seed * 613 + 17);
+            // Double-sided vertical neon kanji blade faces (normals perpendicular to wall = facing oncoming traffic!)
+            const bnx = nz, bnz = -nx;
+            panel(panels, bx + bnx * 0.20, yMid, bz + bnz * 0.20, bnx, bnz, bladeW, bladeH, 'blade', signTile, 1.65);
+            panel(panels, bx - bnx * 0.20, yMid, bz - bnz * 0.20, -bnx, -bnz, bladeW, bladeH, 'blade', signTile, 1.65);
+          }
+        }
         // Two additional faces at the corners of mixed-use downtown blocks.
         if (b.district === 'downtown' && (b.archetype === 8 || b.archetype === 9 || b.archetype === 10)) {
           for (const side of [-1, 1]) {
@@ -739,8 +966,8 @@ export function buildBuildingChunk(
           }
         }
 
-        // Curated, architecturally framed LED Media Wall ONLY on modern glass/podium towers facing wide avenues (ZERO random billboards!)
-        const validMediaTower = b.archetype === 0 || b.archetype === 3 || b.archetype === 10;
+        // Curated, architecturally framed LED Media Wall ONLY on modern glass/podium/megablock towers facing wide avenues (ZERO random billboards!)
+        const validMediaTower = b.archetype === 0 || b.archetype === 3 || b.archetype === 10 || b.archetype === 11 || b.archetype === 12;
         const onMajorAvenue = Math.hypot(dx, dz) < 44 && road.seg.width >= 18;
         if (shaft && validMediaTower && onMajorAvenue &&
             (b.district === 'downtown' || b.district === 'financial' || b.district === 'waterfront') &&
@@ -838,6 +1065,9 @@ export function buildBuildingChunk(
 
   for (const key of Object.keys(facadeBuilders) as DistrictId[]) {
     addBatch(facadeBuilders[key]!, mats.facadeMats[key]);
+  }
+  for (const style of Object.keys(archBuilders) as FacadeStyleId[]) {
+    addBatch(archBuilders[style]!, mats.archFacadeMats?.[style] ?? mats.facadeMats.downtown);
   }
   addBatch(stoneB, mats.heritageStoneMat);
   addBatch(brickB, mats.houseBrickMat);
@@ -940,10 +1170,11 @@ export function buildHeroLandmarks(
     const g = new THREE.Group();
     g.position.set(540, 0, -180);
     const TIERS = 18, tierH = 20.5;
+    const helixMat = mats.archFacadeMats?.diagrid_glass ?? mats.facadeMats.financial;
     for (let t = 0; t < TIERS; t++) {
       const f = t / (TIERS - 1);
       const w = 54 * (1 - f * 0.48), rot = t * 0.11;
-      const seg = new THREE.Mesh(new THREE.BoxGeometry(w, tierH - 0.5, w), mats.facadeMats.financial);
+      const seg = new THREE.Mesh(new THREE.BoxGeometry(w, tierH - 0.5, w), helixMat);
       seg.position.y = tierH * 0.5 + t * tierH; seg.rotation.y = rot;
       g.add(seg);
       if (t % 3 === 0) {
@@ -967,9 +1198,10 @@ export function buildHeroLandmarks(
   {
     const g = new THREE.Group();
     g.position.set(540, 0, 540);
-    const base = new THREE.Mesh(new THREE.BoxGeometry(52, 265, 36), mats.facadeMats.financial); base.position.y = 132.5;
-    const legL = new THREE.Mesh(new THREE.BoxGeometry(12, 86, 32), mats.facadeMats.financial); legL.position.set(-19, 308, 0);
-    const legR = new THREE.Mesh(new THREE.BoxGeometry(12, 86, 32), mats.facadeMats.financial); legR.position.set( 19, 308, 0);
+    const swfcMat = mats.archFacadeMats?.corporate_smoked ?? mats.facadeMats.financial;
+    const base = new THREE.Mesh(new THREE.BoxGeometry(52, 265, 36), swfcMat); base.position.y = 132.5;
+    const legL = new THREE.Mesh(new THREE.BoxGeometry(12, 86, 32), swfcMat); legL.position.set(-19, 308, 0);
+    const legR = new THREE.Mesh(new THREE.BoxGeometry(12, 86, 32), swfcMat); legR.position.set( 19, 308, 0);
     const topBridge = new THREE.Mesh(new THREE.BoxGeometry(50, 22, 30), mats.darkSteelMat); topBridge.position.y = 362;
     const pBot = new THREE.Mesh(new THREE.BoxGeometry(28, 1.3, 33), mats.neonCyan); pBot.position.y = 266;
     const pTop = new THREE.Mesh(new THREE.BoxGeometry(28, 1.3, 33), mats.neonCyan); pTop.position.y = 351;

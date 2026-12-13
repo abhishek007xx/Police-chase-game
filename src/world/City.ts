@@ -15,7 +15,7 @@ import { SpatialHash } from '../utils/SpatialHash';
 import { mergeStaticGroupByMaterial } from '../utils/MergeByMaterial';
 import { RoadGraph } from './RoadGraph';
 import {
-  CITY_START, CITY_DESTINATION, CITY_LANDMARKS, DISTRICTS,
+  CITY_START, CITY_DESTINATION, CITY_LANDMARKS, HERO_MEGATOWER_PADS, DISTRICTS,
   districtIdAt, districtInfoAt, riverCenterX, riverHalfWidth, isWaterAt,
 } from './Districts';
 import { EnvironmentMaterials } from './Materials';
@@ -62,6 +62,9 @@ export class City {
   private trapBarMesh: THREE.InstancedMesh | null = null;
   private aerialMesh: THREE.InstancedMesh | null = null;
   private aerialPods: { x: number; y: number; z: number; alongX: boolean; dir: number; speed: number }[] = [];
+  private skywayTrafficMesh: THREE.InstancedMesh | null = null;
+  private skywayCars: { x: number; y: number; z: number; minX: number; maxX: number; dir: number; speed: number }[] = [];
+  private gantrySpecs: { x: number; z: number; alongX: boolean; title: string; sub: string; bg: string; accent: string }[] = [];
 
   private animM4 = new THREE.Matrix4();
   private animQ = new THREE.Quaternion();
@@ -116,14 +119,139 @@ export class City {
     this.buildRepairBays();
     this.buildSpeedTraps();
 
+    // Pre-register all 8 architectural facade shaders so renderer.compileScene() compiles them once at boot (0 mid-drive hitches!)
+    const warmGeo = new THREE.PlaneGeometry(0.01, 0.01);
+    for (const mat of Object.values(this.materials.archFacadeMats)) {
+      const m = new THREE.Mesh(warmGeo, mat);
+      m.position.set(0, -80, 0);
+      m.matrixAutoUpdate = false;
+      m.updateMatrix();
+      this.group.add(m);
+    }
+
     // Synchronously warm up detailed chunks around the starting gateway so frame 1 is 100% rich!
     this.streamer.warmup(this.startPoint.x, this.startPoint.z);
 
-    // Async Blender 5.3.1 instanced city props (palms, rooftop masts, intersection traffic signals, shelters, kiosks, bollards!)
+    // Async Blender 5.3.1 instanced city props (palms, rooftop masts, hero crowns, street kit, elevated highways & hero megatowers!)
     this.loadBlenderCityProps();
+    this.loadBlenderHeroCrowns();
     this.loadBlenderStreetKit();
-    // Living high-altitude cyberpunk aerial traffic streams gliding across the 6x6 km skyline (1 draw call!)
+    this.loadBlenderElevatedHighways();
+    this.loadBlenderHeroMegatowers();
+    // Living high-altitude aerial traffic, elevated expressway traffic & glowing cat's-eye highway studs!
     this.buildAerialTraffic();
+    this.buildSkywayTraffic();
+    this.buildHighwayStuds();
+  }
+
+  private loadBlenderHeroCrowns(): void {
+    if (typeof window === 'undefined') return;
+    const loader = new GLTFLoader();
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const pos = new THREE.Vector3();
+    const sc = new THREE.Vector3();
+    const up = new THREE.Vector3(0, 1, 0);
+    const col = new THREE.Color();
+
+    const helipads: { x: number; y: number; z: number; rot: number; s: number }[] = [];
+    const sails:    { x: number; y: number; z: number; rot: number; s: number; hex: number }[] = [];
+    const domes:    { x: number; y: number; z: number; rot: number; s: number; hex: number }[] = [];
+    const tanks:    { x: number; y: number; z: number; rot: number; s: number; hex: number }[] = [];
+
+    const halfChunks = Math.ceil(EXTENT / CHUNK_SIZE);
+    for (let cx = -halfChunks; cx < halfChunks; cx++) {
+      for (let cz = -halfChunks; cz < halfChunks; cz++) {
+        const lots = computeChunkLots(cx, cz, this.graph);
+        for (let i = 0; i < lots.length; i++) {
+          const b = lots[i];
+          const shaft = towerShaftFor(b);
+          if (!shaft || !shaft.flatRoof) continue;
+          const extraCrown =
+            (b.district === 'downtown' || b.district === 'financial') && b.h > 38
+              ? 12 + hash01(b.seed * 83.9) * 18
+              : 0;
+          const roofY = shaft.yTop + extraCrown - 0.3;
+          const minSpan = Math.min(shaft.w, shaft.d) * (extraCrown > 0 ? 0.72 : 1.0);
+          const pick = hash01(b.seed * 193.7);
+          const rot = Math.floor(hash01(b.seed * 41.9) * 4) * (Math.PI * 0.5);
+
+          if (b.h > 75 && minSpan > 13 && pick < 0.24) {
+            sails.push({
+              x: shaft.x, y: roofY, z: shaft.z, rot, s: Math.min(1.3, minSpan / 15),
+              hex: b.district === 'financial' ? 0x00f0ff : 0xff2bd6,
+            });
+          } else if (b.h > 58 && minSpan > 14 && pick >= 0.24 && pick < 0.44) {
+            helipads.push({
+              x: shaft.x, y: roofY, z: shaft.z, rot, s: Math.min(1.1, minSpan / 17),
+            });
+          } else if (b.h > 48 && minSpan > 14 && pick >= 0.44 && pick < 0.60) {
+            domes.push({
+              x: shaft.x, y: roofY, z: shaft.z, rot, s: Math.min(1.1, minSpan / 17),
+              hex: b.district === 'waterfront' ? 0x38d8ff : 0xb45cff,
+            });
+          } else if (b.district === 'downtown' && b.h >= 20 && b.h <= 56 && minSpan > 11 && pick >= 0.60 && pick < 0.82) {
+            tanks.push({
+              x: shaft.x, y: roofY, z: shaft.z, rot, s: Math.min(1.05, minSpan / 14),
+              hex: pick < 0.71 ? 0xff3bd8 : 0x00f0ff,
+            });
+          }
+        }
+      }
+    }
+
+    loader.load('./models/cyber_hero_crowns.glb', (gltf) => {
+      const byName = new Map<string, THREE.BufferGeometry>();
+      gltf.scene.traverse((obj) => {
+        if (obj instanceof THREE.Mesh && obj.geometry) byName.set(obj.name, obj.geometry);
+      });
+      const steelMat = new THREE.MeshStandardMaterial({
+        color: 0x1a2334, metalness: 0.84, roughness: 0.28, envMapIntensity: 1.5,
+      });
+      const glassMat = new THREE.MeshPhysicalMaterial({
+        color: 0x102a46, metalness: 0.90, roughness: 0.08, clearcoat: 1.0, envMapIntensity: 2.0,
+      });
+      const cyanGlow = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.20, 1.85, 2.20) });
+      const instGlow = new THREE.MeshBasicMaterial({ color: 0xffffff });
+
+      const addInst = (
+        geoName: string,
+        mat: THREE.Material,
+        list: { x: number; y: number; z: number; rot: number; s: number; hex?: number }[],
+        useCol = false
+      ) => {
+        const geo = byName.get(geoName);
+        if (!geo || list.length === 0) return;
+        const inst = new THREE.InstancedMesh(geo, mat, list.length);
+        inst.layers.set(1);
+        if (useCol) inst.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(list.length * 3), 3);
+        for (let i = 0; i < list.length; i++) {
+          const it = list[i];
+          q.setFromAxisAngle(up, it.rot);
+          m4.compose(pos.set(it.x, it.y, it.z), q, sc.set(it.s, it.s, it.s));
+          inst.setMatrixAt(i, m4);
+          if (useCol && it.hex !== undefined) {
+            inst.setColorAt(i, col.setHex(it.hex).multiplyScalar(1.65));
+          }
+        }
+        inst.instanceMatrix.needsUpdate = true;
+        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+        inst.frustumCulled = false;
+        inst.matrixAutoUpdate = false;
+        inst.updateMatrix();
+        this.group.add(inst);
+      };
+
+      addInst('Helipad_Steel', steelMat, helipads);
+      addInst('Helipad_Glow', cyanGlow, helipads);
+      addInst('Sail_Steel', steelMat, sails);
+      addInst('Sail_Glow', instGlow, sails, true);
+      addInst('Dome_Steel', steelMat, domes);
+      addInst('Dome_Glass', glassMat, domes);
+      addInst('Dome_Glow', instGlow, domes, true);
+      addInst('Tank_Steel', steelMat, tanks);
+      addInst('Tank_Glow', instGlow, tanks, true);
+    }, undefined, () => { /* optional hero crowns */ });
   }
 
   private loadBlenderStreetKit(): void {
@@ -241,6 +369,7 @@ export class City {
         const geo = byName.get(geoName);
         if (!geo || items.length === 0) return;
         const inst = new THREE.InstancedMesh(geo, mat, items.length);
+        inst.layers.set(1);
         if (useCol) inst.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(items.length * 3), 3);
         for (let i = 0; i < items.length; i++) {
           const it = items[i];
@@ -272,11 +401,261 @@ export class City {
     }, undefined, () => { /* optional street kit */ });
   }
 
+  // ------------------------------------------------------------------
+  // Sculpted Blender 5.3.1 Elevated Double-Decker Expressways + Lattice Highway Portal Arches!
+  // 3 sweeping elevated expressway viaducts (y = 14.2m) + 16 cantilevered steel gantry arches!
+  // ------------------------------------------------------------------
+  private loadBlenderElevatedHighways(): void {
+    if (typeof window === 'undefined') return;
+    const loader = new GLTFLoader();
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const pos = new THREE.Vector3();
+    const sc = new THREE.Vector3(1, 1, 1);
+    const up = new THREE.Vector3(0, 1, 0);
+    const col = new THREE.Color();
+
+    // 3 Monumental E-W Elevated Expressways strictly on odd multiples of 180m (ZERO road/train/landmark overlap!)
+    const skyways: { z: number; minX: number; maxX: number; accent: number }[] = [
+      { z: -1980, minX: -2340, maxX: 1620, accent: 0x00e8ff }, // Puxi–Pudong South Crosstown Skyway (180m straight ahead of Start!)
+      { z:  -180, minX: -2340, maxX:  360, accent: 0xffaa32 }, // Pudong Financial Central Skyway (visible from Financial Core!)
+      { z:   900, minX: -2340, maxX: 1980, accent: 0x38a8ff }, // North Bund–Waterfront Elevated Expressway!
+    ];
+
+    const spans: { x: number; y: number; z: number; rot: number; hex: number }[] = [];
+    const pillars: { x: number; y: number; z: number; rot: number; hex: number }[] = [];
+    const pillarColliders: Aabb[] = [];
+
+    for (const sw of skyways) {
+      for (let x = sw.minX + 30; x < sw.maxX; x += 60) {
+        spans.push({ x, y: 14.2, z: sw.z, rot: 0, hex: sw.accent });
+      }
+      // Flared Y-pillars strictly at odd multiples of 180m (off every 360m road, skipping N-S metro at x=-1260 & river!)
+      for (let px = sw.minX; px <= sw.maxX; px += 360) {
+        if (Math.abs(px - (-1260)) < 40) continue;
+        if (isWaterAt(px, sw.z, 22)) continue;
+        pillars.push({ x: px, y: 0, z: sw.z, rot: 0, hex: sw.accent });
+        pillarColliders.push({ minX: px - 2.3, maxX: px + 2.3, minZ: sw.z - 2.4, maxZ: sw.z + 2.4 });
+      }
+      this.coveredZones.push({ minX: sw.minX, maxX: sw.maxX, minZ: sw.z - 10, maxZ: sw.z + 10 });
+    }
+    this.streamer.addGlobalColliders(pillarColliders);
+
+    loader.load('./models/cyber_highway_kit.glb', (gltf) => {
+      const geoByName = new Map<string, THREE.BufferGeometry>();
+      gltf.scene.traverse((obj) => {
+        const m = obj as THREE.Mesh;
+        if (m.isMesh && m.geometry) {
+          m.updateWorldMatrix(true, false);
+          const g = m.geometry.clone();
+          g.applyMatrix4(m.matrixWorld);
+          geoByName.set(m.name, g);
+        }
+      });
+
+      const concMat = new THREE.MeshStandardMaterial({
+        color: 0x343c4c, metalness: 0.16, roughness: 0.72, envMapIntensity: 0.55,
+      });
+      const steelMat = new THREE.MeshStandardMaterial({
+        color: 0x202736, metalness: 0.76, roughness: 0.34, envMapIntensity: 1.05,
+      });
+      const glassMat = new THREE.MeshStandardMaterial({
+        color: 0x244872, emissive: 0x0b1f38, emissiveIntensity: 0.38,
+        metalness: 0.85, roughness: 0.14, envMapIntensity: 1.35, transparent: true, opacity: 0.74,
+      });
+      const glowMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+
+      const addInst = (
+        name: string,
+        mat: THREE.Material,
+        items: { x: number; y: number; z: number; rot: number; hex: number }[],
+        useCol = false,
+        layer1Only = false
+      ) => {
+        const geo = geoByName.get(name);
+        if (!geo || items.length === 0) return;
+        const inst = new THREE.InstancedMesh(geo, mat, items.length);
+        if (layer1Only) inst.layers.set(1);
+        if (useCol) inst.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(items.length * 3), 3);
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i];
+          q.setFromAxisAngle(up, it.rot);
+          m4.compose(pos.set(it.x, it.y, it.z), q, sc);
+          inst.setMatrixAt(i, m4);
+          if (useCol) inst.setColorAt(i, col.setHex(it.hex).multiplyScalar(1.45));
+        }
+        inst.instanceMatrix.needsUpdate = true;
+        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+        inst.frustumCulled = false;
+        inst.matrixAutoUpdate = false;
+        inst.updateMatrix();
+        this.group.add(inst);
+      };
+
+      addInst('Highway_Span_Deck', concMat, spans);
+      addInst('Highway_Span_Glass', glassMat, spans, false, true);
+      addInst('Highway_Span_Glow', glowMat, spans, true);
+      addInst('Highway_YPillar_Conc', concMat, pillars);
+      addInst('Highway_YPillar_Glow', glowMat, pillars, true, true);
+
+      // Mount sculpted Blender truss portal arches on all 16 highway gantries!
+      // Blender Highway_Gantry spans Y (= Z in glTF Y-up) with road along X,
+      // so for N-S roads (alongX === false, road along Z) we rotate by +PI/2 so arch spans X!
+      const gantryItems = this.gantrySpecs.map((sp) => ({
+        x: sp.x, y: 0, z: sp.z,
+        rot: sp.alongX ? 0 : Math.PI * 0.5,
+        hex: parseInt(sp.accent.replace('#', ''), 16),
+      }));
+      addInst('Highway_Gantry_Steel', steelMat, gantryItems, false, true);
+      addInst('Highway_Gantry_Glow', glowMat, gantryItems, true, true);
+    }, undefined, () => { /* optional elevated highway kit */ });
+  }
+
+  // ------------------------------------------------------------------
+  // 5 Monumental Close-Up Sculpted Blender 5.3.1 Hero Megatowers along Main Boulevards!
+  // ------------------------------------------------------------------
+  private loadBlenderHeroMegatowers(): void {
+    if (typeof window === 'undefined') return;
+    const loader = new GLTFLoader();
+
+    // Register solid colliders immediately for all 5 Hero Megatower bases
+    const cols: Aabb[] = HERO_MEGATOWER_PADS.map((p) => ({
+      minX: p.x - 29, maxX: p.x + 29, minZ: p.z - 29, maxZ: p.z + 29,
+    }));
+    this.streamer.addGlobalColliders(cols);
+
+    loader.load('./models/cyber_hero_megatowers.glb', (gltf) => {
+      const geoByName = new Map<string, THREE.BufferGeometry>();
+      gltf.scene.traverse((obj) => {
+        const m = obj as THREE.Mesh;
+        if (m.isMesh && m.geometry) {
+          m.updateWorldMatrix(true, false);
+          const g = m.geometry.clone();
+          g.applyMatrix4(m.matrixWorld);
+          geoByName.set(m.name, g);
+        }
+      });
+
+      const prefixMap = { twister: 'Hero_Twister', portal: 'Hero_Portal', pagoda: 'Hero_Pagoda' } as const;
+      for (const pad of HERO_MEGATOWER_PADS) {
+        const pref = prefixMap[pad.kind];
+        const gBody = geoByName.get(`${pref}_Body`);
+        const gSteel = geoByName.get(`${pref}_Steel`);
+        const gGlow = geoByName.get(`${pref}_Glow`);
+        if (!gBody || !gSteel || !gGlow) continue;
+
+        const grp = new THREE.Group();
+        grp.position.set(pad.x, 0, pad.z);
+        grp.rotation.y = pad.rot;
+        const bodyMat = this.materials.archFacadeMats[pad.facade] ?? this.materials.facadeMats.financial;
+        const glowMat = new THREE.MeshBasicMaterial({ color: pad.accentHex });
+        grp.add(
+          new THREE.Mesh(gBody, bodyMat),
+          new THREE.Mesh(gSteel, this.materials.darkSteelMat),
+          new THREE.Mesh(gGlow, glowMat)
+        );
+        grp.matrixAutoUpdate = false;
+        grp.updateMatrix();
+        grp.traverse((ch) => { ch.matrixAutoUpdate = false; ch.updateMatrix(); });
+        this.group.add(grp);
+      }
+    }, undefined, () => { /* optional hero megatowers */ });
+  }
+
+  // ------------------------------------------------------------------
+  // Living Overhead Elevated Expressway Traffic Streams (Headlights + Crimson Taillights, 1 draw call!)
+  // ------------------------------------------------------------------
+  private buildSkywayTraffic(): void {
+    const lanes: { z: number; minX: number; maxX: number }[] = [
+      { z: -1980, minX: -2320, maxX: 1600 },
+      { z:  -180, minX: -2320, maxX:  340 },
+      { z:   900, minX: -2320, maxX: 1960 },
+    ];
+    const COUNT = 180;
+    const geo = new THREE.BoxGeometry(3.4, 0.42, 1.45);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const inst = new THREE.InstancedMesh(geo, mat, COUNT);
+    inst.layers.set(1);
+    inst.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(COUNT * 3), 3);
+    const c = new THREE.Color();
+
+    for (let i = 0; i < COUNT; i++) {
+      const ln = lanes[i % lanes.length];
+      const dir = (i & 1) === 0 ? 1 : -1;
+      const laneOff = dir > 0 ? -4.2 - (i % 2) * 2.4 : 4.2 + (i % 2) * 2.4;
+      const startX = ln.minX + hash01(i * 47.3 + 19) * (ln.maxX - ln.minX);
+      const speed = 34 + hash01(i * 29.1 + 7) * 24;
+      this.skywayCars.push({
+        x: startX, y: 16.55, z: ln.z + laneOff,
+        minX: ln.minX, maxX: ln.maxX, dir, speed,
+      });
+      // Warm white headlights vs glowing crimson taillights streaming overhead!
+      c.setHex(dir > 0 ? 0xe8f4ff : 0xff2842).multiplyScalar(1.65);
+      inst.setColorAt(i, c);
+    }
+    inst.instanceColor.needsUpdate = true;
+    inst.frustumCulled = false;
+    this.skywayTrafficMesh = inst;
+    this.group.add(inst);
+  }
+
+  // ------------------------------------------------------------------
+  // Glowing Cat's-Eye Highway Studs along Major 6-8 Lane Arterials (1 draw call, Layer 1!)
+  // ------------------------------------------------------------------
+  private buildHighwayStuds(): void {
+    const items: { x: number; y: number; z: number; rot: number; hex: number }[] = [];
+    for (let i = 0; i < this.graph.segments.length; i++) {
+      const seg = this.graph.segments[i];
+      if (seg.isBridge || seg.isTunnel || seg.width < 22 || seg.points.length !== 2) continue;
+      const p0 = seg.points[0], p1 = seg.points[1];
+      const dx = p1.x - p0.x, dz = p1.z - p0.z;
+      const len = Math.hypot(dx, dz);
+      if (len < 120) continue;
+      const ux = dx / len, uz = dz / len;
+      const rx = -uz, rz = ux;
+      const rot = Math.atan2(ux, uz);
+      const halfEdge = seg.width * 0.5 - 1.15;
+      const step = 26;
+      for (let d = 26; d <= len - 26; d += step) {
+        const bx = p0.x + ux * d, bz = p0.z + uz * d;
+        // Crisp warm amber center-divider cat's-eye reflector
+        items.push({ x: bx, y: 0.055, z: bz, rot, hex: 0xffb834 });
+        // Cool cyan/white shoulder studs on every alternate step for crisp high-speed lane framing
+        if (Math.round(d / step) % 2 === 0) {
+          items.push({ x: bx + rx * halfEdge, y: 0.055, z: bz + rz * halfEdge, rot, hex: 0x3ce6ff });
+          items.push({ x: bx - rx * halfEdge, y: 0.055, z: bz - rz * halfEdge, rot, hex: 0x3ce6ff });
+        }
+      }
+    }
+    if (items.length === 0) return;
+    const geo = new THREE.BoxGeometry(0.28, 0.07, 0.52);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const inst = new THREE.InstancedMesh(geo, mat, items.length);
+    inst.layers.set(1);
+    inst.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(items.length * 3), 3);
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), pos = new THREE.Vector3(), sc = new THREE.Vector3(1, 1, 1);
+    const up = new THREE.Vector3(0, 1, 0), col = new THREE.Color();
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      q.setFromAxisAngle(up, it.rot);
+      m4.compose(pos.set(it.x, it.y, it.z), q, sc);
+      inst.setMatrixAt(i, m4);
+      inst.setColorAt(i, col.setHex(it.hex).multiplyScalar(1.35));
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    inst.instanceColor.needsUpdate = true;
+    inst.frustumCulled = false;
+    inst.matrixAutoUpdate = false;
+    inst.updateMatrix();
+    this.group.add(inst);
+  }
+
   private buildAerialTraffic(): void {
     const COUNT = 180;
     const geo = new THREE.BoxGeometry(0.95, 0.42, 4.6);
     const mat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     const inst = new THREE.InstancedMesh(geo, mat, COUNT);
+    inst.layers.set(1);
     inst.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(COUNT * 3), 3);
     const palette = [0x00f0ff, 0xff2bd6, 0xffb834, 0x4aa8ff, 0xff3b5c];
     const c = new THREE.Color();
@@ -379,6 +758,7 @@ export class City {
             mat.roughness = 0.88;
           }
           const inst = new THREE.InstancedMesh(src.geometry, mat, palms.length);
+          inst.layers.set(1);
           for (let i = 0; i < palms.length; i++) {
             const p = palms[i];
             q.setFromAxisAngle(up, p.rot);
@@ -435,6 +815,7 @@ export class City {
                 color: 0x162030, metalness: 0.82, roughness: 0.36, envMapIntensity: 1.35,
               });
           const inst = new THREE.InstancedMesh(src.geometry, mat, roofs.length);
+          inst.layers.set(1);
           for (let i = 0; i < roofs.length; i++) {
             const r = roofs[i];
             q.setFromAxisAngle(up, r.rot);
@@ -547,44 +928,95 @@ export class City {
   }
 
   // ------------------------------------------------------------------
-  // 6 Illuminated Overhead Highway Direction Gantries guiding players across all 6 districts!
+  // 16 Illuminated Bilingual Overhead Highway Direction Gantries across all 6 districts!
+  // Paired with sculpted Blender cantilevered lattice steel portal arches (cyber_highway_kit.glb)!
   // ------------------------------------------------------------------
   private buildHighwayGantries(): void {
     const specs: { x: number; z: number; alongX: boolean; title: string; sub: string; bg: string; accent: string }[] = [
       {
-        x: -1800, z: -1800, alongX: false,
-        title: 'NEON DOWNTOWN  ↑  PUXI', sub: 'WATERFRONT NORTH  ·  FINANCIAL EAST',
-        bg: '#1c0c2b', accent: '#ff3bd8',
+        x: -1800, z: -1940, alongX: false,
+        title: 'S20  PUXI GRAND BLVD  ↑', sub: 'SKYWAY EXPRESSWAY 320M  ·  PUDONG EAST →',
+        bg: '#160b24', accent: '#ff3bd8',
+      },
+      {
+        x: -1800, z: -1260, alongX: false,
+        title: 'E1  NEON DOWNTOWN  ↑', sub: 'WATERFRONT NORTH  ·  HUANGPU BRIDGE →',
+        bg: '#160b24', accent: '#ff3bd8',
+      },
+      {
+        x: -1440, z: -1260, alongX: false,
+        title: 'S20  SHINJUKU CORRIDOR  ↑', sub: 'BUND WATERFRONT 2.1 KM  ·  FINANCIAL →',
+        bg: '#0c1c36', accent: '#00e8ff',
       },
       {
         x: -1260, z: -1440, alongX: true,
-        title: 'PUDONG FINANCIAL  →', sub: 'HUANGPU BRIDGE  ·  8-LANE BOULEVARD',
+        title: 'G2  PUDONG FINANCIAL  →', sub: 'HUANGPU BRIDGE  ·  8-LANE BOULEVARD',
         bg: '#09223c', accent: '#00f0ff',
       },
       {
-        x: 0, z: -180, alongX: false,
-        title: 'FINANCIAL CORE  ↑', sub: 'ORIENTAL PEARL  ·  SKYWAY EXPRESSWAY',
+        x: 0, z: -340, alongX: false,
+        title: 'G2  PUDONG FINANCIAL CORE  ↑', sub: 'ORIENTAL PEARL 500M  ·  SKYWAY EXPRESSWAY',
+        bg: '#081e3a', accent: '#18d8ff',
+      },
+      {
+        x: 0, z: 540, alongX: false,
+        title: 'G2  NORTH SKYWAY HUB  ↑', sub: 'EXPRESSWAY BELT  ·  LOCKDOWN EAST →',
+        bg: '#081e3a', accent: '#2ce0ff',
+      },
+      {
+        x: 360, z: -180, alongX: false,
+        title: 'E1  CENTURY AVENUE  ↑', sub: 'SHANGHAI HELIX  ·  FINANCIAL PLAZA',
         bg: '#081e3a', accent: '#18d8ff',
       },
       {
         x: -1800, z: 900, alongX: false,
-        title: 'HUANGPU WATERFRONT  ↑', sub: 'COASTAL HIGHWAY  ·  HARBOR PORT',
+        title: 'B1  HUANGPU WATERFRONT  ↑', sub: 'COASTAL HIGHWAY  ·  HARBOR PORT',
+        bg: '#0a2740', accent: '#34c4ff',
+      },
+      {
+        x: -1440, z: 1260, alongX: false,
+        title: 'B1  THE BUND PROMENADE  ↑', sub: 'MARINA BAY 1.2 KM  ·  SKYWAY EAST →',
         bg: '#0a2740', accent: '#34c4ff',
       },
       {
         x: 1260, z: 0, alongX: true,
-        title: 'EAST PORT INDUSTRIAL  →', sub: 'FREIGHT CORRIDOR  ·  NORTH TO LOCKDOWN',
+        title: 'P4  EAST PORT INDUSTRIAL  →', sub: 'FREIGHT CORRIDOR  ·  NORTH TO LOCKDOWN',
+        bg: '#26140a', accent: '#ff9632',
+      },
+      {
+        x: 1440, z: 40, alongX: false,
+        title: 'P4  REFINERY FREIGHTWAY  ↑', sub: 'PORT TERMINAL  ·  LOCKDOWN GATE 2.4 KM',
         bg: '#26140a', accent: '#ff9632',
       },
       {
         x: 1260, z: 1440, alongX: true,
-        title: 'LOCKDOWN ZONE  ⚠  →', sub: 'FINAL ESCAPE GATE  ·  MAXIMUM HEAT',
+        title: 'X9  LOCKDOWN ZONE  ⚠  →', sub: 'FINAL ESCAPE GATE  ·  MAXIMUM HEAT',
         bg: '#28070e', accent: '#ff243d',
       },
+      {
+        x: 1800, z: 1620, alongX: false,
+        title: 'X9  FINAL ESCAPE GATE  ⚠  ↑', sub: 'HEAVY INTERCEPTOR PERIMETER  ·  800M',
+        bg: '#28070e', accent: '#ff243d',
+      },
+      {
+        x: -180, z: 1440, alongX: true,
+        title: 'S1  NORTH SKYWAY BELT  →', sub: 'HIGH-SPEED EXPRESSWAY  ·  LOCKDOWN 2.3 KM',
+        bg: '#0a2038', accent: '#2ce0ff',
+      },
+      {
+        x: -1260, z: 720, alongX: true,
+        title: 'B1  WATERFRONT BRIDGE  →', sub: 'PUDONG FINANCIAL CORE  ·  EXPRESSWAY',
+        bg: '#0a2740', accent: '#34c4ff',
+      },
+      {
+        x: -1800, z: -540, alongX: false,
+        title: 'S20  DOWNTOWN NORTH  ↑', sub: 'HUANGPU WATERFRONT 1.1 KM  ·  METRO LINE',
+        bg: '#160b24', accent: '#ff3bd8',
+      },
     ];
+    this.gantrySpecs = specs;
 
-    const postOff = ROAD_HALF + 3.4;
-    const trussW = postOff * 2 + 1.8;
+    const postOff = ROAD_HALF + 3.6;
     const beamY = 12.2;
     const gantryCols: Aabb[] = [];
     const gantryRoot = new THREE.Group();
@@ -595,31 +1027,18 @@ export class City {
       if (sp.alongX) g.rotation.y = Math.PI / 2;
 
       for (const s of [-1, 1]) {
-        const leg = new THREE.Mesh(new THREE.BoxGeometry(1.0, beamY + 1.2, 1.0), this.materials.darkSteelMat);
-        leg.position.set(s * postOff, (beamY + 1.2) * 0.5, 0);
-        g.add(leg);
         const wx = sp.alongX ? sp.x : sp.x + s * postOff;
         const wz = sp.alongX ? sp.z - s * postOff : sp.z;
-        gantryCols.push({ minX: wx - 0.7, maxX: wx + 0.7, minZ: wz - 0.7, maxZ: wz + 0.7 });
+        gantryCols.push({ minX: wx - 0.9, maxX: wx + 0.9, minZ: wz - 0.9, maxZ: wz + 0.9 });
       }
-      const topC = new THREE.Mesh(new THREE.BoxGeometry(trussW, 0.55, 0.9), this.materials.darkSteelMat);
-      topC.position.y = beamY + 1.5;
-      const botC = new THREE.Mesh(new THREE.BoxGeometry(trussW, 0.55, 0.9), this.materials.darkSteelMat);
-      botC.position.y = beamY - 1.3;
-      const strip = new THREE.Mesh(
-        new THREE.BoxGeometry(trussW - 2.0, 0.20, 0.3),
-        new THREE.MeshBasicMaterial({ color: sp.accent })
-      );
-      strip.position.y = beamY - 1.65;
-
       const tex = this.materials.makeHighwaySignTexture(sp.title, sp.sub, sp.bg, sp.accent);
       const sm = new THREE.MeshBasicMaterial({ map: tex });
       const geo = new THREE.PlaneGeometry(18.5, 4.6);
-      const b1 = new THREE.Mesh(geo, sm); b1.position.set(0, beamY + 0.2, -0.6); b1.rotation.y = Math.PI;
-      const b2 = new THREE.Mesh(geo, sm); b2.position.set(0, beamY + 0.2,  0.6);
-      const back = new THREE.Mesh(new THREE.BoxGeometry(18.7, 4.8, 0.95), this.materials.darkSteelMat);
-      back.position.set(0, beamY + 0.2, 0);
-      g.add(topC, botC, strip, back, b1, b2);
+      const b1 = new THREE.Mesh(geo, sm); b1.position.set(0, beamY + 0.25, -0.68); b1.rotation.y = Math.PI;
+      const b2 = new THREE.Mesh(geo, sm); b2.position.set(0, beamY + 0.25,  0.68);
+      const back = new THREE.Mesh(new THREE.BoxGeometry(18.8, 4.9, 1.15), this.materials.darkSteelMat);
+      back.position.set(0, beamY + 0.25, 0);
+      g.add(back, b1, b2);
       gantryRoot.add(g);
     }
     mergeStaticGroupByMaterial(gantryRoot);
@@ -1214,6 +1633,20 @@ export class City {
         this.aerialMesh.setMatrixAt(i, m4);
       }
       this.aerialMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // Living overhead elevated expressway traffic (headlights + crimson taillights cruising 16.5m above the avenues!)
+    if (this.skywayTrafficMesh && dt > 0) {
+      const m4 = this.animM4, q = this.animQ.identity(), v = this.animV, sc = this.animS;
+      for (let i = 0; i < this.skywayCars.length; i++) {
+        const car = this.skywayCars[i];
+        car.x += car.dir * car.speed * dt;
+        if (car.x > car.maxX) car.x = car.minX;
+        else if (car.x < car.minX) car.x = car.maxX;
+        m4.compose(v.set(car.x, car.y, car.z), q, sc);
+        this.skywayTrafficMesh.setMatrixAt(i, m4);
+      }
+      this.skywayTrafficMesh.instanceMatrix.needsUpdate = true;
     }
   }
 

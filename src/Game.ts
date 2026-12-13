@@ -473,9 +473,25 @@ export class Game {
     this.audio.duckMusic();
 
     // snap the camera behind the car
+    this.snapCamera();
+  }
+
+  snapCamera(): void {
     const f = CAM_DEFS.CHASE;
-    this.camPos.set(this.player.x, f.height, this.player.z - f.dist);
-    this.camLook.set(this.player.x, 1, this.player.z + f.look);
+    const sx = Math.sin(this.player.heading);
+    const cz = Math.cos(this.player.heading);
+    this.camPos.set(
+      this.player.x - sx * f.dist,
+      this.player.y + f.height,
+      this.player.z - cz * f.dist
+    );
+    this.camLook.set(
+      this.player.x + sx * f.look,
+      this.player.y + 1,
+      this.player.z + cz * f.look
+    );
+    this.renderer.camera.position.copy(this.camPos);
+    this.renderer.camera.lookAt(this.camLook);
   }
 
   toMenu(): void {

@@ -66,7 +66,7 @@ export class TrainNetwork {
         }
       }
 
-      // Subtle edge safety parapet trim
+      // Subtle edge safety parapet trim + glowing architectural underside LED rail
       for (const s of [-1, 1]) {
         const edge = axis === 'x'
           ? new THREE.BoxGeometry(len, 0.65, 0.24)
@@ -77,6 +77,16 @@ export class TrainNetwork {
           axis === 'x' ? fixed + s * (width * 0.5 - 0.12) : mid
         );
         deckGeos.push(edge);
+
+        const bellyGlow = axis === 'x'
+          ? new THREE.BoxGeometry(len, 0.18, 0.16)
+          : new THREE.BoxGeometry(0.16, 0.18, len);
+        bellyGlow.translate(
+          axis === 'x' ? mid : fixed + s * (width * 0.46),
+          y - 1.48,
+          axis === 'x' ? fixed + s * (width * 0.46) : mid
+        );
+        accentGeos.push(bellyGlow);
       }
 
       // Concrete T-piers placed STRICTLY at block midpoints (odd multiples of 180m -> NEVER on 360m roads!)

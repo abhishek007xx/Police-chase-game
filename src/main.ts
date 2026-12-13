@@ -144,6 +144,7 @@ function boot(): void {
       game.player.y = game.city.groundHeightAt(x, z, 0);
       game.player.heading = heading;
       game.city.streamer.warmup(x, z);
+      game.snapCamera();
     },
   };
 

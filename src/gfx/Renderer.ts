@@ -193,7 +193,9 @@ export class Renderer {
       depthBuffer: true,
       stencilBuffer: false,
     });
-    this.mirrorCamera = new THREE.PerspectiveCamera(62, 1, 0.3, 1800);
+    this.camera.layers.enable(1);
+    this.mirrorCamera = new THREE.PerspectiveCamera(62, 1, 0.3, 850);
+    this.mirrorCamera.layers.set(0);
     this.mirrorUniforms = {
       uMirrorMap: { value: this.mirrorDummyTex },
       uMirrorMatrix: { value: new THREE.Matrix4() },
@@ -203,6 +205,7 @@ export class Renderer {
 
   compileScene(): void {
     this.renderer.compile(this.scene, this.camera);
+    this.renderer.compile(this.scene, this.mirrorCamera);
   }
 
   setQuality(q: number): void {
@@ -242,8 +245,8 @@ export class Renderer {
     this.renderer.setSize(rw, rh, false);
     this.composer.setPixelRatio(1);
     this.composer.setSize(rw, rh);
-    const mw = Math.max(256, Math.floor(rw * 0.45));
-    const mh = Math.max(144, Math.floor(rh * 0.45));
+    const mw = Math.max(256, Math.floor(rw * 0.40));
+    const mh = Math.max(144, Math.floor(rh * 0.40));
     this.mirrorTarget.setSize(mw, mh);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
