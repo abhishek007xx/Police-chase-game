@@ -29,12 +29,13 @@ export interface PoliceTypeDef {
   w: number; h: number; l: number;
 }
 export const POLICE_TYPES: Record<PoliceType, PoliceTypeDef> = {
-  SEDAN:       { r: 2.1, mass: 1.0,  health: 55,  accel: 17.5, top: 62, turn: 2.20, w: 2.3, h: 1.35, l: 5.0 },
-  INTERCEPTOR: { r: 2.0, mass: 1.0,  health: 50,  accel: 21.5, top: 73, turn: 2.30, w: 2.3, h: 1.15, l: 5.2 },
-  SUV:         { r: 2.4, mass: 1.8,  health: 115, accel: 14.5, top: 56, turn: 1.90, w: 2.7, h: 1.9,  l: 5.6 },
-  SUPER:       { r: 2.0, mass: 1.0,  health: 45,  accel: 25.0, top: 86, turn: 2.45, w: 2.4, h: 1.0,  l: 5.0 },
-  TRUCK:       { r: 3.0, mass: 3.2,  health: 210, accel: 12.5, top: 50, turn: 1.55, w: 3.2, h: 2.6,  l: 8.0 },
-  BIKE:        { r: 1.15, mass: 0.42, health: 28, accel: 25.5, top: 76, turn: 3.10, w: 0.92, h: 1.35, l: 2.45 },
+  // Tier 1 (Low-Level Beat Patrol) -> Tier 5 (Elite Cyber-Apex Hyper-Interceptor)
+  SEDAN:       { r: 2.1, mass: 0.95, health: 48,  accel: 16.5, top: 60, turn: 2.05, w: 2.3, h: 1.35, l: 5.0 },
+  BIKE:        { r: 1.15,mass: 0.42, health: 26,  accel: 27.0, top: 77, turn: 3.35, w: 0.92,h: 1.35, l: 2.45 },
+  SUV:         { r: 2.4, mass: 2.15, health: 138, accel: 15.2, top: 58, turn: 1.95, w: 2.7, h: 1.9,  l: 5.6 },
+  INTERCEPTOR: { r: 2.0, mass: 1.08, health: 64,  accel: 23.0, top: 76, turn: 2.55, w: 2.3, h: 1.15, l: 5.2 },
+  TRUCK:       { r: 3.0, mass: 3.80, health: 260, accel: 13.5, top: 53, turn: 1.60, w: 3.2, h: 2.6,  l: 8.0 },
+  SUPER:       { r: 2.0, mass: 1.12, health: 74,  accel: 27.5, top: 89, turn: 2.80, w: 2.4, h: 1.0,  l: 5.0 },
 };
 export const POLICE_POOL_CAP: Record<PoliceType, number> = {
   SEDAN: 115, INTERCEPTOR: 45, SUV: 46, SUPER: 20, TRUCK: 16, BIKE: 36,

@@ -361,15 +361,16 @@ export function thinkPolice(p: PoliceEnt, ctx: PoliceCtx, fxCallback: (p: Police
       p.desiredSpeed = p.top;
       p.pathT = 0.35;
     } else {
+      const skillLead = 0.55 + p.skill * 0.65;
       for (let i = 0; i < 2; i++) {
         const d = dist(p.x, p.z, tx, tz);
         const closing = Math.max(6, p.top - pl.speed * 0.4);
-        const t = clamp(d / closing, 0.1, 3.2);
+        const t = clamp((d / closing) * skillLead, 0.1, 3.4);
         tx = pl.x + pl.vx * t;
         tz = pl.z + pl.vz * t;
       }
       steerToward(p, tx, tz);
-      p.desiredSpeed = p.top * (1 + ctx.aggro * 0.06);
+      p.desiredSpeed = p.top * (1 + ctx.aggro * 0.06 + (p.skill > 0.85 ? 0.04 : 0));
 
       // brake-check: already ahead of the suspect and in their corridor
       const myLong = (p.x - pl.x) * pf + (p.z - pl.z) * pz;

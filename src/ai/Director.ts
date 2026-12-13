@@ -675,11 +675,12 @@ export class Director {
     const pitSlots = this.blind ? 0 : (this.heat >= 5 ? 4 : this.heat >= 4 ? 3 : this.heat >= 3 ? 2 : this.heat >= 2 ? 1 : 0);
     const currentPit = this.police.filter(p => p.active && p.role === 'PIT').length;
     if (currentPit < pitSlots && player.speed > 12) {
+      const pitRank = (t: PoliceType) => t === 'SUPER' ? 0 : t === 'INTERCEPTOR' ? 1 : 2;
       const candidates = this.police
         .filter(p => p.active && p.state === 'DRIVE' && p.role === 'CHASE'
           && p.pitT <= -1.5 && p.speed > 12
           && (p.type === 'INTERCEPTOR' || p.type === 'SUPER' || p.type === 'SEDAN'))
-        .sort((a, b) => dist(a.x, a.z, player.x, player.z) - dist(b.x, b.z, player.x, player.z))
+        .sort((a, b) => (pitRank(a.type) - pitRank(b.type)) * 65 + (dist(a.x, a.z, player.x, player.z) - dist(b.x, b.z, player.x, player.z)))
         .slice(0, pitSlots - currentPit);
       for (const c of candidates) {
         c.role = 'PIT';
@@ -698,11 +699,12 @@ export class Director {
     if (!this.blind && this.heat >= PINCER.deployHeat && player.speed > 18) {
       const currentPincer = this.police.filter(p => p.active && p.role === 'PINCER').length;
       if (currentPincer === 0) {
+        const smartRank = (t: PoliceType) => t === 'SUPER' ? 0 : t === 'INTERCEPTOR' ? 1 : 2;
         const pair = this.police
           .filter(p => p.active && p.state === 'DRIVE' && p.role === 'CHASE'
-            && dist(p.x, p.z, player.x, player.z) < 75
+            && dist(p.x, p.z, player.x, player.z) < 82
             && (p.type === 'INTERCEPTOR' || p.type === 'SUPER' || p.type === 'SEDAN'))
-          .sort((a, b) => dist(a.x, a.z, player.x, player.z) - dist(b.x, b.z, player.x, player.z))
+          .sort((a, b) => (smartRank(a.type) - smartRank(b.type)) * 50 + (dist(a.x, a.z, player.x, player.z) - dist(b.x, b.z, player.x, player.z)))
           .slice(0, 2);
         if (pair.length === 2) {
           pair[0].role = 'PINCER'; pair[0].pincerSide = 1;
@@ -715,9 +717,10 @@ export class Director {
     const ramSlots = this.heat >= 5 ? 6 : this.heat >= 4 ? 4 : this.heat >= 3 ? 2 : this.heat >= 2 ? 1 : 0;
     const currentRam = this.police.filter(p => p.active && p.role === 'RAM').length;
     if (currentRam < ramSlots && player.speed > 8) {
+      const heavyRank = (t: PoliceType) => t === 'TRUCK' ? 0 : t === 'SUV' ? 1 : 2;
       const candidates = this.police
         .filter(p => p.active && p.state === 'DRIVE' && (p.role === 'CHASE' || p.role === 'INTERCEPT'))
-        .sort((a, b) => dist(a.x, a.z, player.x, player.z) - dist(b.x, b.z, player.x, player.z))
+        .sort((a, b) => (heavyRank(a.type) - heavyRank(b.type)) * 85 + (dist(a.x, a.z, player.x, player.z) - dist(b.x, b.z, player.x, player.z)))
         .slice(0, ramSlots - currentRam);
       let ids: number[] = [];
       for (const c of candidates) {
@@ -1078,15 +1081,17 @@ export class Director {
   // ------------------------------------------------------------------
   private pickType(): PoliceType {
     const h = this.heat;
-    // Rich visual police variety right from Heat 1: Patrol Cruisers + Tactical SUVs + High-Speed Police Bikes!
-    // Escalating into Sports Interceptors, Armored 6x6 SWAT Trucks & Apex Hyper-Supercars!
+    // Clear escalating police hierarchy:
+    // Heat 1: Low-level Beat Sedans + SWAT SUVs + Agile Scout Bikes
+    // Heat 2: Smart Interceptors & more Heavy SUVs join the chase
+    // Heat 3+: Heavy 6x6 Rhino Juggernauts & Elite Cyber-Apex Supercars enter the pursuit!
     const weights: [PoliceType, number][] = [
-      ['SEDAN',       0.95],
-      ['SUV',         h >= 2 ? 0.65 : 0.42],
-      ['BIKE',        h >= 3 ? 0.42 : 0.48],
-      ['INTERCEPTOR', h >= 2 ? 0.68 : 0.25],
-      ['TRUCK',       h >= 3 ? 0.26 : (h >= 2 ? 0.14 : 0.08)],
-      ['SUPER',       h >= 4 ? 0.36 : 0],
+      ['SEDAN',       h >= 4 ? 0.55 : h >= 2 ? 0.78 : 1.05],
+      ['SUV',         h >= 3 ? 0.80 : h >= 2 ? 0.68 : 0.44],
+      ['BIKE',        h >= 3 ? 0.44 : 0.46],
+      ['INTERCEPTOR', h >= 3 ? 0.82 : h >= 2 ? 0.65 : 0.22],
+      ['TRUCK',       h >= 4 ? 0.36 : h >= 3 ? 0.28 : h >= 2 ? 0.14 : 0.05],
+      ['SUPER',       h >= 5 ? 0.46 : h >= 4 ? 0.34 : h >= 3 ? 0.16 : 0],
     ];
     let total = 0;
     for (const [, w] of weights) total += w;
@@ -1159,7 +1164,15 @@ export class Director {
     p.pitT = -rand(1, 6);
     p.ramT = 0;
     p.boxSlot = 0;
-    p.skill = clamp(0.3 + (this.heat - 1) * 0.08 + Math.random() * 0.25, 0.3, 0.95);
+    // Tier-differentiated AI intelligence: low-level beat cruisers vs smart interceptors vs genius Apex hypercars!
+    const [sMin, sMax]: [number, number] =
+      t === 'SUPER'       ? [0.92, 0.99] :
+      t === 'INTERCEPTOR' ? [0.78, 0.91] :
+      t === 'BIKE'        ? [0.66, 0.82] :
+      t === 'TRUCK'       ? [0.54, 0.70] :
+      t === 'SUV'         ? [0.50, 0.68] :
+                            [0.22, 0.40];
+    p.skill = clamp(sMin + Math.random() * (sMax - sMin) + (this.heat - 1) * 0.02, 0.20, 0.99);
     p.spinT = 0;
     p.wallLane = 0;
     p.wallLead = 0;

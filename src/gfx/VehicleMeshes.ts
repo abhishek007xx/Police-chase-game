@@ -11,7 +11,8 @@ import type { PoliceType } from '../types';
 import type { PoliceEnt, DroneState, HeliState, SpikeStrip, TrafficEnt, CheckpointState, RivalEnt } from '../types';
 
 const WRECK_COLOR = new THREE.Color(0x282f3c);
-// High-visibility iconic police fleet liveries (crisp Arctic White / Pearl Silver — unmistakable at night!)
+const LIVE_LIVERY_TINT = new THREE.Color(0xffffff);
+// High-visibility iconic police fleet liveries (fallback tint before police_livery.jpg loads)
 const BODY_COLORS: Record<PoliceType, THREE.Color> = {
   SEDAN:       new THREE.Color(0xeaf2fc), // crisp highway-patrol Arctic White cruiser
   INTERCEPTOR: new THREE.Color(0xd0ddf4), // liquid pearl-silver sports interceptor
@@ -132,6 +133,7 @@ export class VehicleMeshes {
   private nearSirenDists: number[] = [Infinity, Infinity, Infinity, Infinity];
   private sirenPools!: THREE.InstancedMesh;
   private sirenPoolCol = new THREE.Color();
+  private policeFleetLoaded = false;
   sirenLightsEnabled = true;
 
   private drones!: THREE.InstancedMesh;
@@ -234,6 +236,11 @@ export class VehicleMeshes {
 
   private loadPoliceFleetGLB(): void {
     if (typeof window === 'undefined') return;
+    const liveryTex = new THREE.TextureLoader().load('./textures/police_livery.jpg');
+    liveryTex.colorSpace = THREE.SRGBColorSpace;
+    liveryTex.flipY = false;
+    liveryTex.anisotropy = 8;
+
     new GLTFLoader().load('./models/police_fleet.glb', (gltf) => {
       const types: PoliceType[] = ['SEDAN', 'INTERCEPTOR', 'SUV', 'SUPER', 'TRUCK', 'BIKE'];
       const byName = new Map<string, THREE.BufferGeometry>();
@@ -242,14 +249,28 @@ export class VehicleMeshes {
           byName.set(obj.name, obj.geometry);
         }
       });
+      const darkTrimMat = new THREE.MeshStandardMaterial({
+        color: 0x202736, metalness: 0.78, roughness: 0.30, envMapIntensity: 1.35,
+      });
       for (const t of types) {
         const bGeo = byName.get(`${t}_Body`);
         const cGeo = byName.get(`${t}_Cabin`);
+        const tGeo = byName.get(`${t}_Trim`);
         const body = this.bodies.get(t);
         const cabin = this.cabins.get(t);
+        const push = this.pushes.get(t);
+        const band = this.bands.get(t);
         if (bGeo && body) {
           const old = body.geometry;
           body.geometry = bGeo;
+          const bMat = body.material as THREE.MeshPhysicalMaterial;
+          bMat.map = liveryTex;
+          bMat.clearcoat = 0.96;
+          bMat.clearcoatRoughness = 0.08;
+          bMat.roughness = 0.20;
+          bMat.metalness = t === 'SUPER' || t === 'TRUCK' ? 0.52 : 0.38;
+          bMat.envMapIntensity = 1.75;
+          bMat.needsUpdate = true;
           old.dispose();
         }
         if (cGeo && cabin) {
@@ -257,26 +278,58 @@ export class VehicleMeshes {
           cabin.geometry = cGeo;
           old.dispose();
         }
+        if (tGeo && push) {
+          const old = push.geometry;
+          push.geometry = tGeo;
+          push.material = darkTrimMat;
+          old.dispose();
+        }
+        // Hide legacy flat box band once UV-mapped livery doors & sculpted wheel arches are live!
+        if (band) band.visible = false;
       }
+      this.policeFleetLoaded = true;
+
       const wGeo = byName.get('POLICE_Wheel');
       if (wGeo && this.wheelsMesh) {
         const old = this.wheelsMesh.geometry;
         this.wheelsMesh.geometry = wGeo;
         old.dispose();
       }
+
       const heliBodyGeo = byName.get('HELI_Body');
       const heliGlassGeo = byName.get('HELI_Glass');
+      const heliTrimGeo = byName.get('HELI_Trim');
+      const heliMainRotorGeo = byName.get('HELI_MainRotor');
+      const heliTailRotorGeo = byName.get('HELI_TailRotor');
       if (heliBodyGeo && heliGlassGeo) {
         const hBodyMat = new THREE.MeshPhysicalMaterial({
-          color: 0x0e1524, metalness: 0.78, roughness: 0.28, clearcoat: 0.85, envMapIntensity: 1.5,
+          color: 0x162236, metalness: 0.72, roughness: 0.26, clearcoat: 0.90, envMapIntensity: 1.75,
         });
         const hGlassMat = new THREE.MeshPhysicalMaterial({
-          color: 0x0b1a2e, metalness: 0.90, roughness: 0.08, clearcoat: 1.0, envMapIntensity: 2.0,
+          color: 0x0b1c32, metalness: 0.92, roughness: 0.06, clearcoat: 1.0, envMapIntensity: 2.1,
+        });
+        const hRotorMat = new THREE.MeshStandardMaterial({
+          color: 0x1f2838, metalness: 0.80, roughness: 0.32,
         });
         for (const u of this.heliUnits) {
           u.hullGroup.clear();
           u.hullGroup.add(new THREE.Mesh(heliBodyGeo, hBodyMat));
           u.hullGroup.add(new THREE.Mesh(heliGlassGeo, hGlassMat));
+          if (heliTrimGeo) u.hullGroup.add(new THREE.Mesh(heliTrimGeo, darkTrimMat));
+          if (heliMainRotorGeo) {
+            const oldR = u.rotor.geometry;
+            u.rotor.geometry = heliMainRotorGeo;
+            u.rotor.material = hRotorMat;
+            u.rotor.position.y = 1.56;
+            oldR.dispose();
+          }
+          if (heliTailRotorGeo) {
+            const oldT = u.tailRotor.geometry;
+            u.tailRotor.geometry = heliTailRotorGeo;
+            u.tailRotor.material = hRotorMat;
+            u.tailRotor.position.set(0.24, 0.72, -6.45);
+            oldT.dispose();
+          }
         }
       }
     }, undefined, () => { /* graceful procedural fallback */ });
@@ -732,7 +785,7 @@ export class VehicleMeshes {
         barR.setColorAt(i, OFF);
         band.setColorAt(i, BAND_OFF);
       } else {
-        body.setColorAt(i, BODY_COLORS[p.type]);
+        body.setColorAt(i, this.policeFleetLoaded ? LIVE_LIVERY_TINT : BODY_COLORS[p.type]);
         // iconic split dual-color police lightbar with smooth alternating LED crossfade
         const rate = reducedFlash ? 1.8 : 4.2;
         const mix = 0.5 + 0.5 * Math.sin(time * rate + p.flashPhase);
