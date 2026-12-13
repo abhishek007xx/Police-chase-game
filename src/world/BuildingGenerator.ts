@@ -308,6 +308,47 @@ export function computeChunkLots(cx: number, cz: number, graph: RoadGraph): Buil
   return lots;
 }
 
+export interface TowerShaft {
+  x: number;
+  z: number;
+  w: number;
+  d: number;
+  yBase: number;
+  yTop: number;
+  flatRoof: boolean;
+}
+
+// Exact rectangular shaft bounds matching each archetype's actual walls (guarantees ZERO floating neon/LEDs/masts!)
+export function towerShaftFor(b: BuildingLot): TowerShaft | null {
+  if (b.archetype === 0) {
+    const podH = Math.min(12, b.h * 0.15);
+    return { x: b.x, z: b.z, w: b.w * 0.88, d: b.d * 0.88, yBase: podH, yTop: b.h * 0.78, flatRoof: false };
+  }
+  if (b.archetype === 3) {
+    const podH = 10 + hash01(b.seed * 17.7) * 6;
+    const tw = b.w * 0.58, td = b.d * 0.62;
+    const ox = (hash01(b.seed * 31.1) < 0.5 ? 1 : -1) * (b.w - tw) * 0.38;
+    const oz = (hash01(b.seed * 43.3) < 0.5 ? 1 : -1) * (b.d - td) * 0.38;
+    return { x: b.x + ox, z: b.z + oz, w: tw, d: td, yBase: podH, yTop: b.h, flatRoof: true };
+  }
+  if (b.archetype === 4) {
+    // Wing A of L-shaped complex (exact solid wing, never floating over open courtyard!)
+    const wA = b.w, dA = b.d * 0.46;
+    const wingAZ = b.z - (b.d - dA) * 0.5;
+    return { x: b.x, z: wingAZ, w: wA, d: dA, yBase: 0, yTop: b.h, flatRoof: true };
+  }
+  if (b.archetype === 6) {
+    return { x: b.x, z: b.z, w: b.w, d: b.d, yBase: 0, yTop: b.h, flatRoof: false };
+  }
+  if (b.archetype === 9) {
+    return { x: b.x, z: b.z, w: b.w * 0.92, d: b.d * 0.92, yBase: 0, yTop: b.h, flatRoof: false };
+  }
+  if (b.archetype === 10) {
+    return { x: b.x, z: b.z, w: b.w * 0.74, d: b.d * 0.74, yBase: b.h * 0.62, yTop: b.h, flatRoof: false };
+  }
+  return null;
+}
+
 export function computeChunkBuildingColliders(cx: number, cz: number, graph: RoadGraph): Aabb[] {
   const lots = computeChunkLots(cx, cz, graph);
   const out: Aabb[] = [];
@@ -386,12 +427,14 @@ export function buildBuildingChunk(
   const tileRoofB = new ArchBuilder(false); // Real pitched terracotta shingle roofs on houses/villas!
   const roofB = new ArchBuilder(false);     // Rooftops, parapets, HVAC, pitched factory roofs
   const metalB = new ArchBuilder(false);    // Steel frames, spires, industrial stacks, silos
+  const ledB = new ArchBuilder(false);      // Towering cyberpunk pixel-LED matrix facade walls
   const neonB = new ArchBuilder(true);
   const panels = new ArchBuilder(true);
   const spills = new ArchBuilder(true);
   const plazaB = new ArchBuilder(false);    // Ground-level urban plaza pavers under buildings
   const tmpC = new THREE.Color();
   let bbPlaced = 0;
+  let ledPlaced = 0;
 
   const getFacade = (d: DistrictId): ArchBuilder => {
     let b = facadeBuilders[d];
@@ -620,15 +663,60 @@ export function buildBuildingChunk(
         fb.uv[q+1] += v;
       }
     }
-    // Narrow corner lights sit on the actual tower footprint, below the crown.
-    if (b.archetype === 0 && b.h > 48) {
-      tmpC.setHex(hash01(b.seed*17) < .5 ? dInfo.accentHex : dInfo.secondaryHex);
-      const base = Math.min(12, b.h * .15), rise = b.h*.78-base;
-      for (const side of [-1, 1]) {
-        neonB.box(b.x+side*b.w*.44, base+rise/2, b.z+side*b.d*.44, .32, rise, .32,
-          tmpC.r*1.45, tmpC.g*1.45, tmpC.b*1.45);
+    // Cyber-metropolis vertical neon corner outlines & rooftop crown rims flush-mounted to exact towerShaftFor(b)!
+    const isCyberDistrict =
+      b.district === 'downtown' || b.district === 'financial' ||
+      b.district === 'waterfront' || b.district === 'lockdown';
+    const shaft = towerShaftFor(b);
+    if (isCyberDistrict && shaft && b.h > 26) {
+      const palette =
+        b.district === 'lockdown' ? [0xff2442, 0xff5a2a] :
+        b.district === 'financial' ? [0x00f0ff, 0x3b82ff, 0x9b5cff] :
+        b.district === 'waterfront' ? [0x00e8ff, 0xff3bd8, 0x3898ff] :
+        [0x00f0ff, 0xff2bd6, 0x9b4dff, 0x3898ff];
+      const pick = palette[Math.floor(hash01(b.seed * 17.3) * palette.length)];
+      const pick2 = palette[Math.floor(hash01(b.seed * 41.7) * palette.length)];
+      tmpC.setHex(pick);
+      const hwC = shaft.w * 0.5 + 0.04;
+      const hdC = shaft.d * 0.5 + 0.04;
+      const base = Math.max(shaft.yBase + 0.6, Math.min(10, b.h * 0.14));
+      const topH = shaft.yTop - 0.5;
+      const rise = topH - base;
+      const glow = b.h > 55 ? 1.55 : 1.32;
+      // Full-height glowing vertical corner strips mounted directly on actual shaft corners!
+      if (rise > 6) {
+        const allFour = b.h > 44 && hash01(b.seed * 61.1) < 0.55;
+        const corners: [number, number][] = allFour
+          ? [[-1, -1], [1, -1], [1, 1], [-1, 1]]
+          : [[-1, -1], [1, 1]];
+        for (const [sx, sz] of corners) {
+          neonB.box(
+            shaft.x + sx * hwC, base + rise * 0.5, shaft.z + sz * hdC,
+            0.30, rise, 0.30,
+            tmpC.r * glow, tmpC.g * glow, tmpC.b * glow
+          );
+        }
+      }
+      // Crisp horizontal glowing neon crown band hugging the actual shaft perimeter!
+      if (b.h > 30 && shaft.w > 8 && shaft.d > 8) {
+        tmpC.setHex(pick2);
+        const ry = topH;
+        neonB.box(shaft.x, ry, shaft.z + hdC + 0.04, shaft.w + 0.16, 0.32, 0.22, tmpC.r * 1.48, tmpC.g * 1.48, tmpC.b * 1.48);
+        neonB.box(shaft.x, ry, shaft.z - hdC - 0.04, shaft.w + 0.16, 0.32, 0.22, tmpC.r * 1.48, tmpC.g * 1.48, tmpC.b * 1.48);
+        neonB.box(shaft.x + hwC + 0.04, ry, shaft.z, 0.22, 0.32, shaft.d + 0.16, tmpC.r * 1.48, tmpC.g * 1.48, tmpC.b * 1.48);
+        neonB.box(shaft.x - hwC - 0.04, ry, shaft.z, 0.22, 0.32, shaft.d + 0.16, tmpC.r * 1.48, tmpC.g * 1.48, tmpC.b * 1.48);
+      }
+      // Visual-only upper cyber-tower penthouse crown mounted directly centered on flat-roofed shafts!
+      if ((b.district === 'downtown' || b.district === 'financial') && b.h > 38 && shaft.flatRoof) {
+        const crownH = 12 + hash01(b.seed * 83.9) * 18;
+        const cw = shaft.w * 0.72, cd = shaft.d * 0.72;
+        fb.walls(shaft.x, shaft.yTop, shaft.z, cw, crownH, cd, uvScale);
+        roofB.rooftopDetail(shaft.x, shaft.yTop + crownH, shaft.z, cw, cd, b.seed + 0.5);
+        neonB.box(shaft.x, shaft.yTop + crownH + 0.2, shaft.z + cd * 0.5, cw * 0.92, 0.28, 0.22, tmpC.r * 1.5, tmpC.g * 1.5, tmpC.b * 1.5);
+        neonB.box(shaft.x, shaft.yTop + crownH + 0.2, shaft.z - cd * 0.5, cw * 0.92, 0.28, 0.22, tmpC.r * 1.5, tmpC.g * 1.5, tmpC.b * 1.5);
       }
     }
+
     // Omit non-rectangular bases and detached villas outside the mixed-use core.
     if (![2, 4, 5].includes(b.archetype) && (b.archetype !== 8 || b.district === 'downtown')) {
       const road = graph.nearestSegmentHit(b.x, b.z, 92);
@@ -641,6 +729,48 @@ export function buildBuildingChunk(
         if (b.district === 'downtown' && (b.archetype === 8 || b.archetype === 9 || b.archetype === 10)) {
           for (const side of [-1, 1]) {
             storefront(b, nz*side, nx*side, panels, metalB, neonB, spills);
+          }
+        }
+
+        // Giant towering Pixel-LED Matrix facade wall flush-mounted onto exact shaft face!
+        if (shaft && (b.district === 'downtown' || b.district === 'financial' || b.district === 'waterfront') &&
+            b.h > 28 && ledPlaced < 5 && (nx || nz) && hash01(b.seed * 131.7) < 0.45) {
+          const span = nx ? shaft.d : shaft.w;
+          const depth = nx ? shaft.w : shaft.d;
+          const shaftH = shaft.yTop - shaft.yBase;
+          const ledW = Math.min(20, span * 0.78);
+          const ledH = Math.min(42, shaftH * 0.72);
+          if (ledW >= 7.5 && ledH >= 12) {
+            ledPlaced++;
+            const y0 = shaft.yBase + Math.max(2.0, (shaftH - ledH) * 0.45);
+            const y1 = y0 + ledH;
+            const tileIdx = Math.floor(hash01(b.seed * 211.3) * 8) & 7;
+            const col = tileIdx % 4;
+            const row = Math.floor(tileIdx / 4);
+            const u0 = col * 0.25 + 0.004;
+            const u1 = (col + 1) * 0.25 - 0.004;
+            const v0 = 1 - (row + 1) * 0.5 + 0.004;
+            const v1 = 1 - row * 0.5 - 0.004;
+            const out = depth * 0.5 + 0.22;
+            const fx = shaft.x + nx * out;
+            const fz = shaft.z + nz * out;
+            const tx = nz * (ledW * 0.5);
+            const tz = -nx * (ledW * 0.5);
+            ledB.quad(
+              fx - tx, y0, fz - tz,
+              fx + tx, y0, fz + tz,
+              fx + tx, y1, fz + tz,
+              fx - tx, y1, fz - tz,
+              nx, 0, nz,
+              u0, v0, u1, v1
+            );
+            // Thin glowing neon frame bordering the giant LED wall
+            tmpC.setHex(tileIdx % 2 === 0 ? 0x00f0ff : 0xff2bd6);
+            const midY = (y0 + y1) * 0.5;
+            neonB.box(fx - tx, midY, fz - tz, 0.24, ledH + 0.3, 0.24, tmpC.r * 1.55, tmpC.g * 1.55, tmpC.b * 1.55);
+            neonB.box(fx + tx, midY, fz + tz, 0.24, ledH + 0.3, 0.24, tmpC.r * 1.55, tmpC.g * 1.55, tmpC.b * 1.55);
+            neonB.box(fx, y1 + 0.14, fz, nx ? 0.24 : ledW + 0.4, 0.26, nx ? ledW + 0.4 : 0.24, tmpC.r * 1.55, tmpC.g * 1.55, tmpC.b * 1.55);
+            neonB.box(fx, y0 - 0.14, fz, nx ? 0.24 : ledW + 0.4, 0.26, nx ? ledW + 0.4 : 0.24, tmpC.r * 1.55, tmpC.g * 1.55, tmpC.b * 1.55);
           }
         }
       }
@@ -687,6 +817,7 @@ export function buildBuildingChunk(
   for (let i = 0; i < plazaB.norm.length; i++) roofB.norm.push(plazaB.norm[i]);
   for (let i = 0; i < plazaB.uv.length; i++) roofB.uv.push(plazaB.uv[i]);
   addBatch(roofB, mats.roofMat);
+  addBatch(ledB, mats.cyberLedMat);
   finishLighting(neonB, panels);
   addBatch(neonB, mats.lampHeadMat);
   addBatch(spills, mats.lampPoolMat);
@@ -966,7 +1097,7 @@ export function buildGlobalSkylineLOD(
   graph: RoadGraph,
   mats: EnvironmentMaterials
 ): THREE.InstancedMesh {
-  const towers: { x: number; z: number; w: number; d: number; h: number; col: number }[] = [];
+  const towers: { x: number; z: number; w: number; d: number; h: number; col: number; neonCol: number }[] = [];
 
   const halfChunks = Math.ceil(EXTENT / CHUNK_SIZE);
   for (let cx = -halfChunks; cx < halfChunks; cx++) {
@@ -974,52 +1105,72 @@ export function buildGlobalSkylineLOD(
       const lots = computeChunkLots(cx, cz, graph);
       if (lots.length === 0) continue;
       lots.sort((a, b) => b.h - a.h);
-      const keep = Math.min(2, lots.length);
+      const keep = Math.min(3, lots.length);
       for (let i = 0; i < keep; i++) {
         const b = lots[i];
-        if (b.h < 56) continue;
+        if (b.h < 36) continue;
         const col =
-          b.district === 'lockdown'   ? 0x241219 :
-          b.district === 'downtown'   ? 0x201d2c :
-          b.district === 'financial'  ? 0x16243a :
-          b.district === 'waterfront' ? 0x182638 : 0x182030;
-        towers.push({ x: b.x, z: b.z, w: b.w * 0.80, d: b.d * 0.80, h: b.h * 0.92, col });
+          b.district === 'lockdown'   ? 0x1c0b16 :
+          b.district === 'downtown'   ? 0x13132b :
+          b.district === 'financial'  ? 0x0d1b34 :
+          b.district === 'waterfront' ? 0x101d32 : 0x121828;
+        const neonCol =
+          b.district === 'lockdown'   ? 0xff2848 :
+          b.district === 'downtown'   ? (i % 2 === 0 ? 0xff2bd6 : 0x00f0ff) :
+          b.district === 'financial'  ? (i % 2 === 0 ? 0x00f0ff : 0x4c8dff) :
+          b.district === 'waterfront' ? 0x24d8ff : 0x8b4dff;
+        towers.push({ x: b.x, z: b.z, w: b.w * 0.84, d: b.d * 0.84, h: b.h * 0.96, col, neonCol });
       }
     }
   }
 
   // Distant metropolis silhouettes ONLY on East & South landward horizons (leave West & North open Ocean Horizon pure!)
-  for (let i = 0; i < 60; i++) {
-    const a = -0.15 + (i / 60) * (Math.PI * 1.15); // East & South landward arc only!
-    const rad = 3250 + hash01(i * 41.7) * 420;
+  for (let i = 0; i < 84; i++) {
+    const a = -0.18 + (i / 84) * (Math.PI * 1.18); // East & South landward arc only!
+    const rad = 3180 + hash01(i * 41.7) * 480;
     const x = Math.sin(a) * rad, z = Math.cos(a) * rad;
     if (x < -1200 && z > 800) continue; // keep NW ocean vista open!
     towers.push({
       x, z,
-      w: 65 + hash01(i * 11.3) * 85,
-      d: 65 + hash01(i * 23.9) * 85,
-      h: 110 + hash01(i * 53.1) * 240,
-      col: 0x151e30,
+      w: 58 + hash01(i * 11.3) * 84,
+      d: 58 + hash01(i * 23.9) * 84,
+      h: 135 + hash01(i * 53.1) * 280,
+      col: i % 3 === 0 ? 0x13112a : 0x0d172c,
+      neonCol: i % 3 === 0 ? 0xff2bd6 : i % 3 === 1 ? 0x00f0ff : 0x7c4dff,
     });
   }
 
   const inst = new THREE.InstancedMesh(
     new THREE.BoxGeometry(1, 1, 1),
     new THREE.MeshStandardMaterial({
-      color: 0xffffff, metalness: 0.45, roughness: 0.68, envMapIntensity: 0.38,
-      emissive: 0x14223a, emissiveIntensity: 0.36,
+      color: 0xffffff, metalness: 0.55, roughness: 0.58, envMapIntensity: 0.65,
+      emissive: 0x0d1b36, emissiveIntensity: 0.45,
     }),
     towers.length
   );
-  const beacons = new THREE.InstancedMesh(new THREE.BoxGeometry(1.1, 1.1, 1.1), mats.neonCrimson, towers.length);
+  const crowns = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(1.03, 1.8, 1.03),
+    new THREE.MeshBasicMaterial({ color: 0xffffff }),
+    towers.length
+  );
+  const beacons = new THREE.InstancedMesh(new THREE.BoxGeometry(1.3, 1.3, 1.3), mats.neonCrimson, towers.length);
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3(), c = new THREE.Color();
   for (let i = 0; i < towers.length; i++) {
     const t = towers[i];
     m4.compose(v.set(t.x, t.h * 0.5 - 2, t.z), q, sc.set(t.w, t.h, t.d));
     inst.setMatrixAt(i, m4);
     inst.setColorAt(i, c.setHex(t.col));
-    if (t.h > 110) {
-      m4.compose(v.set(t.x, t.h - 1, t.z), q, sc.set(1, 1, 1));
+    if (t.h > 62) {
+      m4.compose(v.set(t.x, t.h - 3.0, t.z), q, sc.set(t.w, 1, t.d));
+      crowns.setMatrixAt(i, m4);
+      crowns.setColorAt(i, c.setHex(t.neonCol).multiplyScalar(1.35));
+    } else {
+      m4.makeScale(0.0001, 0.0001, 0.0001);
+      crowns.setMatrixAt(i, m4);
+      crowns.setColorAt(i, c.setHex(0x000000));
+    }
+    if (t.h > 105) {
+      m4.compose(v.set(t.x, t.h - 0.5, t.z), q, sc.set(1, 1, 1));
     } else {
       m4.makeScale(0.0001, 0.0001, 0.0001);
     }
@@ -1027,8 +1178,14 @@ export function buildGlobalSkylineLOD(
   }
   inst.instanceMatrix.needsUpdate = true;
   if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+  crowns.instanceMatrix.needsUpdate = true;
+  if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
   beacons.instanceMatrix.needsUpdate = true;
-  inst.frustumCulled = beacons.frustumCulled = false;
-  parent.add(inst, beacons);
+  inst.frustumCulled = crowns.frustumCulled = beacons.frustumCulled = false;
+  inst.matrixAutoUpdate = crowns.matrixAutoUpdate = beacons.matrixAutoUpdate = false;
+  inst.updateMatrix();
+  crowns.updateMatrix();
+  beacons.updateMatrix();
+  parent.add(inst, crowns, beacons);
   return beacons;
 }

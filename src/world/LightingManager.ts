@@ -11,18 +11,19 @@ export class LightingManager {
   skyGroup = new THREE.Group();
   private starMat: THREE.ShaderMaterial | null = null;
   private moonMat!: THREE.MeshBasicMaterial;
-  private targetFogColor = new THREE.Color(0x0b1328);
-  private currentFogColor = new THREE.Color(0x0b1328);
+  private targetFogColor = new THREE.Color(0x091026);
+  private currentFogColor = new THREE.Color(0x091026);
+  private skyMat: THREE.ShaderMaterial | null = null;
 
   build(scene: THREE.Scene, renderer: THREE.WebGLRenderer): void {
     this.buildEnvironmentReflections(scene, renderer);
     this.buildSkyDome();
     scene.add(this.skyGroup);
 
-    // Tuned atmospheric haze for 6x6 km scale: distant Shanghai landmarks stay readable from 2+ km away!
+    // Pure Midnight Cyberpunk volumetric haze: distant towers dissolve smoothly into electric cyan/violet mist
     if (scene.fog instanceof THREE.FogExp2) {
       scene.fog.color.copy(this.currentFogColor);
-      scene.fog.density = 0.00095;
+      scene.fog.density = 0.00115;
     }
   }
 
@@ -30,36 +31,47 @@ export class LightingManager {
     const env = new THREE.Scene();
     const dome = new THREE.Mesh(
       new THREE.SphereGeometry(160, 16, 12),
-      new THREE.MeshBasicMaterial({ color: 0x14203e, side: THREE.BackSide })
+      new THREE.MeshBasicMaterial({ color: 0x080e22, side: THREE.BackSide })
     );
     env.add(dome);
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(300, 300),
-      new THREE.MeshBasicMaterial({ color: 0x0e1422 })
+      new THREE.MeshBasicMaterial({ color: 0x050814 })
     );
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = -5;
     env.add(floor);
 
-    const cardGeo = new THREE.PlaneGeometry(70, 18);
-    const mk = (color: number, x: number, y: number, z: number, ry: number, s: number) => {
-      const m = new THREE.Mesh(cardGeo, new THREE.MeshBasicMaterial({ color }));
+    // High-contrast cyberpunk neon reflection strips (vivid cyan, hot magenta, electric blue, violet)
+    // so wet asphalt puddles, glass skyscrapers & glossy car paint reflect authentic Ref 1/3 neon light!
+    const cardGeo = new THREE.PlaneGeometry(78, 28);
+    const mk = (color: number, x: number, y: number, z: number, ry: number, s: number, mul = 1.6) => {
+      const c = new THREE.Color(color).multiplyScalar(mul);
+      const m = new THREE.Mesh(cardGeo, new THREE.MeshBasicMaterial({ color: c }));
       m.position.set(x, y, z); m.rotation.y = ry; m.scale.setScalar(s);
       env.add(m);
     };
-    const moon = new THREE.Mesh(new THREE.CircleGeometry(22, 24), new THREE.MeshBasicMaterial({ color: 0xeaf4ff }));
-    moon.position.set(42, 72, 105);
-    moon.lookAt(0, 0, 0);
-    env.add(moon);
-    // Shanghai neon reflection light cards (electric cyan, Pudong blue, Puxi magenta, warm harbor gold)
-    mk(0x1ce8ff, 0, 38, 95, Math.PI, 2.3);
-    mk(0xe832d2, 70, 42, 42, -Math.PI / 3, 2.0);
-    mk(0x6e48ff, -78, 30, -24, Math.PI / 2.2, 2.1);
-    mk(0xffa442, 78, 20, -32, -Math.PI / 2.2, 1.8);
-    mk(0x2888ff, 0, 26, -95, 0, 2.2);
+    const stripGeo = new THREE.PlaneGeometry(14, 110);
+    const mkVert = (color: number, x: number, y: number, z: number, ry: number) => {
+      const c = new THREE.Color(color).multiplyScalar(2.2);
+      const m = new THREE.Mesh(stripGeo, new THREE.MeshBasicMaterial({ color: c }));
+      m.position.set(x, y, z); m.rotation.y = ry;
+      env.add(m);
+    };
+    mk(0x00f0ff, 0, 36, 92, Math.PI, 2.4, 2.0);
+    mk(0xff1ec8, 72, 40, 44, -Math.PI / 3, 2.2, 2.0);
+    mk(0x6e38ff, -76, 32, -22, Math.PI / 2.2, 2.2, 1.8);
+    mk(0x1888ff, 0, 28, -94, 0, 2.3, 1.9);
+    mk(0xff3478, -68, 22, 58, Math.PI / 4, 1.8, 1.7);
+    mk(0x1cf4ff, 76, 20, -48, -Math.PI / 1.8, 1.8, 1.8);
+    // Vertical neon skyscraper edge reflection bars
+    mkVert(0x00f4ff, -42, 45, 86, Math.PI);
+    mkVert(0xff22d0, 46, 48, 84, Math.PI);
+    mkVert(0x3898ff, 84, 42, -12, -Math.PI / 2);
+    mkVert(0xd832ff, -84, 42, 12, Math.PI / 2);
 
     const pmrem = new THREE.PMREMGenerator(renderer);
-    scene.environment = pmrem.fromScene(env, 0.04).texture;
+    scene.environment = pmrem.fromScene(env, 0.035).texture;
     pmrem.dispose();
   }
 
@@ -121,19 +133,19 @@ export class LightingManager {
   }
 
   private buildSkyDome(): void {
-    const sky = new THREE.Mesh(
-      new THREE.SphereGeometry(3400, 32, 20),
-      new THREE.ShaderMaterial({
-        side: THREE.BackSide,
-        depthWrite: false,
-        fog: false,
-        vertexShader: `
+    this.skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: { uTime: { value: 0 } },
+      vertexShader: `
           varying vec3 vDir;
           void main() {
             vDir = normalize(position);
             gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
           }`,
-        fragmentShader: `
+      fragmentShader: `
+          uniform float uTime;
           varying vec3 vDir;
           float hash3(vec3 p) {
             p = fract(p * 0.3183099 + 0.1);
@@ -159,57 +171,58 @@ export class LightingManager {
           void main() {
             vec3 d = normalize(vDir);
             float h = d.y;
-            vec3 zenith  = vec3(0.014, 0.024, 0.072);
-            vec3 midSky  = vec3(0.025, 0.038, 0.115);
-            vec3 horizon = vec3(0.056, 0.076, 0.172);
-            vec3 col = mix(horizon, midSky, smoothstep(0.0, 0.19, h));
-            col = mix(col, zenith, smoothstep(0.16, 0.65, h));
+            // Pure Midnight Cyberpunk sky: deep ink-black/indigo zenith fading into electric cyan/magenta city haze
+            vec3 zenith  = vec3(0.005, 0.009, 0.028);
+            vec3 midSky  = vec3(0.016, 0.028, 0.088);
+            vec3 horizon = vec3(0.038, 0.072, 0.185);
+            vec3 col = mix(horizon, midSky, smoothstep(0.0, 0.22, h));
+            col = mix(col, zenith, smoothstep(0.18, 0.68, h));
 
-            // Shanghai metropolitan horizon neon glow (cyan/blue Pudong side + magenta Puxi side)
-            float distanceToGlow = (h - 0.025) * 8.5;
-            float hBand = exp(-distanceToGlow * distanceToGlow);
-            float duskSide = smoothstep(-0.7, 0.7, d.z * 0.5 - d.x * 0.6);
-            col += mix(vec3(0.012,0.164,0.29), vec3(0.215,0.022,0.215), duskSide) * hBand;
+            // Heavy electric cyan / hot-magenta volumetric metropolis horizon light dome (Ref 1 & 3!)
+            float hLow = exp(-pow(max(0.0, h - 0.01) * 5.2, 1.8));
+            float hMid = exp(-pow(max(0.0, h - 0.06) * 3.1, 2.0));
+            float az = sin(atan(d.x, d.z) * 2.0 + 0.6) * 0.5 + 0.5;
+            vec3 hazeCyan = vec3(0.02, 0.28, 0.52);
+            vec3 hazeMag  = vec3(0.38, 0.04, 0.42);
+            vec3 hazeCol  = mix(hazeCyan, hazeMag, az);
+            col += hazeCol * hLow * 0.72 + mix(hazeMag, hazeCyan, az) * hMid * 0.26;
 
-            // Sweeping Milky Way galaxy ribbon across upper night sky
-            vec3 galNormal = normalize(vec3(0.56, 0.54, -0.62));
-            float galDist = abs(dot(d, galNormal));
-            float galMask = (1.0 - smoothstep(0.0, 0.40, galDist)) * smoothstep(0.04, 0.24, h);
-            if (galMask > 0.001) {
-            vec3 warp = vec3(fbm(d * 3.1), fbm(d * 3.1 + 5.2), fbm(d * 3.1 + 11.7));
-            float neb1 = fbm(d * 5.0 + warp * 1.4);
-            float neb2 = fbm(d * 9.0 - warp * 1.1);
-            vec3 galCol = mix(vec3(0.42, 0.22, 0.82), vec3(0.22, 0.72, 0.96), smoothstep(0.32, 0.72, neb1));
-            galCol = mix(galCol, vec3(0.82, 0.28, 0.70), smoothstep(0.42, 0.78, neb2) * 0.72);
-            col += galCol * galMask * (0.38 + 0.62 * neb1);
+            // Drifting backlit midnight cyberpunk mist clouds illuminated from below by neon streets
+            if (h > 0.01) {
+              vec3 cp = vec3(d.xz / (h + 0.22) * 1.4, uTime * 0.008);
+              float c1 = fbm(cp * 1.35 + vec3(uTime * 0.012, 0.0, 0.0));
+              float c2 = fbm(cp * 2.6 - vec3(0.0, uTime * 0.009, 2.3));
+              float cloud = smoothstep(0.42, 0.78, c1 * 0.65 + c2 * 0.35) * smoothstep(0.02, 0.14, h) * (1.0 - smoothstep(0.35, 0.80, h));
+              vec3 cloudRim = mix(vec3(0.06, 0.42, 0.72), vec3(0.58, 0.10, 0.62), smoothstep(0.3, 0.75, c2));
+              col = mix(col, col * 0.65 + cloudRim * 0.52, cloud * 0.78);
             }
 
-            if (h < 0.0) col = vec3(0.06, 0.09, 0.17);
+            if (h < 0.0) col = vec3(0.025, 0.045, 0.11);
             gl_FragColor = vec4(col, 1.0);
           }`,
-      })
-    );
+    });
+    const sky = new THREE.Mesh(new THREE.SphereGeometry(3400, 32, 20), this.skyMat);
     sky.frustumCulled = false;
     this.skyGroup.add(sky);
 
-    // Keep the moon visible without overwhelming the rooftop lights.
+    // Subtle atmospheric distant moon tucked behind high midnight mist (never cartoonish!)
     const moonTex = this.makeMoonTexture();
     this.moonMat = new THREE.MeshBasicMaterial({
-      map: moonTex, color: 0xf4f8ff, fog: false, transparent: true, opacity: 0.96, depthWrite: false,
+      map: moonTex, color: 0xd8ecff, fog: false, transparent: true, opacity: 0.48, depthWrite: false,
     });
     const moonGroup = new THREE.Group();
-    const moonDisc = new THREE.Mesh(new THREE.CircleGeometry(245, 52), this.moonMat);
+    const moonDisc = new THREE.Mesh(new THREE.CircleGeometry(245, 48), this.moonMat);
     const moonHalo = new THREE.Mesh(
-      new THREE.PlaneGeometry(860, 860),
+      new THREE.PlaneGeometry(760, 760),
       new THREE.MeshBasicMaterial({
-        map: this.radialTexture('rgba(210,234,255,0.38)', 'rgba(100,160,255,0)'),
+        map: this.radialTexture('rgba(140,210,255,0.22)', 'rgba(60,120,255,0)'),
         fog: false, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
       })
     );
     moonHalo.position.z = -5;
     moonGroup.add(moonHalo, moonDisc);
-    moonGroup.scale.setScalar(.62);
-    moonGroup.position.set(520, 680, 2350);
+    moonGroup.scale.setScalar(0.30);
+    moonGroup.position.set(820, 1080, 2350);
     moonGroup.lookAt(0, 60, 0);
     this.skyGroup.add(moonGroup);
 
@@ -270,8 +283,9 @@ export class LightingManager {
 
   update(scene: THREE.Scene, time: number, dt: number, camX: number, camZ: number, district: DistrictId): THREE.Color {
     this.skyGroup.position.set(camX, 0, camZ);
+    if (this.skyMat) this.skyMat.uniforms.uTime.value = time;
     if (this.starMat) this.starMat.uniforms.uTime.value = time;
-    this.moonMat.opacity = 0.92 + 0.04 * Math.sin(time * 0.5);
+    this.moonMat.opacity = 0.44 + 0.04 * Math.sin(time * 0.5);
 
     // Smooth atmospheric fog tint transition as player drives between the 6 districts
     this.targetFogColor.setHex(DISTRICTS[district].fogHex);

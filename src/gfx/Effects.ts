@@ -501,8 +501,10 @@ export class Effects {
       this.ringSize.push(12);
     }
     for (let i = 0; i < 3; i++) {
+      // Keep pooled PointLights permanently visible (intensity=0 when idle) so Three.js
+      // never changes NUM_POINT_LIGHTS and triggers synchronous 2-4s FXC shader recompiles!
       const l = new THREE.PointLight(0xffa050, 0, 60, 1.6);
-      l.visible = false;
+      l.visible = true;
       this.scene.add(l);
       this.boomLights.push(l);
       this.boomLife.push(0);
@@ -656,7 +658,6 @@ export class Effects {
     l.color.setHex(0xffd268);
     l.intensity = 90;
     l.distance = 62;
-    l.visible = true;
     this.boomLife[bi] = 0.55;
   }
 
@@ -717,7 +718,6 @@ export class Effects {
     l.color.setHex(0xffa050);
     l.intensity = big ? 85 : 48;
     l.distance = big ? 55 : 40;
-    l.visible = true;
     this.boomLife[bi] = 0.45;
   }
 
@@ -743,7 +743,6 @@ export class Effects {
     l.color.setHex(0x00e8ff);
     l.intensity = 75;
     l.distance = 50;
-    l.visible = true;
     this.boomLife[bi] = 0.42;
   }
 
@@ -769,7 +768,6 @@ export class Effects {
     l.color.setHex(0xffb830);
     l.intensity = 80;
     l.distance = 52;
-    l.visible = true;
     this.boomLife[bi] = 0.45;
   }
 
@@ -795,7 +793,6 @@ export class Effects {
     l.color.setHex(0x00ffb2);
     l.intensity = 70;
     l.distance = 48;
-    l.visible = true;
     this.boomLife[bi] = 0.45;
   }
 
@@ -823,7 +820,6 @@ export class Effects {
     l.color.setHex(0xff1e4a);
     l.intensity = 95;
     l.distance = 60;
-    l.visible = true;
     this.boomLife[bi] = 0.5;
   }
 
@@ -969,7 +965,7 @@ export class Effects {
       this.boomLife[i] -= dt;
       const l = this.boomLights[i];
       l.intensity *= Math.exp(-7 * dt);
-      if (this.boomLife[i] <= 0 || l.intensity < 1) { l.visible = false; l.intensity = 0; this.boomLife[i] = 0; }
+      if (this.boomLife[i] <= 0 || l.intensity < 1) { l.intensity = 0; this.boomLife[i] = 0; }
     }
 
     // skid fade
@@ -1011,7 +1007,7 @@ export class Effects {
     for (let i = 0; i < FLASH_CAP; i++) { this.flashLife[i] = 0; this.flashMeshes[i].visible = false; }
     for (let i = 0; i < STREAK_CAP; i++) this.streakData[i].life = 0;
     for (let i = 0; i < this.rings.length; i++) { this.ringLife[i] = 0; this.rings[i].visible = false; }
-    for (let i = 0; i < this.boomLights.length; i++) { this.boomLife[i] = 0; this.boomLights[i].visible = false; this.boomLights[i].intensity = 0; }
+    for (let i = 0; i < this.boomLights.length; i++) { this.boomLife[i] = 0; this.boomLights[i].intensity = 0; }
     for (let i = 0; i < this.skidAlpha.length; i++) this.skidAlpha[i] = 0;
     (this.skidGeo.attributes.alpha as THREE.BufferAttribute).needsUpdate = true;
     this.lastSkid = null;

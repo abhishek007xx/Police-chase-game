@@ -4,6 +4,8 @@
 export class SpatialHash<T extends { x: number; z: number }> {
   cell: number;
   private cells: Map<number, T[]> = new Map();
+  private pool: T[][] = [];
+  private activeKeys: number[] = [];
 
   constructor(cell: number) {
     this.cell = cell;
@@ -14,6 +16,14 @@ export class SpatialHash<T extends { x: number; z: number }> {
   }
 
   clear(): void {
+    for (let i = 0; i < this.activeKeys.length; i++) {
+      const arr = this.cells.get(this.activeKeys[i]);
+      if (arr) {
+        arr.length = 0;
+        this.pool.push(arr);
+      }
+    }
+    this.activeKeys.length = 0;
     this.cells.clear();
   }
 
@@ -26,7 +36,11 @@ export class SpatialHash<T extends { x: number; z: number }> {
       for (let cz = z0; cz <= z1; cz++) {
         const k = this.key(cx, cz);
         let arr = this.cells.get(k);
-        if (!arr) { arr = []; this.cells.set(k, arr); }
+        if (!arr) {
+          arr = this.pool.length > 0 ? this.pool.pop()! : [];
+          this.cells.set(k, arr);
+          this.activeKeys.push(k);
+        }
         arr.push(obj);
       }
     }

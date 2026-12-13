@@ -405,19 +405,20 @@ export class AudioEngine {
   private burst(dur: number, filterFreq: number, vol: number, type: BiquadFilterType = 'lowpass'): void {
     if (!this.ready) return;
     const ctx = this.ctx!;
-    const len = ctx.sampleRate * dur;
-    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-    const d = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.35));
+    const now = ctx.currentTime;
+    const buf = this.noise();
     const src = ctx.createBufferSource();
     src.buffer = buf;
+    src.loop = true;
     const f = ctx.createBiquadFilter();
     f.type = type;
     f.frequency.value = filterFreq;
     const g = ctx.createGain();
-    g.gain.value = vol;
+    g.gain.setValueAtTime(Math.max(0.0001, vol), now);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + Math.max(0.03, dur));
     src.connect(f).connect(g).connect(this.sfxBus);
-    src.start();
+    const offset = Math.random() * Math.max(0.1, buf.duration - 0.1);
+    src.start(now, offset, dur + 0.02);
   }
 
   private thump(freqA: number, freqB: number, dur: number, vol: number): void {

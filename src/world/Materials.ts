@@ -40,6 +40,8 @@ export class EnvironmentMaterials {
   readonly terracottaRoofMat: THREE.MeshStandardMaterial;
   readonly glassSkyMat: THREE.MeshStandardMaterial;
   readonly neonBillboardMats: THREE.MeshBasicMaterial[] = [];
+  readonly cyberLedMat: THREE.MeshBasicMaterial;
+  private wetRoadUniforms = { uTime: { value: 0 } };
 
   // Controlled Architectural Accent Materials
   readonly neonCyan: THREE.MeshBasicMaterial;
@@ -73,45 +75,98 @@ export class EnvironmentMaterials {
       return t;
     };
 
-    // 1. Base ground & realistic Poly Haven photographed stone paving sidewalks
+    // 1. Base ground & realistic photographed stone paving sidewalks (calibrated for Midnight Cyberpunk)
     this.cityBaseMat = this.track(new THREE.MeshStandardMaterial({
-      color: 0x151a24, metalness: 0.12, roughness: 0.86, envMapIntensity: 0.36,
+      color: 0x0d121d, metalness: 0.14, roughness: 0.84, envMapIntensity: 0.45,
     }));
 
     const photoPaving = loadPhotoTex('./textures/paving_diff.jpg', 2, 2, true);
     const swTex = photoPaving ?? this.makeSidewalkTexture();
     this.sidewalkMat = this.track(new THREE.MeshStandardMaterial({
-      color: 0x9aa4b4, map: swTex, metalness: 0.06, roughness: 0.84, envMapIntensity: 0.34,
+      color: 0x4f5a70, map: swTex, metalness: 0.14, roughness: 0.54, envMapIntensity: 0.85,
     }));
     this.plazaPaverMat = this.track(new THREE.MeshStandardMaterial({
-      color: 0x626c7c, map: swTex, metalness: 0.10, roughness: 0.80, envMapIntensity: 0.40,
+      color: 0x3b455a, map: swTex, metalness: 0.16, roughness: 0.56, envMapIntensity: 0.85,
     }));
 
-    // 2. Real Poly Haven Photographed Asphalt Road Surface (Albedo + Normal + Roughness!)
+    // 2. Wet Mirror-Puddle Cyberpunk Asphalt Road Surface (Albedo + Normal + Puddle Roughness + GLSL Neon Reflections!)
     const asphalt = this.makeWetAsphaltTextures();
-    const photoAspDiff = loadPhotoTex('./textures/asphalt_diff.jpg', 3, 3, true);
-    const photoAspRough = loadPhotoTex('./textures/asphalt_rough.jpg', 3, 3, false);
-    const photoAspNorm = loadPhotoTex('./textures/asphalt_norm.jpg', 3, 3, false);
+    const photoAspDiff = loadPhotoTex('./textures/asphalt_diff.jpg', 2, 2, true);
+    const photoAspRough = loadPhotoTex('./textures/asphalt_rough.jpg', 2, 2, false);
+    const photoAspNorm = loadPhotoTex('./textures/asphalt_norm.jpg', 2, 2, false);
+
+    const attachWetNeonReflections = (mat: THREE.MeshStandardMaterial, cacheKey: string) => {
+      mat.customProgramCacheKey = () => cacheKey;
+      mat.onBeforeCompile = (shader) => {
+        shader.uniforms.uWetTime = this.wetRoadUniforms.uTime;
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            '#include <common>',
+            '#include <common>\nvarying vec3 vWetWorldPos;'
+          )
+          .replace(
+            '#include <project_vertex>',
+            '#include <project_vertex>\nvWetWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;'
+          );
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            '#include <common>\nuniform float uWetTime;\nvarying vec3 vWetWorldPos;'
+          )
+          .replace(
+            '#include <dithering_fragment>',
+            `
+            // Stretched wet-puddle cyberpunk neon road reflections (Ref 1 & 3 specular shimmer)
+            {
+              vec3 viewW = normalize(cameraPosition - vWetWorldPos);
+              float ndotv = clamp(viewW.y, 0.0, 1.0);
+              float fres = pow(1.0 - ndotv, 3.6);
+              float wetness = clamp(1.0 - roughnessFactor * 1.18, 0.0, 1.0);
+              float puddleMask = smoothstep(0.24, 0.90, wetness);
+              vec2 wp = vWetWorldPos.xz;
+              // Longitudinal neon reflection streaks along the wet rain-slicked avenue
+              float streakA = sin(wp.x * 0.24 + sin(wp.y * 0.032) * 1.3) * 0.5 + 0.5;
+              float streakB = sin(wp.y * 0.20 - cos(wp.x * 0.035) * 1.3) * 0.5 + 0.5;
+              float ripple = sin(wp.x * 1.6 + wp.y * 1.4 + uWetTime * 1.0) * 0.08 + 0.92;
+              float band = smoothstep(0.46, 0.98, streakA * 0.55 + streakB * 0.45) * ripple;
+              float colorSel = sin(wp.x * 0.045 - wp.y * 0.038) * 0.5 + 0.5;
+              vec3 cyanGlow = vec3(0.03, 0.64, 0.94);
+              vec3 magGlow  = vec3(0.92, 0.12, 0.72);
+              vec3 ambGlow  = vec3(0.92, 0.48, 0.14);
+              vec3 reflCol = mix(cyanGlow, magGlow, smoothstep(0.25, 0.75, colorSel));
+              reflCol = mix(reflCol, ambGlow, smoothstep(0.84, 0.98, streakA * streakB) * 0.45);
+              float distFade = exp(-length(cameraPosition - vWetWorldPos) * 0.0024);
+              gl_FragColor.rgb += reflCol * (0.06 + 0.94 * fres) * (0.10 + 0.90 * puddleMask) * band * 0.26 * distFade;
+            }
+            #include <dithering_fragment>
+            `
+          );
+      };
+    };
+
     this.wetAsphaltMat = this.track(new THREE.MeshStandardMaterial({
-      color: photoAspDiff ? 0xa4b0c2 : 0xffffff,
+      color: 0x56647c,
       map: photoAspDiff ?? asphalt.map,
       roughnessMap: photoAspRough ?? asphalt.roughnessMap,
       normalMap: photoAspNorm ?? undefined,
-      normalScale: new THREE.Vector2(1.05, 1.05),
-      metalness: 0.16,
-      roughness: 0.72,
-      envMapIntensity: 0.90,
+      normalScale: new THREE.Vector2(0.70, 0.70),
+      metalness: 0.14,
+      roughness: 0.90,
+      envMapIntensity: 0.92,
     }));
+    attachWetNeonReflections(this.wetAsphaltMat, 'wet-cyber-asphalt-v2');
+
     this.bridgeDeckMat = this.track(new THREE.MeshStandardMaterial({
-      color: photoAspDiff ? 0xaab6c8 : 0xd0d8e4,
+      color: 0x5c6a82,
       map: photoAspDiff ?? asphalt.map,
       roughnessMap: photoAspRough ?? asphalt.roughnessMap,
       normalMap: photoAspNorm ?? undefined,
-      normalScale: new THREE.Vector2(0.95, 0.95),
-      metalness: 0.18,
-      roughness: 0.82,
-      envMapIntensity: 0.85,
+      normalScale: new THREE.Vector2(0.65, 0.65),
+      metalness: 0.16,
+      roughness: 0.88,
+      envMapIntensity: 0.98,
     }));
+    attachWetNeonReflections(this.bridgeDeckMat, 'wet-cyber-bridge-v2');
 
     this.curbMat = this.track(new THREE.MeshStandardMaterial({
       color: 0x4b5566, metalness: 0.16, roughness: 0.74,
@@ -161,7 +216,7 @@ export class EnvironmentMaterials {
     ctx.putImageData(pixels, 0, 0);
     this.lampPoolMat = this.track(new THREE.MeshBasicMaterial({
       alphaMap: this.track(new THREE.CanvasTexture(pool)), vertexColors: true, depthWrite: false,
-      transparent: true, blending: THREE.AdditiveBlending, opacity: 0.18,
+      transparent: true, blending: THREE.AdditiveBlending, opacity: 0.21,
       fog: false,
     }));
     this.darkSteelMat = this.track(new THREE.MeshStandardMaterial({
@@ -211,25 +266,25 @@ export class EnvironmentMaterials {
       color: 0x5c4635, emissive: 0x120d08, emissiveIntensity: 0.25, metalness: 0.04, roughness: 0.90,
     }));
 
-    // 6. Realistic Shanghai Architectural Facades + Real Photographed Residential Houses & Villas!
+    // 6. Realistic Cyberpunk Architectural Facades + Photographed Masonry
     this.heritageStoneMat = this.makeHeritageStoneMat();
     const photoBrick = loadPhotoTex('./textures/brick_diff.jpg', 1.5, 1.5, true);
     const photoPlaster = loadPhotoTex('./textures/plaster_diff.jpg', 1.5, 1.5, true);
     const photoRoof = loadPhotoTex('./textures/roof_diff.jpg', 2.5, 2.5, true);
     this.houseBrickMat = this.track(new THREE.MeshStandardMaterial({
-      color: 0xe6c0ac, map: photoBrick ?? this.makeSidewalkTexture(),
-      emissive: 0x241610, emissiveIntensity: 0.36,
-      metalness: 0.05, roughness: 0.84, envMapIntensity: 0.36,
+      color: 0x6c5c64, map: photoBrick ?? this.makeSidewalkTexture(),
+      emissive: 0x100c14, emissiveIntensity: 0.30,
+      metalness: 0.12, roughness: 0.76, envMapIntensity: 0.55,
     }));
     this.housePlasterMat = this.track(new THREE.MeshStandardMaterial({
-      color: 0xf4ead8, map: photoPlaster ?? this.makeSidewalkTexture(),
-      emissive: 0x262018, emissiveIntensity: 0.36,
-      metalness: 0.04, roughness: 0.82, envMapIntensity: 0.38,
+      color: 0x626c84, map: photoPlaster ?? this.makeSidewalkTexture(),
+      emissive: 0x0d1222, emissiveIntensity: 0.32,
+      metalness: 0.14, roughness: 0.72, envMapIntensity: 0.62,
     }));
     this.terracottaRoofMat = this.track(new THREE.MeshStandardMaterial({
-      color: 0xd86e4c, map: photoRoof ?? undefined,
-      emissive: 0x2c120a, emissiveIntensity: 0.42,
-      metalness: 0.08, roughness: 0.78, envMapIntensity: 0.42,
+      color: 0x4e3c4a, map: photoRoof ?? undefined,
+      emissive: 0x140b18, emissiveIntensity: 0.32,
+      metalness: 0.18, roughness: 0.70, envMapIntensity: 0.58,
     }));
     this.facadeMats = {
       financial:  this.makeFacadeMat('financial'),
@@ -240,7 +295,16 @@ export class EnvironmentMaterials {
       lockdown:   this.makeFacadeMat('lockdown'),
     };
 
-    // 7. Selective Shanghai Billboards
+    // 7. Giant Pixel-LED Matrix Skyscraper Billboard Atlas (Ref 1 & 3!) + Legacy Billboards
+    const ledTex = loadPhotoTex('./textures/cyber_led_atlas.jpg', 1, 1, true);
+    if (ledTex) {
+      ledTex.wrapS = ledTex.wrapT = THREE.ClampToEdgeWrapping;
+      ledTex.anisotropy = 8;
+    }
+    this.cyberLedMat = this.track(new THREE.MeshBasicMaterial({
+      map: ledTex ?? undefined,
+      color: new THREE.Color(1.38, 1.38, 1.48),
+    }));
     this.buildBillboardMaterials();
 
     // 8. Animated Huangpu River Water Shader (neon skyline reflections)
@@ -566,20 +630,20 @@ export class EnvironmentMaterials {
 
         if (combined < litThreshold) {
           const tint = hash01(r * 13.7 + c * 29.1 + district.charCodeAt(0));
-          // Realistic interior architectural lighting (warm tungsten, soft daylight office white, subtle cool blue)
-          let colStr = '#dce8f6';
+          // Pure Midnight Cyberpunk architectural interior glow: electric cyan, cool blue, hot magenta & warm amber
+          let colStr = '#b8e6ff';
           if (district === 'financial') {
-            colStr = isLobby ? '#f5dca8' : tint < 0.48 ? '#d6e7fa' : tint < 0.80 ? '#f0d8aa' : '#9ed4f2';
+            colStr = isLobby ? '#9ceeff' : tint < 0.46 ? '#7ad8ff' : tint < 0.76 ? '#b4c8ff' : tint < 0.90 ? '#e68cff' : '#ffd89a';
           } else if (district === 'downtown') {
-            colStr = isLobby ? '#ffd898' : tint < 0.64 ? '#f2cc8c' : tint < 0.88 ? '#dce6f4' : '#e6b8f2';
+            colStr = isLobby ? '#ff8ae0' : tint < 0.38 ? '#68ecff' : tint < 0.68 ? '#ff7ce2' : tint < 0.86 ? '#ffd28c' : '#a094ff';
           } else if (district === 'industrial') {
-            colStr = tint < 0.78 ? '#f2aa52' : '#e67844';
+            colStr = tint < 0.72 ? '#ff9e42' : '#ff5a38';
           } else if (district === 'waterfront') {
-            colStr = tint < 0.68 ? '#f6d698' : '#cde4f8';
+            colStr = tint < 0.52 ? '#78e6ff' : tint < 0.82 ? '#ffd28e' : '#e08aff';
           } else if (district === 'lockdown') {
-            colStr = tint < 0.68 ? '#e83648' : '#c8d6e8';
+            colStr = tint < 0.68 ? '#ff2c48' : '#8cb8ff';
           } else {
-            colStr = tint < 0.58 ? '#d4e4f4' : '#f2cf94';
+            colStr = tint < 0.56 ? '#7cd8ff' : '#e68cff';
           }
           ag.fillStyle = colStr; ag.fillRect(x + 1, y + 1, ww - 2, wh - 2);
           eg.fillStyle = colStr; eg.fillRect(x + 1, y + 1, ww - 2, wh - 2);
@@ -607,16 +671,16 @@ export class EnvironmentMaterials {
     emissiveMap.wrapS = emissiveMap.wrapT = THREE.RepeatWrapping;
     emissiveMap.anisotropy = 4;
 
-    const isGlass = district === 'financial' || district === 'waterfront' || district === 'expressway';
+    const isGlass = district === 'financial' || district === 'waterfront' || district === 'expressway' || district === 'downtown';
     return this.track(new THREE.MeshStandardMaterial({
-      color: 0xd8e0ec,
+      color: 0xa4b4d2,
       map,
       emissiveMap,
       emissive: 0xffffff,
-      emissiveIntensity: district === 'lockdown' ? 0.84 : 0.72,
-      metalness: isGlass ? 0.68 : district === 'industrial' ? 0.42 : 0.28,
-      roughness: isGlass ? 0.22 : district === 'industrial' ? 0.62 : 0.54,
-      envMapIntensity: isGlass ? 1.18 : 0.52,
+      emissiveIntensity: district === 'lockdown' ? 1.05 : 0.96,
+      metalness: isGlass ? 0.74 : district === 'industrial' ? 0.48 : 0.36,
+      roughness: isGlass ? 0.18 : district === 'industrial' ? 0.58 : 0.46,
+      envMapIntensity: isGlass ? 1.55 : 0.72,
     }));
   }
 
@@ -670,6 +734,7 @@ export class EnvironmentMaterials {
   }
 
   update(time: number, fogColor?: THREE.Color): void {
+    this.wetRoadUniforms.uTime.value = time;
     this.waterMat.uniforms.uTime.value = time;
     this.oceanMat.uniforms.uTime.value = time;
     if (fogColor) {

@@ -1,0 +1,99 @@
+{
+	"connections": [
+		{ "from": "perlin_agg", "from_port": 0, "to": "col_albedo", "to_port": 0 },
+		{ "from": "col_albedo", "from_port": 0, "to": "Material", "to_port": 0 },
+		{ "from": "perlin_puddle", "from_port": 0, "to": "col_rough", "to_port": 0 },
+		{ "from": "col_rough", "from_port": 0, "to": "Material", "to_port": 2 },
+		{ "from": "perlin_agg", "from_port": 0, "to": "norm_agg", "to_port": 0 },
+		{ "from": "norm_agg", "from_port": 0, "to": "Material", "to_port": 4 }
+	],
+	"label": "CyberWetAsphalt",
+	"name": "CyberWetAsphalt",
+	"nodes": [
+		{
+			"name": "perlin_agg",
+			"node_position": { "x": -300, "y": -80 },
+			"parameters": {
+				"iterations": 5,
+				"persistence": 0.65,
+				"scale_x": 36,
+				"scale_y": 36
+			},
+			"type": "perlin"
+		},
+		{
+			"name": "perlin_puddle",
+			"node_position": { "x": -300, "y": 140 },
+			"parameters": {
+				"iterations": 4,
+				"persistence": 0.55,
+				"scale_x": 4,
+				"scale_y": 4
+			},
+			"type": "perlin"
+		},
+		{
+			"name": "col_albedo",
+			"node_position": { "x": -40, "y": -80 },
+			"parameters": {
+				"gradient": {
+					"interpolation": 1,
+					"points": [
+						{ "a": 1, "b": 0.055, "g": 0.042, "pos": 0.0, "r": 0.036 },
+						{ "a": 1, "b": 0.105, "g": 0.088, "pos": 0.55, "r": 0.075 },
+						{ "a": 1, "b": 0.165, "g": 0.145, "pos": 1.0, "r": 0.130 }
+					],
+					"type": "Gradient"
+				}
+			},
+			"type": "colorize"
+		},
+		{
+			"name": "col_rough",
+			"node_position": { "x": -40, "y": 140 },
+			"parameters": {
+				"gradient": {
+					"interpolation": 1,
+					"points": [
+						{ "a": 1, "b": 0.06, "g": 0.06, "pos": 0.0, "r": 0.06 },
+						{ "a": 1, "b": 0.08, "g": 0.08, "pos": 0.36, "r": 0.08 },
+						{ "a": 1, "b": 0.58, "g": 0.58, "pos": 0.52, "r": 0.58 },
+						{ "a": 1, "b": 0.76, "g": 0.76, "pos": 1.0, "r": 0.76 }
+					],
+					"type": "Gradient"
+				}
+			},
+			"type": "colorize"
+		},
+		{
+			"name": "norm_agg",
+			"node_position": { "x": -40, "y": 320 },
+			"parameters": {
+				"amount": 0.55,
+				"buffer": 1,
+				"param2": 0,
+				"size": 10
+			},
+			"type": "normal_map"
+		},
+		{
+			"name": "Material",
+			"node_position": { "x": 320, "y": 80 },
+			"parameters": {
+				"albedo_color": { "a": 1, "b": 1, "g": 1, "r": 1, "type": "Color" },
+				"ao_light_affect": 1,
+				"depth_scale": 0.05,
+				"emission_energy": 1,
+				"metallic": 0,
+				"normal_scale": 1,
+				"resolution": 1,
+				"roughness": 1,
+				"size": 10,
+				"subsurf_scatter_strength": 0
+			},
+			"type": "material"
+		}
+	],
+	"parameters": {},
+	"type": "graph"
+}

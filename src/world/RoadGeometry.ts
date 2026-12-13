@@ -539,36 +539,41 @@ export function buildRoadChunk(
               );
             }
 
-            // Sculpted boulevard street trees in granite planters (every other streetlight span along sidewalks!)
+            // Granite boulevard planter curbs (real Blender cyber_palm.glb instances mount here from City.ts!)
             if (canHaveTrees && d + 24 < segLen - 20) {
               const tu = (d + 24) / segLen;
               const tx = p0.x + (p1.x - p0.x) * tu + rux * (hw + 2.4) * s;
               const tz = p0.z + (p1.z - p0.z) * tu + ruz * (hw + 2.4) * s;
               if (!isWaterAt(tx, tz, 1.5)) {
-                const tSeed = Math.abs(Math.sin(tx * 0.13 + tz * 0.27));
-                const tScale = 0.88 + tSeed * 0.32;
-                const tRot = yaw + tSeed * 4.2;
                 curbB.box(tx, 0.22, tz, 1.65, 0.44, 1.65, yaw);
-                // Tapered round tree trunk + subtle upper fork
-                trunkB.taperedCylinder(tx, 0.35, tz, 0.24 * tScale, 0.13 * tScale, 3.0 * tScale, 6, tRot);
-                // Multi-cluster organic sculpted foliage crown (zero blocky cubes!)
-                foliageB.organicCrown(tx, 3.85 * tScale, tz, 2.05 * tScale, 1.85 * tScale, 1.95 * tScale, tRot);
-                foliageB.organicCrown(
-                  tx + Math.cos(tRot) * 0.72 * tScale,
-                  4.55 * tScale,
-                  tz + Math.sin(tRot) * 0.72 * tScale,
-                  1.42 * tScale, 1.25 * tScale, 1.38 * tScale,
-                  tRot + 1.1
-                );
-                foliageB.organicCrown(
-                  tx - Math.cos(tRot + 0.9) * 0.65 * tScale,
-                  3.55 * tScale,
-                  tz - Math.sin(tRot + 0.9) * 0.65 * tScale,
-                  1.30 * tScale, 1.10 * tScale, 1.25 * tScale,
-                  tRot + 2.3
-                );
               }
             }
+          }
+        }
+        // Overhead neon cyberpunk boulevard light gantries (high clearance, visual street canyon depth!)
+        if (!isBridge && !isExp && segLen > 140 && seg.width >= 20 &&
+            (seg.district === 'downtown' || seg.district === 'financial' || seg.district === 'waterfront')) {
+          const gantrySpan = seg.width + 3.2;
+          const gantryY = 11.4;
+          const neonHex = seg.district === 'downtown' ? ((si & 1) === 0 ? 0xff2bd6 : 0x00f0ff) : 0x00f0ff;
+          lampC.setHex(neonHex);
+          for (let gd = 68; gd < segLen - 54; gd += 130) {
+            const gu = gd / segLen;
+            const gx = p0.x + (p1.x - p0.x) * gu;
+            const gz = p0.z + (p1.z - p0.z) * gu;
+            const grux = r0.rx * (1 - gu) + r1.rx * gu;
+            const gruz = r0.rz * (1 - gu) + r1.rz * gu;
+            if (isWaterAt(gx, gz, 2)) continue;
+            // Side support columns clear outside the driving lanes
+            for (const s of [-1, 1]) {
+              const px = gx + grux * (hw + 1.55) * s;
+              const pz = gz + gruz * (hw + 1.55) * s;
+              steelB.box(px, gantryY * 0.5, pz, 0.42, gantryY, 0.42, yaw);
+              neonB.box(px - grux * 0.24 * s, gantryY * 0.55, pz - gruz * 0.24 * s, 0.14, gantryY * 0.72, 0.14, yaw, lampC.r * 1.6, lampC.g * 1.6, lampC.b * 1.6);
+            }
+            // High overhead truss crossbar + bright dual neon LED tube
+            steelB.box(gx, gantryY + 0.15, gz, gantrySpan, 0.48, 0.44, yaw);
+            neonB.box(gx, gantryY - 0.18, gz, gantrySpan * 0.92, 0.20, 0.26, yaw, lampC.r * 2.1, lampC.g * 2.1, lampC.b * 2.1);
           }
         }
         // Illuminated urban transit bus-stop shelter near mid-block on wide avenues!

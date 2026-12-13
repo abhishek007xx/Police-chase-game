@@ -153,6 +153,8 @@ export class Game {
     this.devMap = new DevCityMap();
     this.gps = new GpsNavigation(this.renderer.scene);
     this.escapeGate = new EscapeGate(this.renderer.scene);
+    // Pre-compile all city, vehicle & VFX WebGL2 shaders up front so gameplay never stutters
+    this.renderer.compileScene();
 
     window.addEventListener('keydown', (e) => {
       if (e.code === 'KeyM' && !e.repeat && this.mode !== 'boot') {

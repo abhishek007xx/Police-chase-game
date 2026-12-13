@@ -1011,8 +1011,8 @@ export class VehicleMeshes {
 
     this.pStripMat = new THREE.MeshBasicMaterial({ color: this.customNeonHex });
     this.pShellMat = new THREE.MeshPhysicalMaterial({
-      color: this.customPaintHex, metalness: 0.66, roughness: 0.16,
-      clearcoat: 1.0, clearcoatRoughness: 0.04, envMapIntensity: 2.0,
+      color: this.customPaintHex, metalness: 0.70, roughness: 0.14,
+      clearcoat: 1.0, clearcoatRoughness: 0.035, envMapIntensity: 2.25,
     });
     const shellMat = this.pShellMat;
     const carbonMat = new THREE.MeshStandardMaterial({
@@ -1451,14 +1451,14 @@ export class VehicleMeshes {
       g.add(this.pBrakeGlow);
     }
 
-    // Sleek NFS Heat neon underglow puddle under the BMW chassis
+    // Sleek NFS Heat neon underglow puddle under the BMW chassis (tight wet-road reflection!)
     this.pUnderMat = new THREE.MeshBasicMaterial({
       alphaMap: this.footprint,
-      color: this.customNeonHex, transparent: true, opacity: 0.28, depthWrite: false, blending: THREE.AdditiveBlending,
+      color: this.customNeonHex, transparent: true, opacity: 0.21, depthWrite: false, blending: THREE.AdditiveBlending,
     });
-    const under = new THREE.Mesh(new THREE.PlaneGeometry(halfW * 3.85, 7.4), this.pUnderMat);
+    const under = new THREE.Mesh(new THREE.PlaneGeometry(halfW * 2.95, 5.9), this.pUnderMat);
     under.rotation.x = -Math.PI / 2;
-    under.position.y = 0.095;
+    under.position.y = 0.088;
     under.renderOrder = 2;
     g.add(under);
 
@@ -1580,10 +1580,10 @@ export class VehicleMeshes {
       g.add(exHole);
     }
 
-    // ---- Bright Warm-White BMW Laser Headlight Spotlights illuminating the road ahead ----
+    // ---- Calibrated Cool-White BMW Laser Headlight Spotlights (preserves wet neon asphalt reflections!) ----
     for (const s of [-1, 1]) {
       // Light the road directly without a transparent cylinder in the hood camera.
-      const spot = new THREE.SpotLight(0xf6f9ff, 88, 115, 0.47, 0.84, 1.3);
+      const spot = new THREE.SpotLight(0xeef6ff, 54, 108, 0.42, 0.88, 1.35);
       spot.position.set(s * 0.65, 0.58, noseZ - 0.10);
       const tgt = new THREE.Object3D();
       tgt.position.set(s * 1.35, 0.05, 18);
@@ -1660,8 +1660,8 @@ export class VehicleMeshes {
       this.pUnderMat.color.setRGB(1.0, 0.72, 0.25);
     } else {
       this.pStripMat.color.setHex(this.customNeonHex);
-      const pulse = 0.24 + 0.05 * Math.sin(time * 4) + drift * 0.08;
-      this.pUnderMat.opacity = Math.min(0.36, pulse);
+      const pulse = 0.18 + 0.04 * Math.sin(time * 4) + drift * 0.07;
+      this.pUnderMat.opacity = Math.min(0.28, pulse);
       this.pUnderMat.color.setHex(this.customNeonHex).lerp(RED, drift * 0.35);
     }
     this.pUnderMat.opacity *= 0.82 * (1 - THREE.MathUtils.smoothstep(clearance, 0.05, 0.8));
@@ -1713,14 +1713,15 @@ export class VehicleMeshes {
     tailRotor.position.set(0.35, 0.2, -6.5);
     g.add(tailRotor);
 
-    // spotlight down
-    const spot = new THREE.SpotLight(0xd8e8ff, 110, 60, 0.42, 0.65, 1.5);
-    spot.position.set(0, -0.5, 0);
+    // spotlight down: attach directly to scene (always visible, intensity=0 when inactive)
+    // so toggling helicopter group visibility never alters NUM_SPOT_LIGHTS / triggers FXC shader stalls!
+    const spot = new THREE.SpotLight(0xd8e8ff, 0, 60, 0.42, 0.65, 1.5);
+    spot.position.set(0, -100, 0);
     const target = new THREE.Object3D();
-    target.position.set(0, -20, 0);
-    g.add(target);
+    target.position.set(0, -120, 0);
+    scene.add(target);
     spot.target = target;
-    g.add(spot);
+    scene.add(spot);
     // fake volumetric cone
     const coneGeo = new THREE.ConeGeometry(6.5, 20, 16, 1, true);
     coneGeo.translate(0, -10, 0);
@@ -1745,6 +1746,9 @@ export class VehicleMeshes {
       u.group.position.set(h.x, h.y, h.z);
       u.group.rotation.y = Math.atan2(u.group.position.x - h.tx, u.group.position.z - h.tz);
       u.group.rotation.z = Math.sin(time * 0.9 + idx) * 0.06;
+      u.spot.position.set(h.x, h.y - 0.5, h.z);
+      u.spot.target.position.set(h.x, h.y - 20.5, h.z);
+      u.spot.intensity = 110;
       u.rotor.rotation.y = time * 26 + idx;
       u.tailRotor.rotation.x = time * 30;
       const flash = reducedFlash ? 0.6 + 0.4 * Math.sin(time * 2) : (0.5 + 0.5 * Math.sin(time * 3.6 + idx * 1.7));
@@ -1753,6 +1757,7 @@ export class VehicleMeshes {
     }
     for (let i = idx; i < this.heliUnits.length; i++) {
       this.heliUnits[i].group.visible = false;
+      this.heliUnits[i].spot.intensity = 0;
     }
     this.heliLightOn = anyActive;
   }

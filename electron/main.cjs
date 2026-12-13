@@ -6,7 +6,10 @@ const { app, BrowserWindow, Menu, ipcMain } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
-// Force full GPU WebGL2 acceleration & immediate audio unlock for PC gaming
+// Force dedicated dGPU (NVIDIA Optimus / AMD Switchable) + hardware WebGL2 acceleration
+app.commandLine.appendSwitch('force_high_performance_gpu');
+app.commandLine.appendSwitch('use-gl', 'angle');
+app.commandLine.appendSwitch('use-angle', 'd3d11');
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
 app.commandLine.appendSwitch('enable-gpu-rasterization');
 app.commandLine.appendSwitch('enable-zero-copy');

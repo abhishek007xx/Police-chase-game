@@ -5,9 +5,10 @@
 // Preserves 100% compatibility with existing PlayerCar, Physics, PoliceAI, Director, and Game.
 
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
-  WALL, EXTENT, WORLD_SIZE, ROAD_HALF, BREAKER, REPAIR, SPEED_TRAP,
+  WALL, EXTENT, WORLD_SIZE, ROAD_HALF, BREAKER, REPAIR, SPEED_TRAP, CHUNK_SIZE,
 } from '../core/Config';
 import { hash01, rand } from '../utils/math';
 import { SpatialHash } from '../utils/SpatialHash';
@@ -20,7 +21,9 @@ import {
 import { EnvironmentMaterials } from './Materials';
 import { LightingManager } from './LightingManager';
 import { ChunkStreamer } from './ChunkStreamer';
-import { buildHeroLandmarks, buildGlobalSkylineLOD, type LandmarkAnimRefs } from './BuildingGenerator';
+import {
+  buildHeroLandmarks, buildGlobalSkylineLOD, computeChunkLots, towerShaftFor, type LandmarkAnimRefs,
+} from './BuildingGenerator';
 import { buildCoastAndBeach } from './CoastAndBeach';
 import { TrainNetwork } from './TrainNetwork';
 import type {
@@ -113,6 +116,155 @@ export class City {
 
     // Synchronously warm up detailed chunks around the starting gateway so frame 1 is 100% rich!
     this.streamer.warmup(this.startPoint.x, this.startPoint.z);
+
+    // Async Blender 5.3.1 instanced city props (palm silhouettes + rooftop comms masts, 4 draw calls total!)
+    this.loadBlenderCityProps();
+  }
+
+  private loadBlenderCityProps(): void {
+    const loader = new GLTFLoader();
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const pos = new THREE.Vector3();
+    const sc = new THREE.Vector3();
+    const up = new THREE.Vector3(0, 1, 0);
+
+    // 1. Collect deterministic palm placements along downtown/waterfront/financial planters + coastal beach promenade
+    const palms: { x: number; y: number; z: number; rot: number; scale: number }[] = [];
+    for (let si = 0; si < this.graph.segments.length; si++) {
+      const seg = this.graph.segments[si];
+      if (seg.category === 'alley' || seg.isTunnel || seg.isBridge || seg.category === 'expressway') continue;
+      if (seg.district === 'industrial' || seg.district === 'lockdown') continue;
+      const hw = seg.width * 0.5;
+      const pts = seg.points;
+      let accumDist = 0;
+      for (let k = 0; k < pts.length - 1; k++) {
+        const p0 = pts[k], p1 = pts[k + 1];
+        const segLen = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+        if (segLen < 46) { accumDist += segLen; continue; }
+        const rux = (p1.z - p0.z) / segLen;
+        const ruz = -(p1.x - p0.x) / segLen;
+        const yaw = Math.atan2(p1.x - p0.x, p1.z - p0.z);
+        for (let d = 24; d + 24 < segLen - 20; d += 52) {
+          const baseSide = ((Math.floor((accumDist + d) / 52) + si) & 1) === 0 ? 1 : -1;
+          const sides = seg.category === 'boulevard' ? [-1, 1] : [baseSide];
+          const tu = (d + 24) / segLen;
+          for (const s of sides) {
+            const tx = p0.x + (p1.x - p0.x) * tu + rux * (hw + 2.4) * s;
+            const tz = p0.z + (p1.z - p0.z) * tu + ruz * (hw + 2.4) * s;
+            if (isWaterAt(tx, tz, 1.5)) continue;
+            const tSeed = hash01(tx * 0.13 + tz * 0.27 + 5.1);
+            // Keep density sleek & readable: all downtown/waterfront boulevards, ~55% of secondary streets
+            if (seg.category !== 'boulevard' && tSeed > 0.55) continue;
+            palms.push({
+              x: tx, y: 0.36, z: tz,
+              rot: yaw + tSeed * Math.PI * 2,
+              scale: 0.86 + tSeed * 0.42,
+            });
+          }
+        }
+        accumDist += segLen;
+      }
+    }
+    // Coastal beachfront promenade palms (West beach boardwalk + Northern bay curve)
+    for (let z = -2200; z <= 2200; z += 48) {
+      const seed = hash01(z * 0.071 + 13.7);
+      palms.push({
+        x: -2572 + (seed - 0.5) * 14, y: 0.15, z,
+        rot: seed * Math.PI * 2,
+        scale: 1.05 + seed * 0.45,
+      });
+    }
+
+    if (palms.length > 0) {
+      loader.load('./models/cyber_palm.glb', (gltf) => {
+        const meshes: THREE.Mesh[] = [];
+        gltf.scene.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) meshes.push(obj);
+        });
+        for (const src of meshes) {
+          const mat = (src.material as THREE.MeshStandardMaterial).clone();
+          if (src.name === 'PalmFronds') {
+            mat.color.setHex(0x132c24);
+            mat.emissive.setHex(0x061b26);
+            mat.emissiveIntensity = 0.45;
+            mat.roughness = 0.55;
+            mat.side = THREE.DoubleSide;
+          } else {
+            mat.color.setHex(0x2d241e);
+            mat.roughness = 0.88;
+          }
+          const inst = new THREE.InstancedMesh(src.geometry, mat, palms.length);
+          for (let i = 0; i < palms.length; i++) {
+            const p = palms[i];
+            q.setFromAxisAngle(up, p.rot);
+            m4.compose(pos.set(p.x, p.y, p.z), q, sc.set(p.scale, p.scale, p.scale));
+            inst.setMatrixAt(i, m4);
+          }
+          inst.instanceMatrix.needsUpdate = true;
+          inst.frustumCulled = false;
+          inst.matrixAutoUpdate = false;
+          inst.updateMatrix();
+          this.group.add(inst);
+        }
+      }, undefined, () => { /* optional Blender prop */ });
+    }
+
+    // 2. Collect deterministic rooftop comms masts seated dead-center on flat-roofed skyscraper shafts (ZERO floating!)
+    const roofs: { x: number; y: number; z: number; rot: number; scale: number }[] = [];
+    const halfChunks = Math.ceil(EXTENT / CHUNK_SIZE);
+    for (let cx = -halfChunks; cx < halfChunks; cx++) {
+      for (let cz = -halfChunks; cz < halfChunks; cz++) {
+        const lots = computeChunkLots(cx, cz, this.graph);
+        for (let i = 0; i < lots.length; i++) {
+          const b = lots[i];
+          if (b.h < 42) continue;
+          const shaft = towerShaftFor(b);
+          if (!shaft || !shaft.flatRoof) continue;
+          if (hash01(b.seed * 97.3) > 0.45) continue;
+          const extraCrown =
+            (b.district === 'downtown' || b.district === 'financial') && b.h > 38
+              ? 12 + hash01(b.seed * 83.9) * 18
+              : 0;
+          roofs.push({
+            x: shaft.x,
+            y: shaft.yTop + extraCrown - 0.6,
+            z: shaft.z,
+            rot: hash01(b.seed * 61.9) * Math.PI * 2,
+            scale: 0.9 + hash01(b.seed * 13.3) * 0.55,
+          });
+        }
+      }
+    }
+
+    if (roofs.length > 0) {
+      loader.load('./models/cyber_rooftop.glb', (gltf) => {
+        const meshes: THREE.Mesh[] = [];
+        gltf.scene.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) meshes.push(obj);
+        });
+        for (const src of meshes) {
+          const isBeacon = src.name === 'CyberBeacon';
+          const mat = isBeacon
+            ? new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 0.22, 0.36) })
+            : new THREE.MeshStandardMaterial({
+                color: 0x162030, metalness: 0.82, roughness: 0.36, envMapIntensity: 1.35,
+              });
+          const inst = new THREE.InstancedMesh(src.geometry, mat, roofs.length);
+          for (let i = 0; i < roofs.length; i++) {
+            const r = roofs[i];
+            q.setFromAxisAngle(up, r.rot);
+            m4.compose(pos.set(r.x, r.y, r.z), q, sc.set(r.scale, r.scale, r.scale));
+            inst.setMatrixAt(i, m4);
+          }
+          inst.instanceMatrix.needsUpdate = true;
+          inst.frustumCulled = false;
+          inst.matrixAutoUpdate = false;
+          inst.updateMatrix();
+          this.group.add(inst);
+        }
+      }, undefined, () => { /* optional Blender prop */ });
+    }
   }
 
   setQuality(q: number): void {

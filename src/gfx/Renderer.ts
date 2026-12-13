@@ -7,6 +7,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
 import { QUALITY_PRESETS } from '../core/Config';
 
 // ------------------------------------------------------------------
@@ -105,6 +106,7 @@ export class Renderer {
   composer: EffectComposer;
   bloom: UnrealBloomPass;
   grade: ShaderPass;
+  smaa: SMAAPass;
 
   renderScale = 1;
   targetScale = 1;
@@ -124,40 +126,46 @@ export class Renderer {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.14;
+    this.renderer.toneMappingExposure = 1.08;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x090e1f);
-    // crisp midnight neon haze: deep night atmosphere with long clear sightlines
-    this.scene.fog = new THREE.FogExp2(0x0c1328, 0.00135);
+    this.scene.background = new THREE.Color(0x040714);
+    // Pure Midnight Cyberpunk volumetric haze: deep electric midnight-indigo atmosphere
+    this.scene.fog = new THREE.FogExp2(0x0a1026, 0.00125);
 
     this.camera = new THREE.PerspectiveCamera(62, 1, 0.3, 4800);
     this.camera.position.set(0, 6, -12);
 
-    // balanced midnight neon + moonlight lighting (rich night mood while keeping every road & car readable!)
-    const hemi = new THREE.HemisphereLight(0x5278cc, 0x1a2033, 1.28);
+    // High-contrast midnight cyberpunk lighting: deep wet shadows + vivid cyan/magenta city bounce
+    const hemi = new THREE.HemisphereLight(0x4a78e6, 0x0b0e1e, 0.72);
     this.scene.add(hemi);
-    const ambient = new THREE.AmbientLight(0x283654, 0.62);
+    const ambient = new THREE.AmbientLight(0x162242, 0.34);
     this.scene.add(ambient);
-    const moon = new THREE.DirectionalLight(0xc4dcff, 1.75);
+    const moon = new THREE.DirectionalLight(0x8cc8ff, 1.32);
     moon.position.set(180, 290, 260);
     this.scene.add(moon);
-    const fill = new THREE.DirectionalLight(0xa864ff, 0.65);
+    const fill = new THREE.DirectionalLight(0xdc3aff, 0.78);
     fill.position.set(-190, 110, -220);
     this.scene.add(fill);
 
-    const msaaTarget = new THREE.WebGLRenderTarget(1, 1, {
+    // Single-sample HalfFloat HDR target + display-space SMAAPass (saves ~3ms GPU @ 1200p vs 4x MSAA FBO)
+    const hdrTarget = new THREE.WebGLRenderTarget(1, 1, {
       type: THREE.HalfFloatType,
-      samples: this.renderer.capabilities.isWebGL2 ? 4 : 0,
+      samples: 0,
     });
-    this.composer = new EffectComposer(this.renderer, msaaTarget);
+    this.composer = new EffectComposer(this.renderer, hdrTarget);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.42, 0.38, 0.82);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.45, 0.44, 0.85);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     this.grade = new ShaderPass(NeonGradeShader);
-    this.grade.renderToScreen = true;
     this.composer.addPass(this.grade);
+    this.smaa = new SMAAPass(1, 1);
+    this.composer.addPass(this.smaa);
+  }
+
+  compileScene(): void {
+    this.renderer.compile(this.scene, this.camera);
   }
 
   setQuality(q: number): void {
@@ -166,10 +174,11 @@ export class Renderer {
     this.renderScale = p.scale;
     this.bloomOn = p.bloom;
     this.bloom.enabled = p.bloom;
-    // silky neon-night bloom on headlights, taillights, underglow & skyline crowns (never blinding)
-    this.bloom.strength = q === 0 ? 0 : q === 1 ? 0.30 : q === 2 ? 0.42 : 0.50;
-    this.bloom.radius = 0.38;
-    this.bloom.threshold = 0.82;
+    // Controlled cyberpunk neon bloom on LED walls, signs, taillights & wet street reflections
+    this.bloom.strength = q === 0 ? 0 : q === 1 ? 0.34 : q === 2 ? 0.45 : 0.54;
+    this.bloom.radius = 0.44;
+    this.bloom.threshold = 0.85;
+    this.smaa.enabled = q >= 1;
     const gradeAmt = q === 0 ? 0.6 : q === 3 ? 1.0 : 0.85;
     this.grade.uniforms.uAmount.value = gradeAmt;
     this.resize(this.w, this.h);

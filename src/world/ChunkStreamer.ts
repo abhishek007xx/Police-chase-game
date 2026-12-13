@@ -216,6 +216,12 @@ export class ChunkStreamer {
     const allCol = road.colliders.length > 0 ? [...bldg.colliders, ...road.colliders] : bldg.colliders;
     this.collisionCache.set(key, allCol);
 
+    // Freeze static chunk transforms so Three.js skips per-frame updateMatrixWorld traversal
+    group.updateMatrixWorld(true);
+    group.traverse((obj) => {
+      obj.matrixAutoUpdate = false;
+    });
+
     this.root.add(group);
     this.visualChunks.set(key, { key, cx, cz, group, disposables, lastUsed: this.frameCounter });
   }
