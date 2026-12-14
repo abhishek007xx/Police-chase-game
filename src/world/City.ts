@@ -26,6 +26,7 @@ import {
 } from './BuildingGenerator';
 import { buildCoastAndBeach } from './CoastAndBeach';
 import { TrainNetwork } from './TrainNetwork';
+import { NeoTokyoVFX } from './NeoTokyoVFX';
 import type {
   Aabb, RampDef, Barrier, RepairBay, SpeedTrap, BiomeId, BridgeDef, SkyRing, CityStats, DistrictId,
 } from '../types';
@@ -39,6 +40,7 @@ export class City {
   lighting!: LightingManager;
   streamer!: ChunkStreamer;
   trainNetwork!: TrainNetwork;
+  neoTokyo!: NeoTokyoVFX;
 
   readonly startPoint = CITY_START;
   readonly destination = CITY_DESTINATION;
@@ -145,6 +147,11 @@ export class City {
     this.buildSkywayTraffic();
     this.buildHighwayStuds();
     this.buildSteamVents();
+
+    // Neo-Tokyo 2099 Hologram Dragons, Swimming Koi, Cyber-Girl/Samurai/Dragon/KAZE Billboards,
+    // Giant Glass Sakura Bio-Domes, Sakura Boulevard, Neon Waterfall Canyons, Smokestack Refineries & Flying Spinners!
+    this.neoTokyo = new NeoTokyoVFX();
+    this.neoTokyo.build(this.group, this.graph);
   }
 
   private loadBlenderHeroCrowns(): void {
@@ -676,9 +683,9 @@ export class City {
 
     // 3 Monumental E-W Elevated Expressways strictly on odd multiples of 180m (ZERO road/train/landmark overlap!)
     const skyways: { z: number; minX: number; maxX: number; accent: number }[] = [
-      { z: -1980, minX: -2340, maxX: 1620, accent: 0x00e8ff }, // Puxi–Pudong South Crosstown Skyway (180m straight ahead of Start!)
-      { z:  -180, minX: -2340, maxX:  360, accent: 0xffaa32 }, // Pudong Financial Central Skyway (visible from Financial Core!)
-      { z:   900, minX: -2340, maxX: 1980, accent: 0x38a8ff }, // North Bund–Waterfront Elevated Expressway!
+      { z: -1980, minX: -2340, maxX: 1620, accent: 0xff28c8 }, // Shuto Expwy 9 Hot-Pink Neon Crosstown Skyway (180m straight ahead of Start!)
+      { z:  -180, minX: -2340, maxX:  360, accent: 0x00e8ff }, // Pudong Financial Electric-Cyan Central Skyway!
+      { z:   900, minX: -2340, maxX: 1980, accent: 0xd838ff }, // North Bund–Waterfront Neon Violet Elevated Expressway!
     ];
 
     const spans: { x: number; y: number; z: number; rot: number; hex: number }[] = [];
@@ -1119,7 +1126,8 @@ export class City {
     this.group.add(ground);
 
     // Sweeping Curved Huangpu River mesh running South (-3100) to North (+3100)
-    const STEPS = 64;
+    // High-resolution smooth S-curve + grounded dark-concrete quay embankments & warm riverfront lamps!
+    const STEPS = 128;
     const z0 = -EXTENT - 200, z1 = EXTENT + 200;
     const pos: number[] = [];
     const uvs: number[] = [];
@@ -1128,9 +1136,9 @@ export class City {
       const t = i / STEPS;
       const z = z0 + (z1 - z0) * t;
       const rx = riverCenterX(z);
-      const hw = riverHalfWidth(z) + 12;
-      pos.push(rx - hw, 0.015, z, rx + hw, 0.015, z);
-      uvs.push(0, t * 20, 1, t * 20);
+      const hw = riverHalfWidth(z) + 10;
+      pos.push(rx - hw, 0.02, z, rx + hw, 0.02, z);
+      uvs.push(0, t * 40, 1, t * 40);
       if (i < STEPS) {
         const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
         idx.push(a, c, b, b, c, d);
@@ -1144,6 +1152,132 @@ export class City {
     const riverMesh = new THREE.Mesh(rGeo, this.materials.waterMat);
     riverMesh.frustumCulled = false;
     this.group.add(riverMesh);
+
+    // Grounded Concrete Riverfront Seawalls + Quay Parapets + Warm Promenade Posts along BOTH banks
+    // (100% skips bridge road crossings using RoadGraph clearance!)
+    const quayVerts: number[] = [];
+    const capVerts: number[] = [];
+    const postPositions: [number, number][] = [];
+    for (let i = 0; i < STEPS; i++) {
+      const t0 = i / STEPS, t1 = (i + 1) / STEPS;
+      const za = z0 + (z1 - z0) * t0;
+      const zb = z0 + (z1 - z0) * t1;
+      const zm = (za + zb) * 0.5;
+      if (zm > 2460) continue; // open cleanly into North Harbor Bay
+      const rxa = riverCenterX(za), hwa = riverHalfWidth(za) + 9.5;
+      const rxb = riverCenterX(zb), hwb = riverHalfWidth(zb) + 9.5;
+      for (const side of [-1, 1]) {
+        const xa = rxa + side * hwa;
+        const xb = rxb + side * hwb;
+        const xm = (xa + xb) * 0.5;
+        // Skip bridge crossings & ramps so quay parapet never obstructs any road!
+        if (this.graph.clearanceFromRoads(xm, zm, 28) < 16) continue;
+        const out = side * 3.6;
+        const outTop = side * 4.4;
+        // Sloped wet-dark seawall embankment rising from water edge (0.0 -> 1.55m)
+        const pushQ = (a: number[], b: number[], c: number[]) => {
+          quayVerts.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+        };
+        const p0 = [xa, 0.0, za], p1 = [xb, 0.0, zb];
+        const p2 = [xa + side * 0.9, 1.55, za], p3 = [xb + side * 0.9, 1.55, zb];
+        const p4 = [xa + outTop, 1.55, za], p5 = [xb + outTop, 1.55, zb];
+        const p6 = [xa + outTop, 0.0, za], p7 = [xb + outTop, 0.0, zb];
+        if (side > 0) {
+          pushQ(p0, p2, p1); pushQ(p1, p2, p3); // water-facing sloped seawall
+          pushQ(p2, p4, p3); pushQ(p3, p4, p5); // top promenade deck
+          pushQ(p4, p6, p5); pushQ(p5, p6, p7); // landward edge
+        } else {
+          pushQ(p0, p1, p2); pushQ(p1, p3, p2);
+          pushQ(p2, p3, p4); pushQ(p3, p5, p4);
+          pushQ(p4, p5, p6); pushQ(p5, p7, p6);
+        }
+        // Subtle concrete coping parapet lip along river edge
+        const c0 = [xa + side * 0.8, 1.55, za], c1 = [xb + side * 0.8, 1.55, zb];
+        const c2 = [xa + side * 1.4, 2.05, za], c3 = [xb + side * 1.4, 2.05, zb];
+        const c4 = [xa + out * 0.52, 2.05, za], c5 = [xb + out * 0.52, 2.05, zb];
+        const pushC = (a: number[], b: number[], c: number[]) => {
+          capVerts.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+        };
+        if (side > 0) {
+          pushC(c0, c2, c1); pushC(c1, c2, c3);
+          pushC(c2, c4, c3); pushC(c3, c4, c5);
+        } else {
+          pushC(c0, c1, c2); pushC(c1, c3, c2);
+          pushC(c2, c3, c4); pushC(c3, c5, c4);
+        }
+        if (i % 2 === 0) {
+          postPositions.push([xm + side * 1.6, zm]);
+        }
+      }
+    }
+    if (quayVerts.length > 0) {
+      const qGeo = new THREE.BufferGeometry();
+      qGeo.setAttribute('position', new THREE.Float32BufferAttribute(quayVerts, 3));
+      qGeo.computeVertexNormals();
+      // Procedural weathered concrete masonry + damp dark waterline seawall texture!
+      const swCv = document.createElement('canvas');
+      swCv.width = 256; swCv.height = 256;
+      const sg = swCv.getContext('2d')!;
+      const grad = sg.createLinearGradient(0, 0, 0, 256);
+      grad.addColorStop(0.0, '#2a3342');
+      grad.addColorStop(0.52, '#202936');
+      grad.addColorStop(0.74, '#131d26'); // wet waterline darkening + algae moss tint
+      grad.addColorStop(1.0, '#0c141c');
+      sg.fillStyle = grad; sg.fillRect(0, 0, 256, 256);
+      sg.strokeStyle = 'rgba(8, 12, 18, 0.55)'; sg.lineWidth = 2;
+      for (let y = 0; y < 256; y += 32) {
+        sg.beginPath(); sg.moveTo(0, y); sg.lineTo(256, y); sg.stroke();
+        const off = ((y / 32) % 2) * 32;
+        for (let x = off; x < 256; x += 64) {
+          sg.beginPath(); sg.moveTo(x, y); sg.lineTo(x, y + 32); sg.stroke();
+        }
+      }
+      const swTex = new THREE.CanvasTexture(swCv);
+      swTex.colorSpace = THREE.SRGBColorSpace;
+      swTex.wrapS = swTex.wrapT = THREE.RepeatWrapping;
+      // Add world-space UVs so blocks & wet tide line align cleanly
+      const qUvs = new Float32Array((quayVerts.length / 3) * 2);
+      for (let vi = 0; vi < quayVerts.length / 3; vi++) {
+        qUvs[vi * 2] = quayVerts[vi * 3 + 2] * 0.08;
+        qUvs[vi * 2 + 1] = 1.0 - Math.min(1, Math.max(0, quayVerts[vi * 3 + 1] / 1.6));
+      }
+      qGeo.setAttribute('uv', new THREE.BufferAttribute(qUvs, 2));
+      const qMat = new THREE.MeshStandardMaterial({
+        map: swTex, color: 0xccd8e8, metalness: 0.16, roughness: 0.48, envMapIntensity: 0.85,
+      });
+      const qMesh = new THREE.Mesh(qGeo, qMat);
+      qMesh.frustumCulled = false;
+      qMesh.matrixAutoUpdate = false;
+      qMesh.updateMatrix();
+      this.group.add(qMesh);
+    }
+    if (capVerts.length > 0) {
+      const cGeo = new THREE.BufferGeometry();
+      cGeo.setAttribute('position', new THREE.Float32BufferAttribute(capVerts, 3));
+      cGeo.computeVertexNormals();
+      const cMesh = new THREE.Mesh(cGeo, this.materials.barrierConcreteMat);
+      cMesh.frustumCulled = false;
+      cMesh.matrixAutoUpdate = false;
+      cMesh.updateMatrix();
+      this.group.add(cMesh);
+    }
+    if (postPositions.length > 0) {
+      // Warm Shanghai-Bund style glowing quay promenade bollard lanterns (1 draw call, Layer 1!)
+      const lGeo = new THREE.BoxGeometry(0.45, 0.95, 0.45);
+      const lMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.55, 1.18, 0.68) });
+      const lInst = new THREE.InstancedMesh(lGeo, lMat, postPositions.length);
+      lInst.layers.set(1);
+      const m4 = new THREE.Matrix4();
+      for (let i = 0; i < postPositions.length; i++) {
+        m4.makeTranslation(postPositions[i][0], 2.52, postPositions[i][1]);
+        lInst.setMatrixAt(i, m4);
+      }
+      lInst.instanceMatrix.needsUpdate = true;
+      lInst.frustumCulled = false;
+      lInst.matrixAutoUpdate = false;
+      lInst.updateMatrix();
+      this.group.add(lInst);
+    }
   }
 
   private buildPerimeterWalls(): void {
@@ -1772,6 +1906,7 @@ export class City {
       sl.rotation.z = Math.cos(time * (0.38 + i * 0.10) + i * 1.4) * 0.34;
     }
     if (this.trainNetwork) this.trainNetwork.update(time);
+    if (this.neoTokyo) this.neoTokyo.update(time, dt, focusX, focusZ);
     if (this.steamMat) this.steamMat.uniforms.uTime.value = time;
 
     // Floating Stunt Boost Sky-Rings

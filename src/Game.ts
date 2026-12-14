@@ -33,7 +33,7 @@ import {
 import { clamp, clamp01, damp, rand, fmtTime, dist, wrapAngle, makeRng } from './utils/math';
 import type { Records, PoliceEnt, TakedownKind, ActiveContract, CheckpointState } from './types';
 
-type Mode = 'boot' | 'menu' | 'playing' | 'paused' | 'gameover';
+type Mode = 'boot' | 'menu' | 'playing' | 'paused' | 'photo' | 'gameover';
 
 export class Game {
   renderer: Renderer;
@@ -101,6 +101,15 @@ export class Game {
   private goAngle = 0;
   // countdown before Enter/Space can restart the run (anti accidental skip)
   private goConfirmT = 0;
+  // Cinematic PC Photo Mode ([P]) free orbit camera state
+  private photoYaw = 0;
+  private photoPitch = 0.22;
+  private photoDist = 9.5;
+  private photoHeight = 1.1;
+  private photoDrag = false;
+  private photoLastX = 0;
+  private photoLastY = 0;
+  private photoKeys = new Set<string>();
 
   // camera
   camModeIdx = 0;
@@ -125,6 +134,7 @@ export class Game {
   private wreckSmokeT = 0;
   private speedMilestone = 0;
   private slipstreamT = 0;
+  private lastSandwichWarnT = -10;
 
   // fps
   private frameAcc = 0;
@@ -168,7 +178,59 @@ export class Game {
         this.gps.setEnabled(!this.gps.enabled);
         this.audio.uiSelect();
       }
+      if (e.code === 'KeyN' && !e.repeat && (this.mode === 'playing' || this.mode === 'paused')) {
+        this.audio.music.nextTrack();
+        const tr = this.audio.music.getCurrentTrack();
+        if (tr) this.ui.toast(`♫ ${tr.title}`);
+      }
+      if (e.code === 'KeyB' && !e.repeat && (this.mode === 'playing' || this.mode === 'paused')) {
+        this.audio.music.prevTrack();
+        const tr = this.audio.music.getCurrentTrack();
+        if (tr) this.ui.toast(`♫ ${tr.title}`);
+      }
+      if (e.code === 'KeyP' && !e.repeat) {
+        if (this.mode === 'playing') this.enterPhotoMode();
+        else if (this.mode === 'photo') this.exitPhotoMode();
+      }
+      if (this.mode === 'photo') {
+        this.photoKeys.add(e.code);
+        if (e.code === 'Escape' && !e.repeat) this.exitPhotoMode();
+        if (e.code === 'Space' && !e.repeat) {
+          e.preventDefault();
+          this.capturePhotoSnapshot();
+        }
+      }
     });
+    window.addEventListener('keyup', (e) => {
+      this.photoKeys.delete(e.code);
+    });
+    window.addEventListener('pointerdown', (e) => {
+      if (this.mode !== 'photo') return;
+      if ((e.target as HTMLElement)?.closest('#photo-bar')) return;
+      this.photoDrag = true;
+      this.photoLastX = e.clientX;
+      this.photoLastY = e.clientY;
+    });
+    window.addEventListener('pointermove', (e) => {
+      if (!this.photoDrag || this.mode !== 'photo') return;
+      const dx = e.clientX - this.photoLastX;
+      const dy = e.clientY - this.photoLastY;
+      this.photoLastX = e.clientX;
+      this.photoLastY = e.clientY;
+      this.photoYaw -= dx * 0.006;
+      this.photoPitch = clamp(this.photoPitch + dy * 0.0045, 0.04, 1.15);
+    });
+    window.addEventListener('pointerup', () => { this.photoDrag = false; });
+    window.addEventListener('wheel', (e) => {
+      if (this.mode !== 'photo') return;
+      this.photoDist = clamp(this.photoDist + e.deltaY * 0.008, 4.8, 28.0);
+    }, { passive: true });
+    document.getElementById('photo-snap-btn')?.addEventListener('click', () => this.capturePhotoSnapshot());
+    document.getElementById('photo-exit-btn')?.addEventListener('click', () => this.exitPhotoMode());
+
+    this.traffic.onUndercover = (x, z, heading) => {
+      this.director.flipUndercover(x, z, heading);
+    };
 
     this.wireUI();
     // Show native PC "QUIT TO DESKTOP" menu button when running inside standalone Windows .exe!
@@ -179,9 +241,10 @@ export class Game {
     this.input.attach();
     this.input.onAnyInput = () => this.audio.init();
 
-    // place the hero car at the canonical Shanghai start gateway (zero civilian traffic)
+    // place the hero car at the canonical Shanghai start gateway + seed light civilian traffic
     this.player.reset(this.city.startPoint.x, this.city.startPoint.z, this.city.startPoint.heading);
-    this.meshes.syncTraffic([], 0, 0, 0.016);
+    this.traffic.reset(this.player, this.city);
+    this.meshes.syncTraffic(this.traffic.list, this.player.x, this.player.z, 0.016, this.city);
 
     this.audio.volumes = {
       music: this.settings.musicVol / 100,
@@ -248,6 +311,15 @@ export class Game {
     this.ui.onSelectCar = (id) => {
       if (!this.records.unlockedCars.includes(id)) return;
       this.records.selectedCar = id;
+      if (id === 'nightrunner' && this.records.paintIdx === 0 && this.records.neonIdx === 0) {
+        this.records.paintIdx = 1; // Obsidian Carbon
+        this.records.neonIdx = 1;  // Hot Magenta
+        this.records.flameIdx = 1; // Neon Pink
+      } else if (id === 'vex01' && this.records.paintIdx === 1 && this.records.neonIdx === 1) {
+        this.records.paintIdx = 0; // M3 Silver
+        this.records.neonIdx = 0;  // Cyber Cyan
+        this.records.flameIdx = 0; // Plasma Blue
+      }
       saveRecords(this.records);
       this.applySelectedCar();
       this.ui.renderGarage(this.records);
@@ -442,7 +514,9 @@ export class Game {
       this.rivals.reset();
     }
     this.routeTrail = [{ x: this.player.x, z: this.player.z }];
-    this.meshes.syncTraffic([], 0, 0, 0.016);
+    this.traffic.reset(this.player, this.city);
+    this.meshes.syncTraffic(this.traffic.list, this.player.x, this.player.z, 0.016, this.city);
+    this.lastSandwichWarnT = -10;
     this.effects.clear();
     this.ui.hideAll();
     this.ui.hideDispatch();
@@ -474,6 +548,8 @@ export class Game {
     this.audio.init();
     this.audio.music.setOverdrive(false);
     this.audio.musicTier(0);
+    this.audio.music.setHudVisible(true);
+    this.audio.music.ensurePlaying();
     this.audio.duckMusic();
     this.radio.setMuted(this.settings.sfxVol <= 0);
     this.radio.onStart(performance.now() / 1000);
@@ -510,7 +586,8 @@ export class Game {
     this.escapeGate.reset();
     this.effects.clear();
     this.player.reset(this.city.startPoint.x, this.city.startPoint.z, this.city.startPoint.heading);
-    this.meshes.syncTraffic([], 0, 0, 0.016);
+    this.traffic.reset(this.player, this.city);
+    this.meshes.syncTraffic(this.traffic.list, this.player.x, this.player.z, 0.016, this.city);
     this.director.spawnPatrols(this.city, 12, this.player);
     this.ui.hideAll();
     this.ui.hideDispatch();
@@ -519,6 +596,7 @@ export class Game {
     this.ui.hidePanels();
     this.audio.music.setOverdrive(false);
     this.audio.musicTier(0);
+    this.audio.music.setHudVisible(false);
     this.radio.reset();
   }
 
@@ -555,6 +633,7 @@ export class Game {
       case 'menu': this.updateMenu(dtRaw); break;
       case 'playing': this.updatePlaying(dt, dtRaw); break;
       case 'paused': this.updatePaused(dtRaw); break;
+      case 'photo': this.updatePhoto(dtRaw); break;
       case 'gameover': this.updateGameOver(dtRaw); break;
     }
 
@@ -604,8 +683,9 @@ export class Game {
     this.renderer.camera.updateProjectionMatrix();
     this.renderer.setPostFX(performance.now() / 1000, 0.12, 0);
 
-    // ambient patrols (no civilian traffic)
+    // ambient patrols & light city traffic
     this.director.update(dt, this.player, 0, this.city, 0, false);
+    this.traffic.update(dt, this.player, this.director.police, false, this.city, this.effects, this.physics.events);
     this.syncVisuals(dt, 0, false);
     this.effects.update(dt, performance.now() / 1000);
     this.city.update(performance.now() / 1000, dt, this.settings.reducedFlash,
@@ -636,6 +716,78 @@ export class Game {
     this.audio.update(dtRaw, this.player, this.director.police, this.director.helis,
       this.renderer.camera.position.x, this.renderer.camera.position.y, this.renderer.camera.position.z,
       true, false, this.tmpCamDir.x, this.tmpCamDir.y, this.tmpCamDir.z);
+    this.renderer.render();
+  }
+
+  // ------------------------------------------------------------------
+  // CINEMATIC PC PHOTO MODE ([P]) — Free Orbit Camera + Crisp PNG Snapshot!
+  // ------------------------------------------------------------------
+  enterPhotoMode(): void {
+    if (this.mode !== 'playing') return;
+    this.mode = 'photo';
+    this.photoKeys.clear();
+    this.photoDrag = false;
+    this.photoYaw = this.player.heading + Math.PI + 0.42;
+    this.photoPitch = 0.19;
+    this.photoDist = 8.4;
+    this.photoHeight = 1.05;
+    document.getElementById('hud')?.classList.add('hidden');
+    document.getElementById('car-radio-pill')?.classList.add('hidden');
+    document.getElementById('photo-bar')?.classList.remove('hidden');
+    this.audio.uiSelect();
+  }
+
+  exitPhotoMode(): void {
+    if (this.mode !== 'photo') return;
+    this.mode = 'playing';
+    this.photoKeys.clear();
+    this.photoDrag = false;
+    document.getElementById('photo-bar')?.classList.add('hidden');
+    document.getElementById('hud')?.classList.remove('hidden');
+    document.getElementById('car-radio-pill')?.classList.remove('hidden');
+    this.audio.uiBack();
+  }
+
+  capturePhotoSnapshot(): void {
+    if (this.mode !== 'photo') return;
+    const bar = document.getElementById('photo-bar');
+    if (bar) bar.classList.add('hidden');
+    // Render fresh frame right before extracting PNG so WebGL buffer is guaranteed crisp!
+    this.renderer.render();
+    try {
+      const dataUrl = this.renderer.renderer.domElement.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `neotokyo-2099-${Date.now()}.png`;
+      a.click();
+    } catch { /* ignore headless security */ }
+    if (bar) bar.classList.remove('hidden');
+    this.audio.uiSelect();
+    this.ui.toast('PHOTO SAVED (PNG)', 'gold');
+  }
+
+  private updatePhoto(dtRaw: number): void {
+    const k = this.photoKeys;
+    const rotSpd = 1.35 * dtRaw;
+    if (k.has('KeyA') || k.has('ArrowLeft'))  this.photoYaw -= rotSpd;
+    if (k.has('KeyD') || k.has('ArrowRight')) this.photoYaw += rotSpd;
+    if (k.has('KeyW') || k.has('ArrowUp'))    this.photoDist = clamp(this.photoDist - 9.0 * dtRaw, 4.8, 28.0);
+    if (k.has('KeyS') || k.has('ArrowDown'))  this.photoDist = clamp(this.photoDist + 9.0 * dtRaw, 4.8, 28.0);
+    if (k.has('KeyE')) this.photoPitch = clamp(this.photoPitch + 0.85 * dtRaw, 0.04, 1.15);
+    if (k.has('KeyQ')) this.photoPitch = clamp(this.photoPitch - 0.85 * dtRaw, 0.04, 1.15);
+
+    const cp = Math.cos(this.photoPitch);
+    const sp = Math.sin(this.photoPitch);
+    const px = this.player.x + Math.sin(this.photoYaw) * cp * this.photoDist;
+    const py = Math.max(0.55, this.player.y + this.photoHeight + sp * this.photoDist);
+    const pz = this.player.z + Math.cos(this.photoYaw) * cp * this.photoDist;
+    this.camPos.set(px, py, pz);
+    this.camLook.set(this.player.x, this.player.y + this.photoHeight, this.player.z);
+    this.renderer.camera.position.copy(this.camPos);
+    this.renderer.camera.lookAt(this.camLook);
+    this.renderer.camera.fov = damp(this.renderer.camera.fov, 46, 6, dtRaw);
+    this.renderer.camera.updateProjectionMatrix();
+    this.renderer.setPostFX(performance.now() / 1000, 0.0, 0);
     this.renderer.render();
   }
 
@@ -744,8 +896,10 @@ export class Game {
       else if (msTarget === 4) { p.addAdrenaline(20); this.ui.toast('400 KM/H! MACH STREET!', 'gold'); }
     }
 
-    // director + physics (no civilian traffic)
+    // director + physics + light civilian traffic
     this.director.update(dt, p, this.time + this.heatTimeOffset, this.city, this.settings.density, true);
+    this.traffic.update(dt, p, this.director.police, true, this.city, this.effects, this.physics.events);
+    if (Math.random() < 0.25) this.traffic.smokeNear(p.x, p.z, this.effects);
     this.physics.step(dt, p, this.director.police, this.city, this.effects, this.slowmoT > 0);
 
     this.processEvents();
@@ -1415,6 +1569,30 @@ export class Game {
           this.addCombo(this.player.speed * 3.6 >= 260 ? 180 : 120, lbl, OVERDRIVE.gainNearMiss);
           break;
         }
+        case 'airleap': {
+          this.player.nitro = Math.min(PLAYER.nitroMax, this.player.nitro + 18);
+          this.fovPulse = Math.max(this.fovPulse, 7.5);
+          this.audio.nearMissWhoosh(45);
+          this.addCombo(350, 'AIR LEAP!', 16);
+          this.ui.toast('AIR LEAP OVER TRAFFIC!  +NITRO', 'gold');
+          break;
+        }
+        case 'sideshove': {
+          this.player.nitro = Math.min(PLAYER.nitroMax, this.player.nitro + 14);
+          this.fxPulse = Math.max(this.fxPulse, 0.42);
+          this.audio.takedownHit();
+          this.addCombo(280, 'SIDE SHOVE!', 14);
+          this.ui.toast('SIDE SHOVE! CRUSHED FLANKER', 'gold');
+          break;
+        }
+        case 'sandwiched': {
+          if (this.time - this.lastSandwichWarnT > 4.5) {
+            this.lastSandwichWarnT = this.time;
+            this.ui.warning('SANDWICHED ON BOTH SIDES!', 'SHOVE SIDEWAYS OR HIT NITRO TO BREAK FREE!', false, true);
+            this.audio.warnKlaxon();
+          }
+          break;
+        }
         case 'dronehit':
           this.audio.droneBoom();
           this.ui.redFlash(0.24);
@@ -1524,6 +1702,41 @@ export class Game {
         case 'heli_spike':
           this.audio.warnKlaxon();
           break;
+        case 'tether_attach':
+          this.audio.warnKlaxon();
+          this.audio.crash(12);
+          this.ui.redFlash(0.18);
+          this.ui.warning('GRAPPLE CABLE LOCKED!', 'SPIN / DRIFT HARD OR HIT NITRO TO SNAP IT!', false, true);
+          break;
+        case 'tether_snap':
+          this.player.nitro = Math.min(PLAYER.nitroMax, this.player.nitro + 20);
+          this.audio.takedownHit();
+          this.fxPulse = Math.max(this.fxPulse, 0.5);
+          this.addCombo(450, 'CABLE SNAPPED!', 18);
+          this.ui.toast('CABLE SNAPPED!  +NITRO', 'gold');
+          break;
+        case 'heli_rappel_start':
+          this.audio.warnKlaxon();
+          this.ui.warning('CHOPPER DROPPING SWAT!', 'ACCELERATE OR SWERVE TO DODGE!', false, true);
+          break;
+        case 'heli_rappel_dodged':
+          this.player.nitro = Math.min(PLAYER.nitroMax, this.player.nitro + 14);
+          this.addCombo(300, 'SWAT DODGED!', 12);
+          this.ui.toast('OUTRAN SWAT DROP!  +NITRO', 'gold');
+          break;
+        case 'swat_landed':
+          this.audio.crash(14);
+          this.audio.warnKlaxon();
+          this.ui.redFlash(0.22);
+          this.ui.warning('SWAT ON YOUR ROOF!', 'SHARP DRIFT / JUMP / NITRO / EMP TO THROW OFF!', false, true);
+          break;
+        case 'swat_ejected':
+          this.player.nitro = Math.min(PLAYER.nitroMax, this.player.nitro + 24);
+          this.audio.takedownHit();
+          this.fxPulse = Math.max(this.fxPulse, 0.55);
+          this.addCombo(600, 'SWAT THROWN OFF!', 22);
+          this.ui.toast('SWAT THROWN OFF ROOF!  +NITRO', 'gold');
+          break;
         case 'rhino':
           this.audio.rhinoHorn();
           this.ui.warning('RHINO SQUADRON INBOUND', 'HEAVY ARMOR CHARGING HEAD-ON — DODGE!', false, true);
@@ -1585,6 +1798,7 @@ export class Game {
     p.spinT = 0;
     this.bustT = 0;
     this.director.overdriveBlast(p.x, p.z);
+    this.director.clearPlayerHazards(p, true);
     this.effects.overdriveWave(p.x, p.z);
     this.audio.overdriveRoar();
     this.audio.music.setOverdrive(true);
@@ -1601,6 +1815,7 @@ export class Game {
     this.empCount++;
     this.bustT *= 0.45;
     const res = this.director.triggerEmp(p.x, p.z);
+    this.director.clearPlayerHazards(p, true);
     if (this.escapeGate.onEmpPulse(p.x, p.z)) {
       this.effects.spawnSpark(this.escapeGate.x, 4.0, this.escapeGate.z, 36, 6, 14, false);
     }
@@ -1734,6 +1949,7 @@ export class Game {
     p.revivalArmorT = REVIVAL.armorTime;
 
     const res = this.director.revivalBlast(p.x, p.z);
+    this.director.clearPlayerHazards(p, true);
     if (res.wrecked > 0) {
       this.kills += res.wrecked;
       this.addCombo(450 + res.wrecked * 200, 'BREAKOUT!', 24);
@@ -1936,12 +2152,14 @@ export class Game {
       p.speed, CAM_MODES[this.camModeIdx] === 'HOOD'
     );
     this.meshes.syncPolice(this.director.police, time, Math.max(0.004, Math.min(0.05, dt)), this.settings.reducedFlash, p.x, p.z);
+    this.meshes.syncTraffic(this.traffic.list, p.x, p.z, Math.max(0.004, Math.min(0.05, dt)), this.city);
     this.meshes.syncRivals(this.rivals.rivals, time);
-    this.meshes.syncHelis(this.director.helis, time, this.settings.reducedFlash);
+    this.meshes.syncHelis(this.director.helis, time, this.settings.reducedFlash, p, this.director.swatEjectAnim);
     this.meshes.syncDrones(this.director.drones);
     this.meshes.syncCheckpoint(this.checkpoint, performance.now() / 1000);
     this.effects.syncStrikes(this.director.strikes, performance.now() / 1000);
     this.effects.syncEmpBeams(this.director.activeEmpBeams, performance.now() / 1000);
+    this.effects.syncTethers(this.director.activeTethers, performance.now() / 1000);
 
     // Contact shadows follow heading and stay on the deck during jumps.
     const list = this.shadowScratch;
@@ -1952,6 +2170,11 @@ export class Game {
         if (!pol.active || pol.state === 'GONE' || pol.hidden) continue;
         if (Math.abs(pol.x - p.x) > 220 || Math.abs(pol.z - p.z) > 220) continue;
         list.push({ x: pol.x, z: pol.z, s: pol.r * 1.35, y: pol.y, heading: pol.heading });
+      }
+      for (const tv of this.traffic.list) {
+        if (!tv.active) continue;
+        if (Math.abs(tv.x - p.x) > 180 || Math.abs(tv.z - p.z) > 180) continue;
+        list.push({ x: tv.x, z: tv.z, s: 2.3, y: this.city.groundHeightAt(tv.x, tv.z, 0), heading: tv.heading });
       }
       for (const rv of this.rivals.rivals) {
         if (!rv.active) continue;

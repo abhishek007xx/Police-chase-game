@@ -259,26 +259,26 @@ export function thinkPolice(p: PoliceEnt, ctx: PoliceCtx, fxCallback: (p: Police
     }
   } else if (p.role === 'PINCER') {
     // -----------------------------------------------------------------
-    // PINCER — NFS Dual-Flank Squeeze: race alongside player's front doors
-    // and compress inward to trap their steering corridor
+    // PINCER — Aggressive Door-to-Door Side-Pin & Shove:
+    // Pull alongside player's door(s) and lean inward to grind & shove sideways!
     // -----------------------------------------------------------------
-    if (dPlayer > 95 || pl.speed < BOX.triggerSpeed) {
+    if (dPlayer > 98 || pl.speed < 8) {
       p.role = 'CHASE';
       p.laneOffset = laneFor(p.id);
     } else {
       const side = p.pincerSide >= 0 ? 1 : -1;
       const myLong = (p.x - pl.x) * pf + (p.z - pl.z) * pz;
-      const abreast = Math.abs(myLong) < 8;
+      const abreast = Math.abs(myLong) < 7.5;
       const latTarget = abreast ? PINCER.squeezeOffset : PINCER.flankOffset;
-      const tx = pl.x + pf * 2.4 + prx * side * latTarget + pl.vx * 0.22;
-      const tz = pl.z + pz * 2.4 + prz * side * latTarget + pl.vz * 0.22;
+      const tx = pl.x + pf * 1.4 + prx * side * latTarget + pl.vx * 0.22;
+      const tz = pl.z + pz * 1.4 + prz * side * latTarget + pl.vz * 0.22;
       steerToward(p, tx, tz);
-      if (abreast && dPlayer < 12) {
-        // slightly angle inward to herd the suspect's corridor tight
-        p.targetHeading = wrapAngle(pl.heading - side * 0.14);
+      if (abreast && dPlayer < 11) {
+        // actively lean into the player's door to physically shove them sideways!
+        p.targetHeading = wrapAngle(pl.heading - side * 0.22);
       }
-      p.desiredSpeed = clamp(pl.speed + (myLong < 1.5 ? 7.5 : 1.5), 12, p.top);
-      p.pathT = 0.1;
+      p.desiredSpeed = clamp(pl.speed + (myLong < 1.2 ? 9.5 : 2.8), 14, p.top);
+      p.pathT = 0.08;
       skipCornerBrake = true;
       skipNeighborAvoid = true;
     }
@@ -408,7 +408,15 @@ export function thinkPolice(p: PoliceEnt, ctx: PoliceCtx, fxCallback: (p: Police
 
       // suspect nearly stopped: close all the way in (arrest approach) —
       // no standoff gap, this is how they physically take a stopped car
-      if (pl.speed < 8) {
+      if (p.tethered) {
+        // Grappling cable anchor unit: hold rear-flank tension behind player & pull back!
+        const side = (p.id % 2 === 0 ? 1 : -1) * 3.8;
+        const tx = pl.x - pf * 19 + prx * side + pl.vx * 0.12;
+        const tz = pl.z - pz * 19 + prz * side + pl.vz * 0.12;
+        steerToward(p, tx, tz);
+        p.desiredSpeed = clamp(pl.speed * 0.94 + (dPlayer - 19) * 0.75, 10, p.top * 1.05);
+        p.pathT = 0.15;
+      } else if (pl.speed < 8) {
         steerToward(p, pl.x + prx * p.laneOffset * 0.5, pl.z + prz * p.laneOffset * 0.5);
         p.desiredSpeed = clamp(dPlayer * 0.6, 3, 14);
         p.pathT = 0.2;

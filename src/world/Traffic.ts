@@ -4,13 +4,29 @@
 // seeds that flip lights on when the player is already beside them.
 // Fully real: every car navigates the same road grid as the player.
 
-import { TRAFFIC, UNDERCOVER, PITCH, WALL, ROAD_HALF } from '../core/Config';
+import { TRAFFIC, UNDERCOVER, WALL, ROAD_HALF } from '../core/Config';
 import { SpatialHash } from '../utils/SpatialHash';
-import { clamp, clamp01, rand, randInt, dist } from '../utils/math';
+import { isWaterAt } from './Districts';
+import { clamp, rand, randInt, dist } from '../utils/math';
 import type { TrafficEnt, GameEvent, PoliceEnt } from '../types';
 import type { PlayerCar } from '../entities/PlayerCar';
 import type { City } from './City';
 import type { Effects } from '../gfx/Effects';
+
+// Actual 360m Shanghai arterial corridors (matches RoadGraph primary grid; x=-720 river channel is omitted!)
+const ARTERIAL_XS = [-2520, -2160, -1800, -1440, -1080, -360, 0, 360, 720, 1080, 1440, 1800, 2160, 2520];
+const ARTERIAL_ZS = [-2520, -2160, -1800, -1440, -1080, -720, -360, 0, 360, 720, 1080, 1440, 1800, 2160, 2520];
+const GRID = 360;
+
+function nearestArterial(arr: number[], v: number): number {
+  let best = arr[0];
+  let bestD = Math.abs(v - best);
+  for (let i = 1; i < arr.length; i++) {
+    const d = Math.abs(v - arr[i]);
+    if (d < bestD) { bestD = d; best = arr[i]; }
+  }
+  return best;
+}
 
 // objects inserted into the traffic interaction hash
 interface HashObj {
@@ -32,18 +48,19 @@ export class Traffic {
   private undercoverRespawnT = 0;
   private nextRespawn = 0;
 
-  reset(player: { x: number; z: number; heading: number }): void {
+  reset(player: { x: number; z: number; heading: number }, city?: City): void {
     this.list.length = 0;
     this.undercoverRespawnT = 0;
     this.time = 0;
-    // seed the population around the player; a few slots are unmarked units
+    // seed light population around the player along real arterial roads
     let uc = 0;
     for (let i = 0; i < TRAFFIC.count; i++) {
       const e = this.makeEnt(i);
-      const ucSeed = uc < UNDERCOVER.count && (i === 7 || i === 19 || i === 33);
+      const ucSeed = uc < UNDERCOVER.count && (i === 5 || i === 14);
       if (ucSeed) uc++;
       e.undercover = ucSeed;
-      this.placeOnRing(e, player, rand(120, 420));
+      e.active = this.placeOnRing(e, player, city, rand(95, 420));
+      if (!e.active) e.respawnT = rand(0.4, 1.5);
       this.list.push(e);
     }
   }
@@ -62,31 +79,50 @@ export class Traffic {
     };
   }
 
-  // spawn on a road point at a distance ring around the player
-  private placeOnRing(e: TrafficEnt, player: { x: number; z: number; heading: number }, minD: number, maxD = 480): boolean {
-    const behind = player.heading + Math.PI + rand(-1.15, 1.15);
-    const a = Math.random() < 0.55 ? behind : player.heading + rand(-1.5, 1.5);
-    const d = rand(minD, maxD);
-    let x = player.x + Math.sin(a) * d;
-    let z = player.z + Math.cos(a) * d;
-    x = clamp(x, -WALL + 12, WALL - 12);
-    z = clamp(z, -WALL + 12, WALL - 12);
-    // snap to the nearest road line
-    const kx = Math.round(x / PITCH), kz = Math.round(z / PITCH);
-    const onXRoad = Math.abs(z - kz * PITCH) < Math.abs(x - kx * PITCH);
-    e.axis = onXRoad ? 0 : Math.PI / 2; // 0 = moves along x, PI/2 = moves along z
-    e.dir = Math.random() < 0.5 ? 1 : -1;
-    e.lane = this.laneFor(e.axis, e.dir);
-    if (onXRoad) { z = kz * PITCH + e.lane; } else { x = kx * PITCH + e.lane; }
-    if (Math.abs(x) > WALL - 10 || Math.abs(z) > WALL - 10) return false;
-    e.x = x; e.z = z;
-    e.heading = this.baseHeading(e.axis, e.dir);
-    e.speed = e.cruise * 0.7;
-    e.wrecked = false; e.wreckT = 0;
-    e.panic = 0; e.turnCd = rand(0.5, 3); e.willTurn = 0;
-    e.hitCd = 0.3; e.nearMissCd = 0;
-    e.brake = false;
-    return true;
+  // spawn on a verified 360m arterial road point around the player (never in water or buildings!)
+  private placeOnRing(e: TrafficEnt, player: { x: number; z: number; heading: number }, city: City | undefined, minD: number, maxD = 480): boolean {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const behind = player.heading + Math.PI + rand(-1.15, 1.15);
+      const a = Math.random() < 0.50 ? behind : player.heading + rand(-1.4, 1.4);
+      const d = rand(minD, maxD);
+      let x = clamp(player.x + Math.sin(a) * d, -WALL + 24, WALL - 24);
+      let z = clamp(player.z + Math.cos(a) * d, -WALL + 24, WALL - 24);
+
+      const ax = nearestArterial(ARTERIAL_XS, x);
+      const az = nearestArterial(ARTERIAL_ZS, z);
+      const onXRoad = Math.abs(z - az) < Math.abs(x - ax);
+      const axis = onXRoad ? 0 : Math.PI / 2;
+      const dir = Math.random() < 0.5 ? 1 : -1;
+      const lane = this.laneFor(axis, dir);
+      if (onXRoad) { z = az + lane; } else { x = ax + lane; }
+      if (Math.abs(x) > WALL - 16 || Math.abs(z) > WALL - 16) continue;
+      if (isWaterAt(x, z, 22)) continue;
+      if (city && city.graph.clearanceFromRoads(x, z, 18) > 9.5) continue;
+      const dToPlayer = dist(x, z, player.x, player.z);
+      if (dToPlayer < 45) continue;
+      // Prevent sudden civilian pop-ins right in front of the player camera!
+      const pfx = Math.sin(player.heading), pfz = Math.cos(player.heading);
+      const fwdDot = ((x - player.x) * pfx + (z - player.z) * pfz) / Math.max(1, dToPlayer);
+      if (fwdDot > 0.20 && dToPlayer < 310) continue;
+      let crowded = false;
+      for (const o of this.list) {
+        if (o.active && o !== e && dist(x, z, o.x, o.z) < 22) { crowded = true; break; }
+      }
+      if (crowded) continue;
+
+      e.axis = axis;
+      e.dir = dir;
+      e.lane = lane;
+      e.x = x; e.z = z;
+      e.heading = this.baseHeading(axis, dir);
+      e.speed = e.cruise * 0.72;
+      e.wrecked = false; e.wreckT = 0;
+      e.panic = 0; e.turnCd = rand(0.5, 3); e.willTurn = 0;
+      e.hitCd = 0.3; e.nearMissCd = 0;
+      e.brake = false;
+      return true;
+    }
+    return false;
   }
 
   private laneFor(axis: number, dir: number): number {
@@ -136,7 +172,7 @@ export class Traffic {
         // respawn scheduling keeps the population topped up
         e.respawnT -= dt;
         if (e.respawnT <= 0) {
-          if (this.placeOnRing(e, player, TRAFFIC.spawnMin, TRAFFIC.spawnMax)) {
+          if (this.placeOnRing(e, player, _city, TRAFFIC.spawnMin, TRAFFIC.spawnMax)) {
             e.active = true;
             if (this.undercoverRespawnT <= 0 && !this.list.some(o => o.active && o.undercover && o !== e)) {
               // quietly seed the next unmarked unit after a flip
@@ -152,11 +188,11 @@ export class Traffic {
       }
       activeCount++;
 
-      // far away: recycle silently
+      // far away or entered river water: recycle silently
       const dPlayer = dist(e.x, e.z, px, pz);
-      if (dPlayer > TRAFFIC.respawnDist) {
+      if (dPlayer > TRAFFIC.respawnDist || isWaterAt(e.x, e.z, 12)) {
         e.active = false;
-        e.respawnT = rand(0.1, 0.5);
+        e.respawnT = rand(0.15, 0.55);
         continue;
       }
 
@@ -184,12 +220,15 @@ export class Traffic {
         }
       }
 
-      // ---- intersection turning (pre-planned on approach) ----
+      // ---- intersection turning on 360m arterial intersections ----
       const along = e.axis === 0 ? e.x : e.z;
-      const nodeAhead = (e.dir > 0 ? Math.ceil(along / PITCH) : Math.floor(along / PITCH)) * PITCH;
+      const crossArr = e.axis === 0 ? ARTERIAL_XS : ARTERIAL_ZS;
+      const rawNode = (e.dir > 0 ? Math.ceil(along / GRID) : Math.floor(along / GRID)) * GRID;
+      const nodeAhead = nearestArterial(crossArr, rawNode);
+      const validNode = Math.abs(nodeAhead - rawNode) < 2;
       const dNode = (nodeAhead - along) * e.dir;
-      if (e.willTurn === 0 && dNode < 24 && dNode > 2 && e.turnCd <= 0 && e.panic < 0.35) {
-        if (Math.random() < TRAFFIC.turnChance) {
+      if (e.willTurn === 0 && validNode && dNode < 26 && dNode > 2 && e.turnCd <= 0 && e.panic < 0.35) {
+        if (Math.random() < TRAFFIC.turnChance && !isWaterAt(e.axis === 0 ? nodeAhead : e.x, e.axis === 0 ? e.z : nodeAhead, 16)) {
           e.willTurn = 1;
           e.turnDir = Math.random() < 0.5 ? 1 : -1;
         } else {
@@ -266,7 +305,7 @@ export class Traffic {
       e.speed += clamp(targetSpeed - e.speed, -14 * dt, 8 * dt);
       e.speed = clamp(e.speed, 0, e.cruise + 3);
 
-      const roadLine = e.axis === 0 ? Math.round(e.z / PITCH) * PITCH : Math.round(e.x / PITCH) * PITCH;
+      const roadLine = e.axis === 0 ? nearestArterial(ARTERIAL_ZS, e.z) : nearestArterial(ARTERIAL_XS, e.x);
       const curLat = e.axis === 0 ? e.z - roadLine : e.x - roadLine;
       const panicSide = e.axis === 0 ? e.dir : -e.dir;
       const latTarget = e.lane + e.panic * panicSide * 3.1;
@@ -303,6 +342,15 @@ export class Traffic {
           if (this.onUndercover) this.onUndercover(e.x, e.z, e.heading);
           continue;
         }
+        const civY = _city.groundHeightAt(e.x, e.z, 0);
+        const clearedOverhead = player.y >= civY + 1.55;
+        if (clearedOverhead) {
+          if (d < 4.5 && e.nearMissCd <= 0) {
+            e.nearMissCd = 2.0;
+            events.push({ t: 'airleap', x: player.x, z: player.z });
+          }
+          continue;
+        }
         if (d < 4.1 && e.hitCd <= 0 && !player.airborne) {
           const dx = e.x - px, dz = e.z - pz;
           const dd = Math.hypot(dx, dz) || 1;
@@ -322,10 +370,10 @@ export class Traffic {
             e.panic = 1;
             fx.spawnSpark(e.x, 0.6, e.z, Math.min(18, 5 + impact), 3, 2 + impact * 0.1);
             if (impact > 10) fx.spawnDebris(e.x, 0.4, e.z, 4, 5);
-            // the player feels it: light car, light damage
-            player.applyDamage((impact - 7) * TRAFFIC.hitDamage);
-            player.vx -= nx * impact * 0.22;
-            player.vz -= nz * impact * 0.22;
+            // Very minimal player hull damage when clipping civilian traffic!
+            player.applyDamage(Math.min(3.0, Math.max(0, (impact - 10) * TRAFFIC.hitDamage)));
+            player.vx -= nx * impact * 0.12;
+            player.vz -= nz * impact * 0.12;
             events.push({ t: 'crash', x: e.x, z: e.z, impact: Math.min(22, impact * 0.8), player: true });
           } else {
             e.panic = 1;

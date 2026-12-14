@@ -8,10 +8,10 @@
 import {
   HEAT_TIERS, POLICE_TYPES, MAX_POLICE_HARD_CAP, WALL, PITCH,
   PIT, PINCER, COP_EMP, REVIVAL, RAM, BOX, SPIKE, ROLLBLOCK, LOS, ROUTE_MEM, HOLDOFF,
-  EVADE, BREAKER, EMP, OVERDRIVE, RHINO, STRIKE,
+  EVADE, BREAKER, EMP, OVERDRIVE, RHINO, STRIKE, TETHER, HELI_SWAT,
 } from '../core/Config';
 import { SpatialHash } from '../utils/SpatialHash';
-import { rand, randInt, clamp, dist, choice, headingOf } from '../utils/math';
+import { rand, randInt, clamp, dist, choice, headingOf, wrapAngle } from '../utils/math';
 import type { PoliceEnt, PoliceType, DroneState, HeliState, GameEvent, SpikeStrip, StrikeZone } from '../types';
 import type { PlayerCar } from '../entities/PlayerCar';
 import type { City } from '../world/City';
@@ -41,6 +41,13 @@ export class Director {
   strikes: StrikeZone[] = [];
   events: GameEvent[] = [];
   activeEmpBeams: { sx: number; sy: number; sz: number; tx: number; ty: number; tz: number; prog: number }[] = [];
+  activeTethers: { copId: number; sx: number; sy: number; sz: number; tx: number; ty: number; tz: number; tension: number }[] = [];
+  private tetherGlobalCd = 6;
+  private prevPlayerHeading = 0;
+  private frameDeltaHeading = 0;
+  private swatYawAcc = 0;
+  private swatNitroAcc = 0;
+  swatEjectAnim = { active: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, t: 0 };
 
   heat = 1;
   heatName = 'PURSUIT';
@@ -154,8 +161,94 @@ export class Director {
     this.heliSwoopT = 18;
     this.heliSwoopActiveT = 0;
     this.activeEmpBeams.length = 0;
+    this.activeTethers.length = 0;
+    this.tetherGlobalCd = 6;
+    this.swatYawAcc = 0;
+    this.swatNitroAcc = 0;
+    this.swatEjectAnim.active = false;
     this.stats = { activeCount: 0, wreckedCount: 0, maxSimultaneous: 0, totalWrecked: 0, boxesEscaped: 0, routesLearned: 0, blindTime: 0, evades: 0, breakers: 0 };
     this.events.length = 0;
+  }
+
+  // ------------------------------------------------------------------
+  // Anti pop-in guard: NEVER materialize police inside the player's
+  // forward view cone closer than minFrontDist (deep beyond fog mist!).
+  // ------------------------------------------------------------------
+  private isSafeFromFrontPop(x: number, z: number, player: PlayerCar, minFrontDist = 355, minAnyDist = 135): boolean {
+    const dx = x - player.x;
+    const dz = z - player.z;
+    const d = Math.hypot(dx, dz);
+    if (d < minAnyDist) return false;
+    const spd = Math.hypot(player.vx, player.vz);
+    const fx = spd > 4 ? player.vx / spd : Math.sin(player.heading);
+    const fz = spd > 4 ? player.vz / spd : Math.cos(player.heading);
+    const fwdDot = (dx * fx + dz * fz) / d;
+    // Inside forward ~155 deg field of view -> must be far beyond mist horizon!
+    if (fwdDot > 0.16 && d < minFrontDist) return false;
+    // Also check car nose heading directly in case player is mid-drift
+    const hDot = (dx * Math.sin(player.heading) + dz * Math.cos(player.heading)) / d;
+    if (hDot > 0.18 && d < minFrontDist) return false;
+    return true;
+  }
+
+  // Break all active grappling cables & eject any roof SWAT trooper (EMP / Overdrive / Revival)
+  clearPlayerHazards(player: PlayerCar, awardSnap = false): void {
+    for (const p of this.police) {
+      if (p.tethered) {
+        p.tethered = false;
+        p.tetherT = 0;
+        p.tetherSnapProg = 0;
+        p.tetherCd = TETHER.cooldown;
+        p.state = 'STAGGER';
+        p.stateT = Math.max(p.stateT, 1.5);
+        this.fx.spawnSpark(p.x, p.y + 0.9, p.z, 22, 4, 10, false);
+        if (awardSnap) this.events.push({ t: 'tether_snap', x: player.x, z: player.z });
+      }
+    }
+    this.activeTethers.length = 0;
+    player.tetherCount = 0;
+    player.tetherDragMul = 1;
+    if (player.roofSwat > 0) {
+      this.ejectRoofSwat(player, true);
+    }
+    for (const h of this.helis) {
+      if (h.rappelState === 'DESCEND') {
+        h.rappelState = 'IDLE';
+        h.rappelT = 0;
+        h.rappelCd = HELI_SWAT.cooldown * 0.7;
+      }
+    }
+  }
+
+  ejectRoofSwat(player: PlayerCar, dramatic = true): void {
+    if (player.roofSwat <= 0) return;
+    player.roofSwat = 0;
+    player.roofSwatShake = 0;
+    this.swatYawAcc = 0;
+    this.swatNitroAcc = 0;
+    if (dramatic) {
+      const side = Math.random() < 0.5 ? 1 : -1;
+      const fx = Math.sin(player.heading), fz = Math.cos(player.heading);
+      const lx = fz, lz = -fx;
+      this.swatEjectAnim.active = true;
+      this.swatEjectAnim.x = player.x;
+      this.swatEjectAnim.y = player.y + 1.65;
+      this.swatEjectAnim.z = player.z;
+      this.swatEjectAnim.vx = player.vx * 0.35 + lx * side * 12 - fx * 6;
+      this.swatEjectAnim.vy = 9.5;
+      this.swatEjectAnim.vz = player.vz * 0.35 + lz * side * 12 - fz * 6;
+      this.swatEjectAnim.t = 1.4;
+      this.fx.spawnSpark(player.x, player.y + 1.5, player.z, 24, 5, 11, false);
+      this.events.push({ t: 'swat_ejected', x: player.x, z: player.z });
+      this.chatter('AIR ONE: TROOPER THROWN OFF SUSPECT ROOF! REGROUPING!');
+    }
+    for (const h of this.helis) {
+      if (h.rappelState === 'LANDED') {
+        h.rappelState = 'IDLE';
+        h.rappelT = 0;
+        h.rappelCd = HELI_SWAT.cooldown;
+      }
+    }
   }
 
   // cooldown bar shown on the HUD: 0..1 (0 while seen, 1 = evaded)
@@ -434,7 +527,8 @@ export class Director {
       const ambMul   = distId === 'downtown' ? 1.48 : distId === 'lockdown' ? 1.35 : 1.0;
       const rollMul  = distId === 'expressway' ? 1.55 : distId === 'lockdown' ? 1.50 : 1.0;
       const rhinoMul = distId === 'lockdown' ? 1.75 : distId === 'industrial' ? 1.40 : 1.0;
-      const heliMinHeat = distId === 'waterfront' || distId === 'lockdown' ? 2 : 3;
+      // Deploy Air Support earlier (Heat 2 everywhere, or Heat 1 in Lockdown/Waterfront) so chopper action shines!
+      const heliMinHeat = distId === 'waterfront' || distId === 'lockdown' ? 1 : 2;
 
       // ---- spawn scheduling ----
       this.trickleT -= dt * (distId === 'financial' || distId === 'lockdown' ? 1.2 : 1.0);
@@ -525,6 +619,12 @@ export class Director {
 
       // ---- NFS Cruiser Tailgate EMP Lock-On (Heat 4+) ----
       this.updateCopEmp(dt, player);
+
+      // ---- Police Grappling Tether Cables ("Rassi" Mechanic) ----
+      this.updateTethers(dt, player, time);
+
+      // ---- Roof SWAT Trooper Cling & Shake-Off Physics ----
+      this.updateRoofSwat(dt, player);
 
       // ---- drones ----
       if (this.heat >= 4) {
@@ -659,7 +759,7 @@ export class Director {
       this.boxT = Math.max(0, this.boxT - 0.6);
     }
 
-    if (!this.boxing && this.boxT > 1.2 && player.speed < BOX.slowSpeed && this.heat >= 2) {
+    if (!this.boxing && this.boxT > 1.1 && player.speed < BOX.slowSpeed && this.heat >= 1) {
       this.deployBoxIn(player);
     }
     if (this.boxing && player.speed > BOX.escapeSpeed) {
@@ -695,20 +795,23 @@ export class Director {
       }
     }
 
-    // ---- NFS Dual-Flank PINCER Squeeze (Heat 2+) ----
-    if (!this.blind && this.heat >= PINCER.deployHeat && player.speed > 18) {
-      const currentPincer = this.police.filter(p => p.active && p.role === 'PINCER').length;
-      if (currentPincer === 0) {
-        const smartRank = (t: PoliceType) => t === 'SUPER' ? 0 : t === 'INTERCEPTOR' ? 1 : 2;
-        const pair = this.police
-          .filter(p => p.active && p.state === 'DRIVE' && p.role === 'CHASE'
-            && dist(p.x, p.z, player.x, player.z) < 82
-            && (p.type === 'INTERCEPTOR' || p.type === 'SUPER' || p.type === 'SEDAN'))
-          .sort((a, b) => (smartRank(a.type) - smartRank(b.type)) * 50 + (dist(a.x, a.z, player.x, player.z) - dist(b.x, b.z, player.x, player.z)))
-          .slice(0, 2);
-        if (pair.length === 2) {
-          pair[0].role = 'PINCER'; pair[0].pincerSide = 1;
-          pair[1].role = 'PINCER'; pair[1].pincerSide = -1;
+    // ---- Active Door-to-Door Side-Pin / Dual-Flank PINCER Squeeze (Heat 1+) ----
+    if (!this.blind && this.heat >= PINCER.deployHeat && player.speed > 14) {
+      const currentPincer = this.police.filter(p => p.active && p.role === 'PINCER');
+      const wantPincer = this.heat >= 2 ? 2 : 1;
+      if (currentPincer.length < wantPincer) {
+        const hasRight = currentPincer.some(c => c.pincerSide > 0);
+        const smartRank = (t: PoliceType) => t === 'SUPER' ? 0 : t === 'INTERCEPTOR' ? 1 : t === 'SUV' ? 2 : 3;
+        const need = wantPincer - currentPincer.length;
+        const cands = this.police
+          .filter(p => p.active && p.state === 'DRIVE' && p.role === 'CHASE' && !p.tethered
+            && dist(p.x, p.z, player.x, player.z) < 88
+            && (p.type === 'INTERCEPTOR' || p.type === 'SUPER' || p.type === 'SUV' || p.type === 'SEDAN'))
+          .sort((a, b) => (smartRank(a.type) - smartRank(b.type)) * 45 + (dist(a.x, a.z, player.x, player.z) - dist(b.x, b.z, player.x, player.z)))
+          .slice(0, need);
+        for (let k = 0; k < cands.length; k++) {
+          cands[k].role = 'PINCER';
+          cands[k].pincerSide = (k === 0 && !hasRight) ? 1 : -1;
         }
       }
     }
@@ -860,6 +963,7 @@ export class Director {
   private deployRollingBlock(player: PlayerCar, city: City): void {
     if (player.speed < 14) return; // walls only matter against a moving runner
     const pred = this.predictNode(player, city, ROLLBLOCK.spawnMin, ROLLBLOCK.spawnMax);
+    if (!this.isSafeFromFrontPop(pred.x, pred.z, player, 345)) return;
     const alongX = pred.axis === 0;
     const travelSign = alongX ? (player.vx >= 0 ? 1 : -1) : (player.vz >= 0 ? 1 : -1);
     const wallHeading = alongX ? (travelSign > 0 ? Math.PI / 2 : -Math.PI / 2) : (travelSign > 0 ? 0 : Math.PI);
@@ -909,7 +1013,7 @@ export class Director {
         && dist(p.x, p.z, player.x, player.z) < 120)
       .sort((a, b) => dist(a.x, a.z, player.x, player.z) - dist(b.x, b.z, player.x, player.z))
       .slice(0, BOX.units);
-    if (near.length < 4) return;
+    if (near.length < 3) return;
     this.boxing = true;
     const base = headingOf(player.vx, player.vz);
     for (let i = 0; i < near.length; i++) {
@@ -954,7 +1058,8 @@ export class Director {
   // Rhino head-on armored charge (Heat 4+)
   // ------------------------------------------------------------------
   deployRhinoCharge(player: PlayerCar, city: City): number {
-    const pred = this.predictNode(player, city, RHINO.spawnDist - 30, RHINO.spawnDist + 30);
+    const pred = this.predictNode(player, city, RHINO.spawnDist - 25, RHINO.spawnDist + 45);
+    if (!this.isSafeFromFrontPop(pred.x, pred.z, player, 350)) return 0;
     const alongX = pred.axis === 0;
     const travelSign = alongX ? (player.vx >= 0 ? 1 : -1) : (player.vz >= 0 ? 1 : -1);
     const headOnHeading = alongX
@@ -988,21 +1093,23 @@ export class Director {
   // ------------------------------------------------------------------
   private deployApexSquad(player: PlayerCar, city: City): void {
     const pv = Math.abs(player.speed) > 4 ? headingOf(player.vx, player.vz) : player.heading;
-    for (const side of [-0.45, 0.45]) {
-      const node = this.nodeAround(player.x, player.z, pv + side, 160, 240, 0.28, city);
+    // Spawn Apex hyper-interceptors roaring up from BEHIND flanks — never popping in ahead!
+    for (const side of [-0.42, 0.42]) {
+      const node = this.nodeAround(player.x, player.z, pv + Math.PI + side, 175, 250, 0.28, city);
+      if (!this.isSafeFromFrontPop(node.x, node.z, player, 355, 145)) continue;
       const head = headingOf(player.x - node.x, player.z - node.z);
       const p = this.acquire('SUPER', clampWorld(node.x), clampWorld(node.z), head, 'INTERCEPT');
       if (p) {
         p.state = 'DRIVE';
-        p.top = POLICE_TYPES.SUPER.top * 1.06;
+        p.top = POLICE_TYPES.SUPER.top * 1.08;
         p.skill = 0.96;
-        p.speed = 46;
-        p.vx = Math.sin(head) * 46;
-        p.vz = Math.cos(head) * 46;
+        p.speed = 56;
+        p.vx = Math.sin(head) * 56;
+        p.vz = Math.cos(head) * 56;
       }
     }
     this.events.push({ t: 'apex' });
-    this.chatter('APEX HYPER-INTERCEPTORS AUTHORIZED. NO ONE OUTRUNS THEM.');
+    this.chatter('APEX HYPER-INTERCEPTORS AUTHORIZED. CLOSING FAST FROM REAR!');
   }
 
   // ------------------------------------------------------------------
@@ -1184,6 +1291,10 @@ export class Director {
     p.pincerSide = Math.random() < 0.5 ? 1 : -1;
     p.empLockT = 0;
     p.empLockCd = rand(2, 6);
+    p.tethered = false;
+    p.tetherT = 0;
+    p.tetherCd = rand(2, 7);
+    p.tetherSnapProg = 0;
     p.id = this.nextId++;
     this.police.push(p);
     return p;
@@ -1212,6 +1323,7 @@ export class Director {
       wallLane: 0, wallLead: 0, wallT: 0, holdOffT: 0, recoilT: 0,
       lastPlayerHitT: 0, lastHitKind: 'SLAM',
       pincerSide: 1, empLockT: 0, empLockCd: 3,
+      tethered: false, tetherT: 0, tetherCd: 4, tetherSnapProg: 0,
     };
   }
 
@@ -1240,22 +1352,23 @@ export class Director {
       let mode: 'behind' | 'ahead' | 'side' = 'behind';
       let ang: number;
       let minD: number, maxD: number;
-      if (roll < 0.45) {
-        mode = 'ahead';
-        ang = (Math.random() < 0.55 ? pv : biasedDir);
-        minD = 200; maxD = 420;
-      } else if (roll < 0.7) {
+      // Zero front pop-in: 55% behind, 30% blind flank cross-streets, only 15% deep horizon ahead (>=380m)!
+      if (roll < 0.55) {
         mode = 'behind';
         ang = pv + Math.PI;
-        minD = 170; maxD = 340;
-      } else {
+        minD = 165; maxD = 300;
+      } else if (roll < 0.85) {
         mode = 'side';
-        ang = pv + (Math.random() < 0.5 ? 1 : -1) * Math.PI / 2;
-        minD = 160; maxD = 320;
+        ang = pv + (Math.random() < 0.5 ? 1 : -1) * (Math.PI * 0.62);
+        minD = 195; maxD = 330;
+      } else {
+        mode = 'ahead';
+        ang = (Math.random() < 0.55 ? pv : biasedDir);
+        minD = 385; maxD = 485;
       }
-      const node = this.nodeAround(player.x, player.z, ang, minD, maxD, mode === 'ahead' ? 0.5 : 0.8, city);
+      const node = this.nodeAround(player.x, player.z, ang, minD, maxD, mode === 'ahead' ? 0.38 : 0.65, city);
       const nx = node.x, nz = node.z;
-      if (dist(nx, nz, player.x, player.z) < 130) continue;
+      if (!this.isSafeFromFrontPop(nx, nz, player, 365, 145)) continue;
 
       const roadH = node.heading !== undefined ? node.heading : city.graph.roadHeadingAt(nx, nz);
       // Orient convoy toward the player along the road tangent
@@ -1268,8 +1381,9 @@ export class Director {
         const rawX = nx + Math.sin(head) * off;
         const rawZ = nz + Math.cos(head) * off;
         const snapped = city.graph.snap(clampWorld(rawX), clampWorld(rawZ));
-        const role: PoliceEnt['role'] = mode === 'ahead' ? 'INTERCEPT' : 'CHASE';
         const px = clampWorld(snapped.x), pz = clampWorld(snapped.z);
+        if (!this.isSafeFromFrontPop(px, pz, player, 355, 135)) continue;
+        const role: PoliceEnt['role'] = mode === 'ahead' ? 'INTERCEPT' : 'CHASE';
         const unit = this.acquire(this.pickType(), px, pz, head, role);
         if (unit) unit.y = city.groundHeightAt(px, pz);
         spawned++;
@@ -1342,9 +1456,9 @@ export class Director {
   // Heavy SUV/TRUCK anchors + ONE classic NFS weak/gap lane to thread at 300 km/h!
   // ------------------------------------------------------------------
   private spawnRoadblock(player: PlayerCar, city: City): void {
-    const pred = this.predictNode(player, city, 220, 380);
+    const pred = this.predictNode(player, city, 365, 455);
     const nx = pred.x, nz = pred.z;
-    if (dist(nx, nz, player.x, player.z) < 170) return;
+    if (!this.isSafeFromFrontPop(nx, nz, player, 350, 260)) return;
     {
       const alongX = pred.axis === 0;
       const slots = 6;
@@ -1383,18 +1497,22 @@ export class Director {
   }
 
   private spawnAmbush(player: PlayerCar, city: City): void {
-    const pred = this.predictNode(player, city, 180, 340);
+    const pred = this.predictNode(player, city, 370, 450);
     const nx = pred.x, nz = pred.z;
-    if (dist(nx, nz, player.x, player.z) < 140) return;
+    if (!this.isSafeFromFrontPop(nx, nz, player, 355, 240)) return;
     {
       const roadH = pred.axis === 0 ? 0 : Math.PI / 2;
       const alongX = pred.axis === 0;
-      const off = 6.5;
+      const off = 11.5; // parked visibly in side-street shoulders — never hidden/popping in!
       for (let i = 0; i < 2; i++) {
         const bx = alongX ? nx : nx + (i === 0 ? -off : off);
         const bz = alongX ? nz + (i === 0 ? -off : off) : nz;
-        const p = this.acquire('INTERCEPTOR', clampWorld(bx), clampWorld(bz), roadH === 0 ? Math.PI / 2 : 0, 'BLOCK', true);
-        if (p) { p.blockX = bx; p.blockZ = bz; p.blockHeading = p.heading; p.state = 'DRIVE'; }
+        const p = this.acquire('INTERCEPTOR', clampWorld(bx), clampWorld(bz), roadH === 0 ? Math.PI / 2 : 0, 'BLOCK', false);
+        if (p) {
+          p.blockX = bx; p.blockZ = bz; p.blockHeading = p.heading;
+          p.y = city.groundHeightAt(bx, bz);
+          p.state = 'DRIVE';
+        }
       }
       this.events.push({ t: 'ambush' });
     }
@@ -1402,11 +1520,24 @@ export class Director {
 
   // ------------------------------------------------------------------
   private spawnHeli(player: PlayerCar): void {
+    // Enter dramatically from BEHIND & high above so the chopper flies forward into view!
+    const behindH = player.heading + Math.PI;
+    const sx = clampWorld(player.x + Math.sin(behindH) * 185 + rand(-40, 40));
+    const sz = clampWorld(player.z + Math.cos(behindH) * 185 + rand(-40, 40));
+    const makeHeli = (): HeliState => ({
+      x: sx, z: sz, y: 36,
+      vx: Math.sin(player.heading) * 30, vz: Math.cos(player.heading) * 30,
+      tx: player.x, tz: player.z,
+      heading: player.heading, pitch: 0.12, roll: 0,
+      rotor: 0, active: true,
+      rappelState: 'IDLE', rappelT: 0, rappelCd: 9,
+      swatX: sx, swatY: 36, swatZ: sz,
+    });
     if (this.helis.length < 2) {
-      this.helis.push({ x: player.x + 60, z: player.z + 60, y: 18, tx: player.x, tz: player.z, rotor: 0, active: true });
+      this.helis.push(makeHeli());
     } else {
       const h = this.helis.find(hh => !hh.active);
-      if (h) { h.active = true; h.x = player.x + 60; h.z = player.z + 60; h.y = 18; }
+      if (h) Object.assign(h, makeHeli());
     }
   }
 
@@ -1456,6 +1587,182 @@ export class Director {
     }
   }
 
+  private updateTethers(dt: number, player: PlayerCar, time: number): void {
+    this.activeTethers.length = 0;
+    const dHeading = Math.abs(wrapAngle(player.heading - this.prevPlayerHeading));
+    this.frameDeltaHeading = dHeading;
+    this.prevPlayerHeading = player.heading;
+
+    if (player.wrecked || player.overdriveActive || player.revivalArmorT > 0) {
+      this.clearPlayerHazards(player, false);
+      return;
+    }
+
+    this.tetherGlobalCd = Math.max(0, this.tetherGlobalCd - dt);
+    let activeCount = 0;
+
+    // 1. Update already-latched grappling cables + check player spin/drift/nitro breakouts!
+    const pf = Math.sin(player.heading), pz = Math.cos(player.heading);
+    const hitchX = player.x - pf * 2.35;
+    const hitchY = player.y + 0.62;
+    const hitchZ = player.z - pz * 2.35;
+
+    for (const p of this.police) {
+      if (p.tetherCd > 0) p.tetherCd = Math.max(0, p.tetherCd - dt);
+      if (!p.tethered) continue;
+
+      const d = dist(p.x, p.z, player.x, player.z);
+      const copBad = !p.active || p.state === 'WRECK' || p.state === 'GONE' || p.state === 'STAGGER' || p.hidden;
+      const stretched = d > TETHER.breakDist || Math.abs(player.y - p.y) > 3.6;
+
+      // Player snaps the cable by spinning/whipping ("gol ghoomna"), sharp drifting, or nitro surge!
+      let snapDelta = 0;
+      if (dHeading > 0.012) snapDelta += dHeading / TETHER.snapSpinRad;
+      if (Math.abs(player.driftAngle) > 0.36 && player.speed > 12) snapDelta += dt * 1.85;
+      if (player.nitroActive) snapDelta += dt * 1.45;
+      if (player.driftBoostT > 0) snapDelta += dt * 2.2;
+      if (snapDelta > 0) {
+        p.tetherSnapProg = Math.min(1, p.tetherSnapProg + snapDelta);
+      } else {
+        p.tetherSnapProg = Math.max(0, p.tetherSnapProg - dt * 0.25);
+      }
+      p.tetherT += dt;
+
+      if (copBad || stretched || p.tetherSnapProg >= 1 || p.tetherT > 14) {
+        const snappedBySkill = !copBad && (p.tetherSnapProg >= 1 || stretched);
+        p.tethered = false;
+        p.tetherT = 0;
+        p.tetherSnapProg = 0;
+        p.tetherCd = TETHER.cooldown;
+        if (snappedBySkill) {
+          p.state = 'STAGGER';
+          p.stateT = 1.6;
+          p.heading = wrapAngle(p.heading + (Math.random() < 0.5 ? 1 : -1) * 0.85);
+          p.health -= 24;
+          p.lastPlayerHitT = 3.0;
+          this.fx.spawnSpark(hitchX, hitchY, hitchZ, 30, 5, 12, false);
+          this.fx.spawnSpark(p.x, p.y + 0.8, p.z, 22, 4, 10, true);
+          this.events.push({ t: 'tether_snap', x: hitchX, z: hitchZ });
+          this.chatter('UNIT HARPOON CABLE SNAPPED! SUSPECT WHIPPED FREE!');
+        }
+        continue;
+      }
+
+      // Active winch tug: pulls player gently toward anchor cruiser + sparks at rear clamp!
+      activeCount++;
+      const toCopX = (p.x - player.x) / Math.max(1, d);
+      const toCopZ = (p.z - player.z) / Math.max(1, d);
+      const tension = clamp((d - 10) / 28, 0.2, 1.0);
+      player.vx += toCopX * TETHER.pullForce * tension * dt;
+      player.vz += toCopZ * TETHER.pullForce * tension * dt;
+      // Pull anchor cop slightly forward so it stays connected dynamically
+      p.vx -= toCopX * 4.5 * tension * dt;
+      p.vz -= toCopZ * 4.5 * tension * dt;
+
+      if (Math.random() < 0.35) {
+        this.fx.spawnSpark(hitchX, hitchY, hitchZ, 2, 1.5, 4, false);
+      }
+
+      const noseX = p.x + Math.sin(p.heading) * (p.r + 0.6);
+      const noseZ = p.z + Math.cos(p.heading) * (p.r + 0.6);
+      this.activeTethers.push({
+        copId: p.id,
+        sx: noseX, sy: p.y + 0.72, sz: noseZ,
+        tx: hitchX, ty: hitchY, tz: hitchZ,
+        tension: Math.max(tension, p.tetherSnapProg),
+      });
+    }
+
+    // 2. Try firing a new grappling cable from a pursuing INTERCEPTOR / SUV / SUPER behind or flanking!
+    const maxCables = this.heat >= 3 ? TETHER.maxCables : 1;
+    if (time >= TETHER.warmupSec && this.heat >= TETHER.deployHeat && !this.blind && !player.airborne
+        && activeCount < maxCables && this.tetherGlobalCd <= 0 && player.speed > 12) {
+      let best: PoliceEnt | null = null;
+      let bestD = Infinity;
+      for (const p of this.police) {
+        if (!p.active || p.state !== 'DRIVE' || p.hidden || p.tethered || p.tetherCd > 0) continue;
+        if (p.type !== 'INTERCEPTOR' && p.type !== 'SUV' && p.type !== 'SUPER' && p.type !== 'SEDAN') continue;
+        if (p.role === 'BLOCK' || p.role === 'RHINO' || p.role === 'ROLLBLOCK') continue;
+        const d = dist(p.x, p.z, player.x, player.z);
+        if (d < TETHER.attachMin || d > TETHER.attachMax || Math.abs(p.y - player.y) > 2.2) continue;
+        // Must be behind or flanking (not directly ahead of nose)
+        const along = (p.x - player.x) * pf + (p.z - player.z) * pz;
+        if (along > 5) continue;
+        if (d < bestD) { bestD = d; best = p; }
+      }
+      if (best) {
+        best.tethered = true;
+        best.tetherT = 0;
+        best.tetherSnapProg = 0;
+        best.role = 'CHASE';
+        this.tetherGlobalCd = TETHER.globalCooldown;
+        activeCount++;
+        const noseX = best.x + Math.sin(best.heading) * (best.r + 0.6);
+        const noseZ = best.z + Math.cos(best.heading) * (best.r + 0.6);
+        this.activeTethers.push({
+          copId: best.id,
+          sx: noseX, sy: best.y + 0.72, sz: noseZ,
+          tx: hitchX, ty: hitchY, tz: hitchZ,
+          tension: 0.35,
+        });
+        this.fx.spawnSpark(hitchX, hitchY, hitchZ, 26, 4, 10, false);
+        this.events.push({ t: 'tether_attach', x: hitchX, z: hitchZ });
+        this.chatter('GRAPPLE HARPOON LATCHED! REELING SUSPECT VEHICLE IN!');
+      }
+    }
+
+    player.tetherCount = activeCount;
+    player.tetherDragMul = activeCount > 0 ? Math.max(0.72, 1 - activeCount * TETHER.dragPerCable) : 1;
+  }
+
+  private updateRoofSwat(dt: number, player: PlayerCar): void {
+    // Advance tumbling ejected trooper animation if active
+    if (this.swatEjectAnim.active) {
+      const e = this.swatEjectAnim;
+      e.t -= dt;
+      e.vy -= 18 * dt;
+      e.x += e.vx * dt;
+      e.y = Math.max(0.4, e.y + e.vy * dt);
+      e.z += e.vz * dt;
+      if (e.t <= 0) e.active = false;
+    }
+
+    if (player.roofSwat <= 0) return;
+    if (player.wrecked || player.overdriveActive || player.revivalArmorT > 0) {
+      this.ejectRoofSwat(player, true);
+      return;
+    }
+
+    // Mild disruption chip damage + sparks on roof while trooper hangs on
+    player.applyDamage(HELI_SWAT.dps * dt);
+    if (Math.random() < 0.28) {
+      this.fx.spawnSpark(player.x, player.y + 1.55, player.z, 2, 1.8, 4, false);
+    }
+
+    // Player shakes SWAT off by sharp drifting, ramp jump, Nitro surge, or aggressive swerving!
+    const dYaw = this.frameDeltaHeading;
+    if (player.y > 2.0 && player.airborne) {
+      this.ejectRoofSwat(player, true);
+      return;
+    }
+    if (Math.abs(player.driftAngle) > 0.40 && player.speed > 14) {
+      this.swatYawAcc += dt * 2.5;
+    } else if (dYaw > 0.015 && player.speed > 14) {
+      this.swatYawAcc += dYaw * 1.1;
+    } else {
+      this.swatYawAcc = Math.max(0, this.swatYawAcc - dt * 0.35);
+    }
+    if (player.nitroActive || player.driftBoostT > 0) {
+      this.swatNitroAcc += dt * 1.65;
+    } else {
+      this.swatNitroAcc = Math.max(0, this.swatNitroAcc - dt * 0.4);
+    }
+    player.roofSwatShake = clamp(Math.max(this.swatYawAcc, this.swatNitroAcc), 0, 1);
+    if (player.roofSwatShake >= 1) {
+      this.ejectRoofSwat(player, true);
+    }
+  }
+
   private updateHelis(dt: number, player: PlayerCar, time: number, city: City): void {
     // Heat 3+ Helicopter Low-Pass Rotor-Wash Dust & Air-Dropped Spike Strip!
     if (this.heat >= 3 && !this.blind && player.speed > 18 && this.helis.some(h => h.active)) {
@@ -1464,13 +1771,12 @@ export class Director {
       } else {
         this.heliSwoopT -= dt;
         if (this.heliSwoopT <= 0) {
-          this.heliSwoopT = rand(18, 26);
+          this.heliSwoopT = rand(20, 28);
           this.heliSwoopActiveT = 3.2;
-          // Air-drop a live spike strip cleanly ahead of the player on their current avenue
-          const aheadX = clampWorld(player.x + player.vx * 2.1);
-          const aheadZ = clampWorld(player.z + player.vz * 2.1);
+          const aheadX = clampWorld(player.x + player.vx * 2.4);
+          const aheadZ = clampWorld(player.z + player.vz * 2.4);
           const snapped = city.graph.snap(aheadX, aheadZ);
-          if (city.groundHeightAt(snapped.x, snapped.z) < 0.5 && dist(snapped.x, snapped.z, player.x, player.z) > 48) {
+          if (city.groundHeightAt(snapped.x, snapped.z) < 0.5 && dist(snapped.x, snapped.z, player.x, player.z) > 65) {
             const alongX = city.graph.roadHeadingAt(snapped.x, snapped.z) !== 0;
             if (this.placeSpike(snapped.x, snapped.z, alongX)) {
               this.events.push({ t: 'heli_spike', x: snapped.x, z: snapped.z });
@@ -1483,35 +1789,105 @@ export class Director {
     for (let hi = 0; hi < this.helis.length; hi++) {
       const h = this.helis[hi];
       if (!h.active) continue;
-      const swooping = hi === 0 && this.heliSwoopActiveT > 0 && !this.blind;
-      // blind: hover over the last exposed position instead of the runner
+      if (h.rappelCd > 0) h.rappelCd = Math.max(0, h.rappelCd - dt);
+
+      const rappelling = hi === 0 && h.rappelState === 'DESCEND';
+      const swooping = hi === 0 && !rappelling && this.heliSwoopActiveT > 0 && !this.blind;
       const bx = this.blind ? this.lastKnownX : player.x;
       const bz = this.blind ? this.lastKnownZ : player.z;
       const bvx = this.blind ? 0 : player.vx;
       const bvz = this.blind ? 0 : player.vz;
-      const leadMul = swooping ? 1.55 : 0.9;
-      const tx = bx + bvx * leadMul + Math.sin(time * 0.5 + hi) * (swooping ? 3 : 8);
-      const tz = bz + bvz * leadMul + Math.cos(time * 0.4 + hi) * (swooping ? 3 : 8);
+
+      // While rappelling SWAT, hover tight over the player's roof; otherwise lead smoothly!
+      const leadMul = rappelling ? 0.14 : (swooping ? 1.45 : 0.72);
+      const orbitAmp = rappelling ? 0.8 : (swooping ? 3.0 : 7.5);
+      const tx = bx + bvx * leadMul + Math.sin(time * 0.5 + hi) * orbitAmp;
+      const tz = bz + bvz * leadMul + Math.cos(time * 0.4 + hi) * orbitAmp;
       h.tx = tx; h.tz = tz;
-      h.x += (tx - h.x) * Math.min(1, (swooping ? 2.8 : 1.6) * dt);
-      h.z += (tz - h.z) * Math.min(1, (swooping ? 2.8 : 1.6) * dt);
-      const targetY = (swooping ? 7.8 : 16.0) + Math.max(0, player.y * 0.85) + Math.sin(time * 0.8 + hi) * 1.1;
-      h.y += (targetY - h.y) * Math.min(1, 3.2 * dt);
-      h.rotor += dt * 26;
-      if (swooping && Math.random() < 0.65) {
+
+      const prevX = h.x, prevZ = h.z;
+      const followRate = rappelling ? 3.8 : (swooping ? 2.8 : 1.9);
+      h.x += (tx - h.x) * Math.min(1, followRate * dt);
+      h.z += (tz - h.z) * Math.min(1, followRate * dt);
+      const invDt = dt > 0.0001 ? 1 / dt : 60;
+      h.vx = (h.x - prevX) * invDt;
+      h.vz = (h.z - prevZ) * invDt;
+      const horizSpd = Math.hypot(h.vx, h.vz);
+
+      // True forward-facing pursuit heading: aim nose smoothly toward lead point when closing,
+      // or lock nose forward with player's travel direction when hovering/rappelling overhead!
+      const leadDX = bx + bvx * 1.35 - h.x;
+      const leadDZ = bz + bvz * 1.35 - h.z;
+      const leadDist = Math.hypot(leadDX, leadDZ);
+      const travelH = Math.hypot(player.vx, player.vz) > 4 ? Math.atan2(player.vx, player.vz) : player.heading;
+      const desiredH = (!rappelling && leadDist > 20) ? Math.atan2(leadDX, leadDZ) : travelH;
+      const turnDiff = wrapAngle(desiredH - h.heading);
+      h.heading = wrapAngle(h.heading + clamp(turnDiff, -2.6 * dt, 2.6 * dt));
+      // Nose dips DOWN (+X rotation) during high-speed forward pursuit, levels off when dropping SWAT!
+      const fwdThrust = Math.max(horizSpd, player.speed * 0.75);
+      const targetPitch = rappelling ? 0.04 : clamp(fwdThrust * 0.0042, 0.04, 0.22);
+      h.pitch += (targetPitch - h.pitch) * Math.min(1, 4.5 * dt);
+      const targetRoll = clamp(-turnDiff * 0.55, -0.26, 0.26);
+      h.roll += (targetRoll - h.roll) * Math.min(1, 5.0 * dt);
+
+      const targetY = (rappelling ? 11.2 : (swooping ? 8.2 : 16.5)) + Math.max(0, player.y * 0.85) + Math.sin(time * 0.8 + hi) * 0.8;
+      h.y += (targetY - h.y) * Math.min(1, 3.6 * dt);
+      h.rotor += dt * 28;
+
+      if ((swooping || rappelling) && Math.random() < 0.65) {
         this.fx.spawnRotorDust(h.x, h.z);
+      }
+
+      // ---- Heli #0 Active SWAT Fast-Rope Roof Drop ----
+      if (hi === 0 && !this.blind && !player.wrecked) {
+        const horizD = dist(h.x, h.z, player.x, player.z);
+        if (h.rappelState === 'IDLE') {
+          if (player.roofSwat === 0 && h.rappelCd <= 0 && horizD < HELI_SWAT.dropRadius
+              && player.speed < 68 && player.y < 1.8 && !player.overdriveActive && player.revivalArmorT <= 0) {
+            h.rappelState = 'DESCEND';
+            h.rappelT = 0;
+            h.swatX = h.x; h.swatY = h.y - 1.2; h.swatZ = h.z;
+            this.events.push({ t: 'heli_rappel_start' });
+            this.chatter('AIR ONE: GOING LOW! DEPLOYING SWAT FAST-ROPE ONTO SUSPECT ROOF!');
+          }
+        } else if (h.rappelState === 'DESCEND') {
+          h.rappelT += dt / HELI_SWAT.rappelDuration;
+          // Interpolate trooper descending smoothly from helicopter cabin floor down toward player roof!
+          const frac = clamp(h.rappelT, 0, 1);
+          h.swatX = h.x + (player.x - h.x) * (0.35 + frac * 0.65);
+          h.swatZ = h.z + (player.z - h.z) * (0.35 + frac * 0.65);
+          h.swatY = (h.y - 1.2) * (1 - frac) + (player.y + 1.55) * frac;
+
+          // Player dodged by boosting out of drop cone, going airborne, or Overdrive!
+          if (horizD > HELI_SWAT.dodgeRadius || player.y > 2.4 || player.overdriveActive) {
+            h.rappelState = 'IDLE';
+            h.rappelT = 0;
+            h.rappelCd = HELI_SWAT.cooldown * 0.65;
+            this.events.push({ t: 'heli_rappel_dodged' });
+          } else if (h.rappelT >= 1) {
+            h.rappelState = 'LANDED';
+            h.rappelT = 1;
+            player.roofSwat = 1;
+            player.roofSwatShake = 0;
+            this.swatYawAcc = 0;
+            this.swatNitroAcc = 0;
+            this.fx.spawnSpark(player.x, player.y + 1.55, player.z, 20, 4, 9, false);
+            this.events.push({ t: 'swat_landed' });
+            this.chatter('SWAT TOUCHDOWN ON SUSPECT ROOF! ATTEMPTING VEHICLE LOCKDOWN!');
+          }
+        }
       }
     }
   }
 
   private spawnDrone(player: PlayerCar, city: City): void {
-    const ang = headingOf(player.vx, player.vz) + rand(-0.6, 0.6);
-    const d = rand(120, 170);
+    const ang = headingOf(player.vx, player.vz) + Math.PI + rand(-0.7, 0.7);
+    const d = rand(180, 250);
     let x = player.x + Math.sin(ang) * d;
     let z = player.z + Math.cos(ang) * d;
     x = clamp(x, -WALL + 10, WALL - 10);
     z = clamp(z, -WALL + 10, WALL - 10);
-    const drone: DroneState = { active: true, x, z, y: 16, vx: 0, vz: 0, life: 9, armed: true };
+    const drone: DroneState = { active: true, x, z, y: 42, vx: 0, vz: 0, life: 10, armed: true };
     this.drones.push(drone);
     if (this.drones.length > 14) {
       const dead = this.drones.findIndex(dd => !dd.active);
@@ -1562,6 +1938,9 @@ export class Director {
     p.state = 'WRECK';
     p.stateT = 6;
     p.hidden = false;
+    p.tethered = false;
+    p.tetherT = 0;
+    p.tetherSnapProg = 0;
     p.wreckSpin = rand(-3, 3);
     p.vx *= 0.5; p.vz *= 0.5;
     fx.explosion(p.x, 0.6, p.z, p.type === 'TRUCK' || p.type === 'SUV');

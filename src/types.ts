@@ -70,10 +70,14 @@ export interface PoliceEnt {
   recoilT: number;      // >0: post-contact backoff window so units peel away cleanly
   lastPlayerHitT: number; // attribution clock for wall-shunt / domino takedowns
   lastHitKind: TakedownKind;
-  // ---- NFS pincer & cruiser EMP ----
+  // ---- NFS pincer, cruiser EMP & grappling tether cable ----
   pincerSide: number;     // +1 right flank, -1 left flank
   empLockT: number;       // >0: cruiser actively locking EMP laser onto player
   empLockCd: number;      // cooldown before cruiser can lock EMP again
+  tethered: boolean;      // true while grappling cable is latched onto player
+  tetherT: number;        // elapsed seconds cable has been latched
+  tetherCd: number;       // cooldown before this cruiser can fire another cable
+  tetherSnapProg: number; // 0..1 tension progress toward snapping via spin/drift/nitro
 }
 
 export type DistrictId =
@@ -231,9 +235,18 @@ export interface TrafficEnt {
 
 export interface HeliState {
   x: number; z: number; y: number;
+  vx: number; vz: number;
   tx: number; tz: number;
+  heading: number;
+  pitch: number;
+  roll: number;
   rotor: number;
   active: boolean;
+  // SWAT fast-rope roof drop state
+  rappelState: 'IDLE' | 'DESCEND' | 'LANDED';
+  rappelT: number;        // 0..1 descent progress down the rope
+  rappelCd: number;       // seconds before next SWAT drop attempt
+  swatX: number; swatY: number; swatZ: number;
 }
 
 export interface RampDef {
@@ -329,7 +342,16 @@ export type GameEvent =
   | { t: 'strike_warn'; x: number; z: number }                         // Heat-6 EMP strike telegraph
   | { t: 'strike_boom'; x: number; z: number; hitPlayer: boolean; dodged: boolean; copsWrecked: number }
   | { t: 'cop_emp_hit'; x: number; z: number }                         // cruiser tailgate EMP zapped player
-  | { t: 'heli_spike'; x: number; z: number };                         // heli low-pass air-dropped a spike strip
+  | { t: 'heli_spike'; x: number; z: number }                          // heli low-pass air-dropped a spike strip
+  | { t: 'airleap'; x: number; z: number }                             // player soared cleanly over a vehicle mid-air
+  | { t: 'sideshove'; x: number; z: number }                           // player counter-shoved a flanking police car
+  | { t: 'sandwiched' }                                                // pinned by cops on both flanks
+  | { t: 'tether_attach'; x: number; z: number }                       // police grappling cable latched onto player
+  | { t: 'tether_snap'; x: number; z: number }                         // player snapped grappling cable via spin/drift/nitro
+  | { t: 'heli_rappel_start' }                                         // chopper lowering SWAT trooper on fast-rope
+  | { t: 'heli_rappel_dodged' }                                        // player outran / jumped away from SWAT drop
+  | { t: 'swat_landed' }                                               // SWAT trooper landed on player's roof
+  | { t: 'swat_ejected'; x: number; z: number };                       // player threw SWAT off roof via drift/jump/nitro/EMP
 
 export interface RunRecord {
   date: string;

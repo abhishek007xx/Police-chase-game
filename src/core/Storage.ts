@@ -33,7 +33,7 @@ function syncDiskSave(patch: { settings?: Settings; records?: Records }): void {
 export const EMPTY_RECORDS: Records = {
   bestTime: 0, bestMaxPursuers: 0, bestKills: 0, bestDistance: 0, bestNearMiss: 0,
   bestScore: 0, bestCombo: 0,
-  rep: 0, totalRep: 0, unlockedCars: ['vex01'], selectedCar: 'vex01',
+  rep: 0, totalRep: 0, unlockedCars: ['vex01', 'nightrunner'], selectedCar: 'vex01',
   paintIdx: 0, neonIdx: 0, flameIdx: 0,
   tuning: { ...DEFAULT_TUNING },
   heat6Unlocked: false, history: [],
@@ -74,10 +74,10 @@ export function loadRecords(): Records {
     const disk = getDesktopApi()?.readSaveSync?.()?.records;
     const raw = localStorage.getItem(RECORDS_KEY);
     const parsed = disk ?? (raw ? JSON.parse(raw) : null);
-    if (!parsed) return { ...EMPTY_RECORDS, unlockedCars: ['vex01'], tuning: { ...DEFAULT_TUNING }, history: [] };
+    if (!parsed) return { ...EMPTY_RECORDS, unlockedCars: ['vex01', 'nightrunner'], tuning: { ...DEFAULT_TUNING }, history: [] };
     const out: Records = { ...EMPTY_RECORDS, ...parsed };
     out.unlockedCars = Array.isArray(out.unlockedCars) && out.unlockedCars.length > 0
-      ? Array.from(new Set(['vex01', ...out.unlockedCars]))
+      ? Array.from(new Set(['vex01', 'nightrunner', ...out.unlockedCars]))
       : ['vex01'];
     if (!out.unlockedCars.includes(out.selectedCar)) out.selectedCar = 'vex01';
     const rawT = parsed.tuning || {};

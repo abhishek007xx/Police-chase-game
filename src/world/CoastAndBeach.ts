@@ -3,6 +3,7 @@
 // and Beachfront Cabanas — keeping the western ocean horizon 100% open & panoramic!
 
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { hash01 } from '../utils/math';
 import type { EnvironmentMaterials } from './Materials';
@@ -10,10 +11,10 @@ import type { EnvironmentMaterials } from './Materials';
 export function buildCoastAndBeach(parent: THREE.Group, mats: EnvironmentMaterials): void {
   const g = new THREE.Group();
 
-  // 1. VAST OPEN OCEAN stretching from the West Beach (-2700) & North Beach (+2520) out to the distant moonlit horizon!
+  // 1. VAST OPEN OCEAN stretching cleanly from West Coastal Seawall (-2774) & North Beach (+2520) to moonlit horizon!
   const westOcean = new THREE.Mesh(new THREE.PlaneGeometry(3600, 10800), mats.oceanMat);
   westOcean.rotation.x = -Math.PI / 2;
-  westOcean.position.set(-4500, -0.02, 400);
+  westOcean.position.set(-4574, -0.02, 400);
   westOcean.frustumCulled = false;
 
   const northOcean = new THREE.Mesh(new THREE.PlaneGeometry(5200, 3400), mats.oceanMat);
@@ -21,7 +22,70 @@ export function buildCoastAndBeach(parent: THREE.Group, mats: EnvironmentMateria
   northOcean.position.set(-2200, -0.025, 4220);
   northOcean.frustumCulled = false;
 
-  g.add(westOcean, northOcean);
+  // Grounded Coastal Oceanfront Seawall cleanly separating the Outer Ring Coastal Highway (-2760) from ocean surf!
+  const coastSeawall = new THREE.Mesh(
+    new THREE.BoxGeometry(5.5, 2.2, 5400),
+    new THREE.MeshStandardMaterial({ color: 0x1a202a, metalness: 0.14, roughness: 0.65 })
+  );
+  coastSeawall.position.set(-2776, 0.55, -140);
+  coastSeawall.matrixAutoUpdate = false;
+  coastSeawall.updateMatrix();
+
+  g.add(westOcean, northOcean, coastSeawall);
+
+  // 1b. Sculpted Blender 5.3.1 Volcanic Coastal Sea-Rock Riprap Boulders lining the crashing ocean surf (1 draw call!)
+  if (typeof window !== 'undefined') {
+    new GLTFLoader().load('./models/realistic_waterfalls.glb', (gltf) => {
+      let rockGeo: THREE.BufferGeometry | null = null;
+      gltf.scene.traverse((obj) => {
+        if (obj instanceof THREE.Mesh && obj.name === 'Coastal_Rocks' && obj.geometry) {
+          rockGeo = obj.geometry;
+        }
+      });
+      if (!rockGeo) return;
+      const spots: { x: number; z: number; rot: number; sx: number; sy: number; sz: number }[] = [];
+      for (let z = -2580; z <= 2380; z += 92) {
+        if (Math.abs(z + 1800) < 28 || Math.abs(z + 540) < 28 || Math.abs(z - 720) < 28 || Math.abs(z - 1800) < 28) continue;
+        spots.push({
+          x: -2784 - hash01(z * 0.19) * 14,
+          z: z + (hash01(z * 0.31) - 0.5) * 24,
+          rot: hash01(z * 0.47) * Math.PI * 2,
+          sx: 0.9 + hash01(z * 0.13) * 0.85,
+          sy: 0.75 + hash01(z * 0.59) * 0.75,
+          sz: 0.9 + hash01(z * 0.71) * 0.85,
+        });
+      }
+      for (let x = -2700; x <= -480; x += 110) {
+        if (Math.abs(x + 1620) < 32) continue;
+        spots.push({
+          x: x + (hash01(x * 0.23) - 0.5) * 26,
+          z: 2528 + hash01(x * 0.37) * 16,
+          rot: hash01(x * 0.61) * Math.PI * 2,
+          sx: 0.95 + hash01(x * 0.17) * 0.80,
+          sy: 0.75 + hash01(x * 0.43) * 0.70,
+          sz: 0.95 + hash01(x * 0.79) * 0.80,
+        });
+      }
+      const rockMat = new THREE.MeshStandardMaterial({
+        color: 0x1d2530, metalness: 0.06, roughness: 0.62, envMapIntensity: 0.42,
+      });
+      const inst = new THREE.InstancedMesh(rockGeo, rockMat, spots.length);
+      inst.layers.set(1);
+      const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3();
+      const up = new THREE.Vector3(0, 1, 0);
+      for (let i = 0; i < spots.length; i++) {
+        const s = spots[i];
+        q.setFromAxisAngle(up, s.rot);
+        m4.compose(v.set(s.x, 0.0, s.z), q, sc.set(s.sx, s.sy, s.sz));
+        inst.setMatrixAt(i, m4);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.frustumCulled = false;
+      inst.matrixAutoUpdate = false;
+      inst.updateMatrix();
+      g.add(inst);
+    }, undefined, () => { /* graceful fallback */ });
+  }
 
   // 2. GOLDEN SANDY BEACHES sloping smoothly into the frothy shoreline surf!
   // West Coast Sandy Beach (runs along x = -2740..-2550 from South -2850 to North +2560 right beside the West Coastal Highway!)
@@ -54,17 +118,17 @@ export function buildCoastAndBeach(parent: THREE.Group, mats: EnvironmentMateria
 
   const westPierZs = [-1800, -540, 720, 1800];
   for (const pz of westPierZs) {
-    // Main timber pier deck extending 125m out into the ocean (-2640 -> -2765)
-    const deck = new THREE.BoxGeometry(130, 0.6, 12);
-    deck.translate(-2705, 1.8, pz);
+    // Main timber pier deck extending 135m cleanly out past the coastal seawall (-2774 -> -2905)
+    const deck = new THREE.BoxGeometry(135, 0.6, 12);
+    deck.translate(-2840, 1.8, pz);
     pierGeos.push(deck);
     // T-shaped observation platform at ocean end
     const endDeck = new THREE.BoxGeometry(18, 0.65, 28);
-    endDeck.translate(-2772, 1.82, pz);
+    endDeck.translate(-2908, 1.82, pz);
     pierGeos.push(endDeck);
 
     // Timber pilings plunging into the waves + warm brass pier lantern posts
-    for (let px = -2650; px >= -2770; px -= 20) {
+    for (let px = -2785; px >= -2905; px -= 20) {
       for (const s of [-1, 1]) {
         const piling = new THREE.CylinderGeometry(0.32, 0.38, 4.6, 6);
         piling.translate(px, 0.2, pz + s * 5.2);

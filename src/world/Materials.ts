@@ -440,50 +440,163 @@ export class EnvironmentMaterials {
     }));
     this.buildBillboardMaterials();
 
-    // 8. Animated Huangpu River Water Shader (neon skyline reflections)
+    // 8. Photorealistic Huangpu River Water Shader
+    // 5-octave analytic flowing wave normals + Schlick Fresnel + live rippling mirror skyline/moon reflections + bank foam!
     this.waterMat = this.track(new THREE.ShaderMaterial({
       uniforms: {
         uTime: { value: 0 },
         uFogColor: { value: new THREE.Color(0x0a142a) },
         uFogDensity: { value: 0.00095 },
+        uMirrorMap: this.mirrorUniforms.uMirrorMap,
+        uMirrorMatrix: this.mirrorUniforms.uMirrorMatrix,
+        uMirrorEnabled: this.mirrorUniforms.uMirrorEnabled,
       },
       vertexShader: /* glsl */ `
         varying vec3 vWorldPos;
+        varying vec2 vUv;
         void main() {
+          vUv = uv;
           vec4 wp = modelMatrix * vec4(position, 1.0);
           vWorldPos = wp.xyz;
           gl_Position = projectionMatrix * viewMatrix * wp;
         }`,
       fragmentShader: /* glsl */ `
-        uniform float uTime; uniform vec3 uFogColor; uniform float uFogDensity;
+        uniform float uTime;
+        uniform vec3 uFogColor;
+        uniform float uFogDensity;
+        uniform sampler2D uMirrorMap;
+        uniform mat4 uMirrorMatrix;
+        uniform float uMirrorEnabled;
         varying vec3 vWorldPos;
+        varying vec2 vUv;
+
+        float hash2(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+        }
+        float vnoise(vec2 p) {
+          vec2 i = floor(p); vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash2(i), hash2(i + vec2(1.0, 0.0)), f.x),
+            mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }
+        // Flowing multi-directional river wave heightfield (current moves smoothly Southward along -Z!)
+        float riverHeight(vec2 p, float t) {
+          float h = 0.0;
+          // Broad river current swells
+          h += sin(p.x * 0.11 + p.y * 0.065 + t * 1.45) * 0.24;
+          h += sin(p.x * -0.085 + p.y * 0.105 + t * 1.85) * 0.19;
+          h += sin(p.x * 0.23 - p.y * 0.17 + t * 2.35) * 0.11;
+          // Medium choppy wind ripples
+          vec2 f1 = p * 0.14 + vec2(0.0, t * 0.95);
+          vec2 f2 = p * 0.34 + vec2(t * 0.32, t * 1.65);
+          h += (vnoise(f1) - 0.5) * 0.28;
+          h += (vnoise(f2) - 0.5) * 0.14;
+          // Fine surface capillary shimmer
+          h += (vnoise(p * 0.88 + vec2(-t * 0.55, t * 2.4)) - 0.5) * 0.055;
+          return h;
+        }
+        vec3 riverNormal(vec2 p, float t, float eps) {
+          float hC = riverHeight(p, t);
+          float hX = riverHeight(p + vec2(eps, 0.0), t);
+          float hZ = riverHeight(p + vec2(0.0, eps), t);
+          return normalize(vec3((hC - hX) / eps * 0.44, 1.0, (hC - hZ) / eps * 0.44));
+        }
+        // Organic multi-angle Gerstner capillary ripple normal (ZERO square noise grid artifacts at close range!)
+        vec3 capillaryNormal(vec2 p, float t) {
+          float w1 = cos(dot(p, vec2( 1.92,  0.74)) + t * 2.8);
+          float w2 = cos(dot(p, vec2(-1.28,  2.35)) + t * 3.4);
+          float w3 = cos(dot(p, vec2( 3.15, -2.18)) - t * 4.1);
+          float w4 = cos(dot(p, vec2(-2.75, -3.42)) + t * 4.9);
+          float w5 = cos(dot(p, vec2( 5.40,  3.85)) - t * 5.8);
+          float dx = w1 * 0.14 - w2 * 0.10 + w3 * 0.09 - w4 * 0.07 + w5 * 0.05;
+          float dz = w1 * 0.06 + w2 * 0.16 - w3 * 0.08 - w4 * 0.09 + w5 * 0.04;
+          return normalize(vec3(-dx, 1.0, -dz));
+        }
+
         void main() {
           vec2 p = vWorldPos.xz;
-          float w1 = sin(p.x * 0.075 + uTime * 1.5 + sin(p.y * 0.038)) * 0.5 + 0.5;
-          float w2 = sin(p.y * 0.06 - uTime * 1.15 + cos(p.x * 0.048)) * 0.5 + 0.5;
-          float ripple = w1 * 0.55 + w2 * 0.45;
-          vec3 base = mix(vec3(0.022, 0.058, 0.125), vec3(0.052, 0.125, 0.225), ripple);
-          float band = sin(p.y * 0.022 + sin(p.x * 0.055 + uTime * 2.0) * 1.3);
-          float cyanRef = smoothstep(0.58, 0.96, band) * smoothstep(0.38, 0.95, w1);
-          float goldRef = smoothstep(0.68, 0.98, sin(p.y * 0.029 - 1.3 + sin(p.x * 0.08 + uTime * 2.2))) * w2;
-          float magRef  = smoothstep(0.68, 0.98, sin(p.y * 0.018 + 2.1 + cos(p.x * 0.05 - uTime * 1.7))) * w1;
-          vec3 col = base + vec3(0.07, 0.36, 0.54) * cyanRef * 0.62
-                          + vec3(0.55, 0.40, 0.18) * goldRef * 0.48
-                          + vec3(0.42, 0.12, 0.40) * magRef * 0.38
-                          + vec3(0.68, 0.84, 1.0) * pow(ripple, 7.0) * 0.32;
-          float dist = length(cameraPosition - vWorldPos);
-          float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
+          vec3 toCam = cameraPosition - vWorldPos;
+          float camDist = length(toCam);
+          vec3 V = toCam / max(0.001, camDist);
+
+          // Distance-adaptive normal epsilon prevents distant specular aliasing
+          float eps = clamp(0.18 + camDist * 0.0018, 0.18, 1.4);
+          vec3 N = riverNormal(p, uTime, eps);
+          vec3 Nfine = normalize(mix(N, capillaryNormal(p, uTime), clamp(1.0 - camDist * 0.0022, 0.20, 0.72)));
+          float hWave = riverHeight(p, uTime);
+
+          // Physical Schlick Fresnel (F0 = 0.02 for real water)
+          float ndotv = clamp(dot(N, V), 0.0, 1.0);
+          float fres = 0.02 + 0.98 * pow(max(0.0001, 1.0 - ndotv), 4.2);
+
+          // Deep obsidian-teal river water absorption transitioning gently near banks
+          float bankEdge = min(vUv.x, 1.0 - vUv.x);
+          float nearBank = 1.0 - smoothstep(0.0, 0.14, bankEdge);
+          vec3 deepCol = vec3(0.004, 0.016, 0.036);
+          vec3 shallowCol = vec3(0.012, 0.042, 0.062);
+          vec3 waterBody = mix(deepCol, shallowCol, nearBank * 0.72);
+          waterBody += vec3(0.010, 0.056, 0.082) * smoothstep(0.12, 0.48, hWave) * (1.0 - fres);
+
+          // Reflected sky & real-time rippling Planar Mirror reflections of skyscrapers, bridges, waterfalls & supermoon!
+          vec3 R = reflect(-V, N);
+          float skyT = clamp(R.y * 1.4, 0.0, 1.0);
+          vec3 envRefl = mix(vec3(0.026, 0.058, 0.128), vec3(0.006, 0.012, 0.038), skyT);
+
+          if (uMirrorEnabled > 0.5) {
+            vec4 mClip = uMirrorMatrix * vec4(vWorldPos, 1.0);
+            if (mClip.w > 0.1) {
+              vec2 mUv = mClip.xy / mClip.w;
+              vec2 perturb = vec2(N.x * 0.058, N.z * 0.125) * clamp(1.15 - camDist * 0.00055, 0.35, 1.15);
+              vec2 uv0 = clamp(mUv + perturb, vec2(0.003), vec2(0.997));
+              vec2 uv1 = clamp(mUv + perturb + vec2(0.0, 0.013), vec2(0.003), vec2(0.997));
+              vec2 uv2 = clamp(mUv + perturb - vec2(0.0, 0.013), vec2(0.003), vec2(0.997));
+              vec3 mir = texture2D(uMirrorMap, uv0).rgb * 0.52
+                       + texture2D(uMirrorMap, uv1).rgb * 0.24
+                       + texture2D(uMirrorMap, uv2).rgb * 0.24;
+              mir = clamp(mir, vec3(0.0), vec3(2.4));
+              float edgeFade = smoothstep(0.0, 0.05, mUv.x) * smoothstep(1.0, 0.95, mUv.x) *
+                               smoothstep(0.0, 0.04, mUv.y) * smoothstep(1.0, 0.95, mUv.y);
+              envRefl = mix(envRefl, mir * 0.95, edgeFade * 0.90);
+            }
+          } else {
+            float s1 = smoothstep(0.45, 0.96, sin(p.y * 0.024 + N.x * 6.5));
+            float s2 = smoothstep(0.55, 0.98, sin(p.y * 0.031 - 1.4 + N.z * 7.5));
+            envRefl += vec3(0.06, 0.32, 0.52) * s1 * 0.42 + vec3(0.42, 0.14, 0.38) * s2 * 0.32;
+          }
+
+          vec3 col = mix(waterBody, envRefl, clamp(fres * 0.94 + 0.06, 0.0, 0.96));
+
+          // Razor-sharp twinkling silver-pink moonlight diamond sparkles on choppy capillary wave crests!
+          vec3 Lmoon = normalize(vec3(0.20, 0.34, 0.92));
+          vec3 H = normalize(Lmoon + V);
+          float diamondGlint = pow(max(0.0001, dot(Nfine, H)), 420.0);
+          float crispSparkle = pow(max(0.0001, dot(N, H)), 140.0) * smoothstep(0.35, 0.82, vnoise(p * 1.15 + vec2(0.0, uTime * 2.2)));
+          col += vec3(1.00, 0.88, 0.99) * (diamondGlint * 1.65 + crispSparkle * 0.48);
+
+          // Crisp, subtle whitewater foam lapping gently right along both concrete river seawalls (~1.4m edge)!
+          float foamNoise = vnoise(p * 0.52 + vec2(0.0, uTime * 1.35)) * 0.55 + vnoise(p * 1.25 - vec2(uTime * 0.4, uTime * 2.2)) * 0.45;
+          float lap = 0.5 + 0.5 * sin(uTime * 2.1 + p.y * 0.11 + foamNoise * 3.2);
+          float bankFoam = smoothstep(0.013, 0.002, bankEdge - lap * 0.004) * smoothstep(0.38, 0.80, foamNoise);
+          col = mix(col, vec3(0.54, 0.68, 0.78), clamp(bankFoam * 0.42, 0.0, 0.48));
+
+          float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * camDist * camDist);
           col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
           gl_FragColor = vec4(col, 1.0);
         }`,
     }));
 
-    // 9. Vast Open Ocean Shader with Animated Shoreline Surf Foam along West & North Beaches!
+    // 9. Photorealistic Open Ocean Shader with 5-Octave Wave Normals, Fresnel Mirror Reflections & Lacy Surf Foam!
     this.oceanMat = this.track(new THREE.ShaderMaterial({
       uniforms: {
         uTime: { value: 0 },
         uFogColor: { value: new THREE.Color(0x0a142a) },
         uFogDensity: { value: 0.00085 },
+        uMirrorMap: this.mirrorUniforms.uMirrorMap,
+        uMirrorMatrix: this.mirrorUniforms.uMirrorMatrix,
+        uMirrorEnabled: this.mirrorUniforms.uMirrorEnabled,
       },
       vertexShader: /* glsl */ `
         varying vec3 vWorldPos;
@@ -493,39 +606,100 @@ export class EnvironmentMaterials {
           gl_Position = projectionMatrix * viewMatrix * wp;
         }`,
       fragmentShader: /* glsl */ `
-        uniform float uTime; uniform vec3 uFogColor; uniform float uFogDensity;
+        uniform float uTime;
+        uniform vec3 uFogColor;
+        uniform float uFogDensity;
+        uniform sampler2D uMirrorMap;
+        uniform mat4 uMirrorMatrix;
+        uniform float uMirrorEnabled;
         varying vec3 vWorldPos;
+
+        float hash2(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+        }
+        float vnoise(vec2 p) {
+          vec2 i = floor(p); vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash2(i), hash2(i + vec2(1.0, 0.0)), f.x),
+            mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }
+        float oceanHeight(vec2 p, float t) {
+          float h = 0.0;
+          h += sin(p.x * 0.032 + p.y * 0.014 + t * 1.25) * 0.42;
+          h += sin(p.y * 0.028 - p.x * 0.018 - t * 1.05) * 0.34;
+          h += sin(p.x * 0.095 - p.y * 0.072 + t * 1.95) * 0.16;
+          h += (vnoise(p * 0.09 + vec2(t * 0.45, -t * 0.35)) - 0.5) * 0.36;
+          h += (vnoise(p * 0.28 + vec2(-t * 0.65, t * 0.52)) - 0.5) * 0.14;
+          return h;
+        }
+        vec3 oceanNormal(vec2 p, float t, float eps) {
+          float hC = oceanHeight(p, t);
+          float hX = oceanHeight(p + vec2(eps, 0.0), t);
+          float hZ = oceanHeight(p + vec2(0.0, eps), t);
+          return normalize(vec3((hC - hX) / eps * 0.48, 1.0, (hC - hZ) / eps * 0.48));
+        }
+
         void main() {
           vec2 p = vWorldPos.xz;
-          float swell1 = sin(p.x * 0.028 + uTime * 1.4 + sin(p.y * 0.014) * 2.0) * 0.5 + 0.5;
-          float swell2 = sin(p.y * 0.025 - uTime * 1.2 + cos(p.x * 0.016) * 2.0) * 0.5 + 0.5;
-          float chop = sin(p.x * 0.12 - p.y * 0.09 + uTime * 2.6) * 0.5 + 0.5;
-          float wave = swell1 * 0.45 + swell2 * 0.35 + chop * 0.20;
+          vec3 toCam = cameraPosition - vWorldPos;
+          float camDist = length(toCam);
+          vec3 V = toCam / max(0.001, camDist);
 
-          // Deep turquoise-to-midnight ocean gradient near sandy beach shores!
-          float distWestShore = max(0.0, (-2700.0 - p.x));
+          float eps = clamp(0.28 + camDist * 0.0022, 0.28, 2.2);
+          vec3 N = oceanNormal(p, uTime, eps);
+          float hWave = oceanHeight(p, uTime);
+          float ndotv = clamp(dot(N, V), 0.0, 1.0);
+          float fres = 0.02 + 0.98 * pow(max(0.0001, 1.0 - ndotv), 4.6);
+
+          float distWestShore = max(0.0, (-2778.0 - p.x));
           float distNorthShore = max(0.0, (p.y - 2520.0));
-          float nearShore = 1.0 - smoothstep(0.0, 260.0, min(distWestShore + step(p.y, 2520.0) * 0.0, 9999.0));
-          float shoreDist = (p.x < -2700.0 && p.y > 2520.0)
+          float shoreDist = (p.x < -2778.0 && p.y > 2520.0)
             ? min(distWestShore, distNorthShore)
-            : (p.x < -2700.0 ? distWestShore : distNorthShore);
-          float shallow = 1.0 - smoothstep(0.0, 220.0, shoreDist);
+            : (p.x < -2778.0 ? distWestShore : distNorthShore);
+          float shallow = 1.0 - smoothstep(0.0, 230.0, shoreDist);
 
-          vec3 deepCol = mix(vec3(0.018, 0.050, 0.115), vec3(0.042, 0.105, 0.205), wave);
-          vec3 shallowCol = mix(vec3(0.055, 0.185, 0.265), vec3(0.11, 0.28, 0.36), wave);
-          vec3 col = mix(deepCol, shallowCol, shallow * 0.85);
+          vec3 deepCol = vec3(0.004, 0.016, 0.042);
+          vec3 shallowCol = vec3(0.018, 0.092, 0.132);
+          vec3 waterBody = mix(deepCol, shallowCol, shallow * 0.85);
+          // Turquoise subsurface wave-crest translucency near rocky coast!
+          waterBody += vec3(0.018, 0.12, 0.16) * smoothstep(0.10, 0.55, hWave) * (0.45 + shallow * 0.80) * (1.0 - fres);
 
-          // Animated frothy white surf lines rolling onto the sandy beach!
-          float foamWave = sin(shoreDist * 0.18 - uTime * 2.4 + sin(p.y * 0.03 + p.x * 0.03) * 1.8);
-          float foam = smoothstep(0.68, 0.95, foamWave) * smoothstep(95.0, 0.0, shoreDist);
-          float edgeFoam = smoothstep(18.0, 0.0, shoreDist) * (0.65 + 0.35 * chop);
-          col = mix(col, vec3(0.76, 0.88, 0.96), clamp(foam * 0.72 + edgeFoam * 0.85, 0.0, 0.92));
+          vec3 R = reflect(-V, N);
+          vec3 envRefl = mix(vec3(0.026, 0.058, 0.132), vec3(0.005, 0.012, 0.036), clamp(R.y * 1.5, 0.0, 1.0));
+          if (uMirrorEnabled > 0.5) {
+            vec4 mClip = uMirrorMatrix * vec4(vWorldPos, 1.0);
+            if (mClip.w > 0.1) {
+              vec2 mUv = mClip.xy / mClip.w;
+              vec2 perturb = vec2(N.x * 0.06, N.z * 0.12);
+              vec2 uv0 = clamp(mUv + perturb, vec2(0.003), vec2(0.997));
+              vec3 mir = clamp(texture2D(uMirrorMap, uv0).rgb, vec3(0.0), vec3(2.0));
+              float edgeFade = smoothstep(0.0, 0.06, mUv.x) * smoothstep(1.0, 0.94, mUv.x) *
+                               smoothstep(0.0, 0.05, mUv.y) * smoothstep(1.0, 0.94, mUv.y);
+              envRefl = mix(envRefl, mir * 0.88, edgeFade * 0.80);
+            }
+          }
 
-          // Moonlight reflection shimmer path across the open sea
-          col += vec3(0.72, 0.86, 1.0) * pow(wave, 8.0) * 0.38;
+          vec3 col = mix(waterBody, envRefl, clamp(fres * 0.94 + 0.05, 0.0, 0.95));
 
-          float dist = length(cameraPosition - vWorldPos);
-          float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
+          // Crisp diamond moonlight sparkles across dark ocean swells (zero flat white smear!)
+          vec3 Lmoon = normalize(vec3(0.20, 0.34, 0.92));
+          vec3 H = normalize(Lmoon + V);
+          float sparkMask = smoothstep(0.32, 0.82, vnoise(p * 0.72 + vec2(uTime * 0.8, -uTime * 0.6)));
+          col += vec3(1.0, 0.88, 0.99) * pow(max(0.0001, dot(N, H)), 320.0) * (0.85 + 0.95 * sparkMask);
+
+          // Multi-wave organic lacy shoreline surf foam crashing dramatically onto coastal sea-rocks!
+          float lace = vnoise(p * 0.18 + vec2(uTime * 0.45, -uTime * 0.22)) * 0.55
+                     + vnoise(p * 0.62 - vec2(uTime * 0.35, uTime * 0.65)) * 0.45;
+          float rollWave = sin(shoreDist * 0.16 - uTime * 2.25 + sin(p.y * 0.025 + p.x * 0.025) * 2.2 + lace * 2.4);
+          float surfLine = smoothstep(0.56, 0.92, rollWave) * smoothstep(125.0, 3.0, shoreDist) * smoothstep(0.26, 0.72, lace);
+          float shoreEdge = smoothstep(26.0, 0.0, shoreDist) * (0.50 + 0.50 * lace);
+          float whitecap = smoothstep(0.54, 0.86, hWave) * smoothstep(0.45, 0.78, lace) * 0.32;
+          col = mix(col, vec3(0.76, 0.86, 0.94), clamp(surfLine * 0.82 + shoreEdge * 0.88 + whitecap, 0.0, 0.94));
+
+          float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * camDist * camDist);
           col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
           gl_FragColor = vec4(col, 1.0);
         }`,
@@ -948,6 +1122,16 @@ export class EnvironmentMaterials {
     this.mirrorUniforms.uMirrorMap = uniforms.uMirrorMap;
     this.mirrorUniforms.uMirrorMatrix = uniforms.uMirrorMatrix;
     this.mirrorUniforms.uMirrorEnabled = uniforms.uMirrorEnabled;
+    if (this.waterMat) {
+      this.waterMat.uniforms.uMirrorMap = uniforms.uMirrorMap;
+      this.waterMat.uniforms.uMirrorMatrix = uniforms.uMirrorMatrix;
+      this.waterMat.uniforms.uMirrorEnabled = uniforms.uMirrorEnabled;
+    }
+    if (this.oceanMat) {
+      this.oceanMat.uniforms.uMirrorMap = uniforms.uMirrorMap;
+      this.oceanMat.uniforms.uMirrorMatrix = uniforms.uMirrorMatrix;
+      this.oceanMat.uniforms.uMirrorEnabled = uniforms.uMirrorEnabled;
+    }
     this.wetAsphaltMat.needsUpdate = true;
     this.bridgeDeckMat.needsUpdate = true;
   }

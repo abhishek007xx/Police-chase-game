@@ -26,7 +26,7 @@ export class AudioEngine {
 
   music: Music = new Music();
 
-  // engine synth (V10 + turbo + grain)
+  // engine synth (oscillator fallback until real RPM sample engine finishes async decode)
   private engOsc1: OscillatorNode | null = null;
   private engOsc2: OscillatorNode | null = null;
   private engOsc3: OscillatorNode | null = null;
@@ -39,6 +39,18 @@ export class AudioEngine {
   private turboGain!: GainNode;
   private engGainN!: GainNode;
   private engOut!: AudioNode;
+
+  // FMOD-style 4-layer BMW Motorsport RPM sample engine + BOV/exhaust one-shots
+  private engSampleReady = false;
+  private engLayerSrc: (AudioBufferSourceNode | null)[] = [null, null, null, null];
+  private engLayerGain: GainNode[] = [];
+  private engLoadLP: BiquadFilterNode | null = null;
+  private engPresencePeak: BiquadFilterNode | null = null;
+  private engSampleMaster: GainNode | null = null;
+  private bovBuf: AudioBuffer | null = null;
+  private popBuf: AudioBuffer | null = null;
+  private prevThrottle = 0;
+  private bovCd = 0;
 
   // skid + shredded tire rim scrape
   private skidSrc: AudioBufferSourceNode | null = null;
@@ -108,8 +120,9 @@ export class AudioEngine {
     this.buildHeli();
     this.ready = true;
 
-    // music is async (file fetch)
+    // music & realistic BMW engine audio samples load async
     void this.music.init(ctx, this.musicBus);
+    void this.loadEngineSamples(ctx);
   }
 
   private noise(): AudioBuffer {
@@ -179,6 +192,80 @@ export class AudioEngine {
     this.engGainN = ctx.createGain(); this.engGainN.gain.value = 0;
     this.engNoise.connect(this.engNoiseFilter).connect(this.engGainN).connect(this.engOut);
     this.engNoise.start();
+  }
+
+  private async loadAudioBuf(ctx: AudioContext, url: string): Promise<AudioBuffer | null> {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) return null;
+      const arr = await res.arrayBuffer();
+      return await ctx.decodeAudioData(arr);
+    } catch {
+      return null;
+    }
+  }
+
+  private async loadEngineSamples(ctx: AudioContext): Promise<void> {
+    const urls = [
+      './audio/engine/engine_idle.mp3',
+      './audio/engine/engine_low.mp3',
+      './audio/engine/engine_mid.mp3',
+      './audio/engine/engine_high.mp3',
+      './audio/engine/turbo_bov.mp3',
+      './audio/engine/exhaust_pop.mp3',
+    ];
+    const bufs = await Promise.all(urls.map(u => this.loadAudioBuf(ctx, u)));
+    const [bIdle, bLow, bMid, bHigh, bBov, bPop] = bufs;
+    if (bBov) this.bovBuf = bBov;
+    if (bPop) this.popBuf = bPop;
+    if (!bIdle || !bLow || !bMid || !bHigh) return;
+
+    const loadLP = ctx.createBiquadFilter();
+    loadLP.type = 'lowpass';
+    loadLP.frequency.value = 1800;
+    loadLP.Q.value = 0.7;
+
+    const peak = ctx.createBiquadFilter();
+    peak.type = 'peaking';
+    peak.frequency.value = 260;
+    peak.Q.value = 1.1;
+    peak.gain.value = 3.0;
+
+    const masterG = ctx.createGain();
+    masterG.gain.value = 0;
+
+    loadLP.connect(peak).connect(masterG).connect(this.engOut);
+
+    const layerBufs = [bIdle, bLow, bMid, bHigh];
+    for (let i = 0; i < 4; i++) {
+      const g = ctx.createGain();
+      g.gain.value = i === 0 ? 1 : 0;
+      g.connect(loadLP);
+      const src = ctx.createBufferSource();
+      src.buffer = layerBufs[i];
+      src.loop = true;
+      src.playbackRate.value = 1;
+      src.connect(g);
+      src.start();
+      this.engLayerSrc[i] = src;
+      this.engLayerGain.push(g);
+    }
+
+    this.engLoadLP = loadLP;
+    this.engPresencePeak = peak;
+    this.engSampleMaster = masterG;
+    this.engSampleReady = true;
+  }
+
+  private playTurboBov(vol = 0.28): void {
+    if (!this.ctx || !this.bovBuf) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.bovBuf;
+    src.playbackRate.value = 0.94 + Math.random() * 0.14;
+    const g = this.ctx.createGain();
+    g.gain.value = vol;
+    src.connect(g).connect(this.engineBus);
+    src.start();
   }
 
   private buildSkid(): void {
@@ -299,13 +386,56 @@ export class AudioEngine {
       if ((l as any).setOrientation) (l as any).setOrientation(camFwdX, camFwdY, camFwdZ, 0, 1, 0);
     }
 
-    // ---- engine (V10 + turbo spool) ----
+    // ---- engine (4-layer BMW RPM sample engine with oscillator fallback) ----
     const alive = !paused && player.health > 0;
     const rpmN = player.rpm;
-    const gearF = 44 + rpmN * 92;
-    const speedAdd = clamp(player.speed / 112, 0, 1) * 44;
+    const speedFrac = clamp(player.speed / 112, 0, 1);
     const boosting = player.nitroActive || player.overdriveActive || player.driftBoostT > 0;
-    if (this.engOsc1) {
+    this.bovCd = Math.max(0, this.bovCd - dt);
+
+    if (this.engSampleReady && this.engSampleMaster && this.engLoadLP && this.engPresencePeak) {
+      // Smoothly silence oscillator fallback
+      this.engGain1.gain.setTargetAtTime(0, now, 0.05);
+      this.engGain2.gain.setTargetAtTime(0, now, 0.05);
+      this.engGain3.gain.setTargetAtTime(0, now, 0.05);
+      this.turboGain.gain.setTargetAtTime(0, now, 0.05);
+      this.engGainN.gain.setTargetAtTime(0, now, 0.05);
+
+      const rpmVal = (900 + rpmN * 6900 + speedFrac * 700 + (boosting ? 900 : 0)) * player.enginePitch;
+      const anchors = [900, 2400, 4800, 7600];
+      const masterLoad = alive ? (0.34 + player.inThrottle * 0.42 + (boosting ? 0.24 : 0)) : 0;
+      this.engSampleMaster.gain.setTargetAtTime(masterLoad, now, 0.045);
+
+      // Dynamic throttle-responsive exhaust tone filter
+      const cutoff = 680 + player.inThrottle * 4600 + rpmN * 1800 + (boosting ? 1100 : 0);
+      this.engLoadLP.frequency.setTargetAtTime(clamp(cutoff, 680, 7800), now, 0.045);
+      this.engPresencePeak.gain.setTargetAtTime(1.5 + player.inThrottle * 3.5, now, 0.06);
+
+      // Triangle/overlapping crossfade weights across 4 RPM bands
+      const w0 = rpmVal <= 900 ? 1 : clamp01(1 - (rpmVal - 900) / (2400 - 900));
+      const w1 = rpmVal <= 900 ? 0 : rpmVal < 2400 ? clamp01((rpmVal - 900) / 1500) : clamp01(1 - (rpmVal - 2400) / 2400);
+      const w2 = rpmVal <= 2400 ? 0 : rpmVal < 4800 ? clamp01((rpmVal - 2400) / 2400) : clamp01(1 - (rpmVal - 4800) / 2800);
+      const w3 = rpmVal <= 4800 ? 0 : clamp01((rpmVal - 4800) / 2800);
+      const weights = [w0, w1, w2, w3];
+
+      for (let i = 0; i < 4; i++) {
+        const src = this.engLayerSrc[i];
+        const g = this.engLayerGain[i];
+        if (!src || !g) continue;
+        const rate = clamp(rpmVal / anchors[i], 0.55, 1.85);
+        src.playbackRate.setTargetAtTime(rate, now, 0.03);
+        g.gain.setTargetAtTime(weights[i], now, 0.035);
+      }
+
+      // Authentic turbo BOV compressor flutter when lifting off throttle at high RPM!
+      if (alive && this.bovCd <= 0 && this.prevThrottle > 0.55 && player.inThrottle < 0.22 && rpmN > 0.50) {
+        this.bovCd = 0.65;
+        this.playTurboBov(0.32);
+      }
+      this.prevThrottle = player.inThrottle;
+    } else if (this.engOsc1) {
+      const gearF = 44 + rpmN * 92;
+      const speedAdd = speedFrac * 44;
       const f = (gearF + speedAdd + (player.overdriveActive ? 38 : boosting ? 26 : 0)) * player.enginePitch;
       this.engOsc1.frequency.setTargetAtTime(f, now, 0.03);
       this.engOsc2!.frequency.setTargetAtTime(f * 0.5, now, 0.03);
@@ -539,7 +669,21 @@ export class AudioEngine {
 
   // exhaust backfire pop + turbo blow-off valve on gear changes
   gearPop(up = true): void {
-    if (!this.ready) return;
+    if (!this.ready || !this.ctx) return;
+    if (this.popBuf) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.popBuf;
+      src.playbackRate.value = 0.90 + Math.random() * 0.24;
+      const g = this.ctx.createGain();
+      g.gain.value = up ? 0.44 : 0.34;
+      src.connect(g).connect(this.engineBus);
+      src.start();
+      if (up && this.bovBuf && this.bovCd <= 0) {
+        this.bovCd = 0.45;
+        this.playTurboBov(0.24);
+      }
+      return;
+    }
     this.burst(0.09, 1400, 0.35, 'bandpass');
     this.thump(up ? 140 : 110, 48, 0.08, 0.35);
     this.burst(0.16, 4200, 0.14, 'highpass');

@@ -42,6 +42,15 @@ export class Effects {
   private empVecB = new THREE.Vector3();
   private empDir = new THREE.Vector3();
 
+  // Police Grappling Tether Cables ("Rassi" high-tensile glowing catenary cables, 1 draw call!)
+  private tetherSegMesh!: THREE.InstancedMesh;
+  private tetherClampMesh!: THREE.InstancedMesh;
+  private tetherCol = new THREE.Color();
+  private tetherP0 = new THREE.Vector3();
+  private tetherP1 = new THREE.Vector3();
+  private tetherMid = new THREE.Vector3();
+  private tetherSegDir = new THREE.Vector3();
+
   // additive sparks
   private sparkGeo!: THREE.BufferGeometry;
   private sparkPos!: Float32Array;
@@ -117,6 +126,7 @@ export class Effects {
     this.buildShock();
     this.buildStrikeRings();
     this.buildEmpBeams();
+    this.buildTetherCables();
   }
 
   private buildSparks(): void {
@@ -632,6 +642,112 @@ export class Effects {
     }
   }
 
+  // ------------------------------------------------------------------
+  // 3D Police Grappling Tether Cables ("Rassi"): segmented catenary steel-plasma rope
+  // with glowing winch & rear-bumper harpoon clamps (zero per-frame allocs!)
+  // ------------------------------------------------------------------
+  private buildTetherCables(): void {
+    const SEG_PER_CABLE = 12;
+    const MAX_CABLES = 2;
+    const segGeo = new THREE.CylinderGeometry(0.068, 0.068, 1.0, 6, 1, false);
+    const segMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    this.tetherSegMesh = new THREE.InstancedMesh(segGeo, segMat, SEG_PER_CABLE * MAX_CABLES);
+    this.tetherSegMesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(SEG_PER_CABLE * MAX_CABLES * 3), 3);
+    this.tetherSegMesh.frustumCulled = false;
+    this.tetherSegMesh.matrixAutoUpdate = false;
+    this.tetherSegMesh.count = 0;
+    this.scene.add(this.tetherSegMesh);
+
+    const clampGeo = new THREE.OctahedronGeometry(0.24, 1);
+    const clampMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    this.tetherClampMesh = new THREE.InstancedMesh(clampGeo, clampMat, MAX_CABLES * 2);
+    this.tetherClampMesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_CABLES * 2 * 3), 3);
+    this.tetherClampMesh.frustumCulled = false;
+    this.tetherClampMesh.matrixAutoUpdate = false;
+    this.tetherClampMesh.count = 0;
+    this.scene.add(this.tetherClampMesh);
+  }
+
+  syncTethers(
+    cables: { sx: number; sy: number; sz: number; tx: number; ty: number; tz: number; tension: number }[],
+    time: number
+  ): void {
+    const SEG = 12;
+    let segIdx = 0;
+    let clampIdx = 0;
+    const count = Math.min(2, cables.length);
+    for (let c = 0; c < count; c++) {
+      const cb = cables[c];
+      const dx = cb.tx - cb.sx, dy = cb.ty - cb.sy, dz = cb.tz - cb.sz;
+      const distLen = Math.hypot(dx, dy, dz);
+      if (distLen < 0.8) continue;
+
+      // Slight catenary sag when slack; pulls taut & vibrates furiously as tension nears snap!
+      const sag = Math.max(0.06, (1 - cb.tension) * Math.min(1.15, distLen * 0.035));
+      const vibe = cb.tension > 0.45 ? Math.sin(time * 52 + c * 3.1) * 0.14 * cb.tension : 0;
+      const perpX = -dz / distLen, perpZ = dx / distLen;
+
+      // Color shifts electric cyan/amber -> incandescent red-gold near snap!
+      const pulse = 0.88 + 0.28 * Math.sin(time * (14 + cb.tension * 26));
+      if (cb.tension > 0.65) {
+        this.tetherCol.setRGB(2.0 * pulse, (0.95 - (cb.tension - 0.65) * 1.8) * pulse, 0.22 * pulse);
+      } else {
+        this.tetherCol.setRGB(1.55 * pulse, 1.05 * pulse, 0.35 + (1 - cb.tension) * 0.9);
+      }
+
+      for (let s = 0; s < SEG; s++) {
+        const u0 = s / SEG;
+        const u1 = (s + 1) / SEG;
+        const arch0 = 4 * u0 * (1 - u0);
+        const arch1 = 4 * u1 * (1 - u1);
+        this.tetherP0.set(
+          cb.sx + dx * u0 + perpX * vibe * arch0,
+          cb.sy + dy * u0 - sag * arch0,
+          cb.sz + dz * u0 + perpZ * vibe * arch0
+        );
+        this.tetherP1.set(
+          cb.sx + dx * u1 + perpX * vibe * arch1,
+          cb.sy + dy * u1 - sag * arch1,
+          cb.sz + dz * u1 + perpZ * vibe * arch1
+        );
+        this.tetherSegDir.subVectors(this.tetherP1, this.tetherP0);
+        const segLen = this.tetherSegDir.length();
+        if (segLen < 0.001) continue;
+        this.tetherMid.copy(this.tetherP0).addScaledVector(this.tetherSegDir, 0.5);
+        this.tetherSegDir.divideScalar(segLen);
+        this.tmpQ.setFromUnitVectors(this.up, this.tetherSegDir);
+        const thick = 1.0 + cb.tension * 0.45;
+        this.tmpS.set(thick, segLen + 0.06, thick);
+        this.tmpM4.compose(this.tetherMid, this.tmpQ, this.tmpS);
+        this.tetherSegMesh.setMatrixAt(segIdx, this.tmpM4);
+        this.tetherSegMesh.setColorAt(segIdx, this.tetherCol);
+        segIdx++;
+      }
+
+      // Glowing harpoon anchor nodes at both police winch & player rear hitch
+      for (let end = 0; end < 2; end++) {
+        this.tmpP.set(end === 0 ? cb.sx : cb.tx, end === 0 ? cb.sy : cb.ty, end === 0 ? cb.sz : cb.tz);
+        this.tmpE.set(time * 5, time * 7 + c, 0);
+        this.tmpQ.setFromEuler(this.tmpE);
+        this.tmpS.setScalar(1.0 + 0.35 * cb.tension);
+        this.tmpM4.compose(this.tmpP, this.tmpQ, this.tmpS);
+        this.tetherClampMesh.setMatrixAt(clampIdx, this.tmpM4);
+        this.tetherClampMesh.setColorAt(clampIdx, this.tetherCol);
+        clampIdx++;
+      }
+    }
+    this.tetherSegMesh.count = segIdx;
+    this.tetherClampMesh.count = clampIdx;
+    if (segIdx > 0) {
+      this.tetherSegMesh.instanceMatrix.needsUpdate = true;
+      if (this.tetherSegMesh.instanceColor) this.tetherSegMesh.instanceColor.needsUpdate = true;
+    }
+    if (clampIdx > 0) {
+      this.tetherClampMesh.instanceMatrix.needsUpdate = true;
+      if (this.tetherClampMesh.instanceColor) this.tetherClampMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
   revivalWave(x: number, y: number, z: number, radius = 36): void {
     this.spawnSpark(x, y + 0.9, z, 110, 10, 26, false);
     this.spawnSpark(x, y + 1.1, z, 70, 9, 22, true);
@@ -1020,5 +1136,7 @@ export class Effects {
     this.nitroTrailCol.fill(0);
     (this.tailTrailGeo.attributes.aCol as THREE.BufferAttribute).needsUpdate = true;
     (this.nitroTrailGeo.attributes.aCol as THREE.BufferAttribute).needsUpdate = true;
+    if (this.tetherSegMesh) this.tetherSegMesh.count = 0;
+    if (this.tetherClampMesh) this.tetherClampMesh.count = 0;
   }
 }

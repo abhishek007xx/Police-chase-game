@@ -26,6 +26,10 @@ export class PlayerCar {
   revivalArmorT = 0;  // >0: post-revival shockwave armor + ram-through invulnerability
   wasOnRamp = false;  // tracks ramp surface for reliable high-air launches
   jumpLaunchEvent = false; // one-frame flag when car launches skyward off a ramp/bridge gap
+  tetherCount = 0;    // number of active police grappling cables latched onto rear
+  tetherDragMul = 1;  // dynamic speed-cap multiplier from latched grappling cables
+  roofSwat = 0;       // >0: SWAT trooper clinging to the roof (shake off via drift/jump/nitro/EMP!)
+  roofSwatShake = 0;  // 0..1 progress toward throwing SWAT off the roof
 
   // ---- overdrive / EMP / gearbox ----
   adrenaline = 0;     // 0..100 gauge to unlock OVERDRIVE
@@ -113,6 +117,10 @@ export class PlayerCar {
     this.revivalArmorT = 0;
     this.wasOnRamp = false;
     this.jumpLaunchEvent = false;
+    this.tetherCount = 0;
+    this.tetherDragMul = 1;
+    this.roofSwat = 0;
+    this.roofSwatShake = 0;
     this.health = this.maxHealth;
     this.nitro = PLAYER.nitroMax;
     this.nitroActive = false;
@@ -205,7 +213,9 @@ export class PlayerCar {
 
     const critHealth = this.health < this.maxHealth * 0.25;
     const od = this.overdriveActive;
-    const speedCapMul = (od || this.revivalArmorT > 0) ? 1 : (critHealth ? 0.65 : (this.tireShredT > 0 ? SPIKE.topMul : 1));
+    const baseCapMul = (od || this.revivalArmorT > 0) ? 1 : (critHealth ? 0.65 : (this.tireShredT > 0 ? SPIKE.topMul : 1));
+    const hazardCapMul = (od || this.revivalArmorT > 0) ? 1 : (this.tetherDragMul * (this.roofSwat > 0 ? 0.86 : 1));
+    const speedCapMul = baseCapMul * hazardCapMul;
 
     // ---- tactical states decay ----
     this.spinT = Math.max(0, this.spinT - dt);

@@ -167,11 +167,36 @@ export const REVIVAL = {
   healFrac: 0.72,        // hull restored on revival
 };
 
-// ---------- NFS dual-flank pincer squeeze ----------
+// ---------- NFS dual-flank pincer squeeze & door-to-door shove ----------
 export const PINCER = {
-  deployHeat: 2,
-  flankOffset: 5.0,      // starting lateral standoff alongside player doors (m)
-  squeezeOffset: 2.35,   // compressed lateral corridor (m)
+  deployHeat: 1,
+  flankOffset: 4.4,      // starting lateral standoff alongside player doors (m)
+  squeezeOffset: 2.02,   // aggressive door-to-door lateral shove corridor (m)
+};
+
+// ---------- police grappling tether cable ("rassi" winch) ----------
+export const TETHER = {
+  deployHeat: 1,         // active once pursuit intensifies (after warm-up seconds)
+  warmupSec: 18,         // grace window at start of run before first grapple
+  maxCables: 2,          // up to 2 simultaneous cables
+  attachMin: 11,         // min range to launch grapple harpoon (m)
+  attachMax: 34,         // max range to launch grapple harpoon (m)
+  breakDist: 54,         // pulling beyond this snaps the cable (m)
+  dragPerCable: 0.13,    // top-speed reduction per latched cable
+  pullForce: 8.5,        // gentle backward/lateral tug acceleration (m/s^2)
+  cooldown: 16,          // per-unit cooldown after snap (s)
+  globalCooldown: 9.5,   // minimum gap between fresh grapple launches (s)
+  snapSpinRad: 1.20,     // accumulated heading whip (~68 deg) snaps cable!
+};
+
+// ---------- helicopter SWAT fast-rope roof drop ----------
+export const HELI_SWAT = {
+  rappelDuration: 2.15,  // readable fast-rope descent window (dodgeable!)
+  dropRadius: 27,        // horizontal lock cone beneath chopper (m)
+  dodgeRadius: 28,       // escape outside this distance to dodge drop (m)
+  cooldown: 22,          // seconds before next SWAT drop attempt
+  speedMul: 0.86,        // slight drag while SWAT clings to roof
+  dps: 1.3,              // mild roof disruption chip damage per second
 };
 
 // ---------- NFS cruiser tailgate EMP lock-on ----------
@@ -234,8 +259,8 @@ export const ROLLBLOCK = {
   squeezeDist: 70,       // player closer than this: wall compresses
   squeezeMul: 0.45,       // wall speed while squeezing
   spread: 7.8,            // lateral spacing across the 25m wide road
-  spawnMin: 190,          // deployment distance ahead of the player (m)
-  spawnMax: 280,
+  spawnMin: 355,          // spawn far ahead beyond fog mist so walls never pop in!
+  spawnMax: 440,
 };
 
 // ---------- helicopter line of sight ----------
@@ -270,25 +295,25 @@ export const HOLDOFF = {
 
 // ---------- civilian traffic ----------
 export const TRAFFIC = {
-  count: 56,              // active civilian cars maintained around the player
+  count: 22,              // light, realistic city traffic presence around the player
   cruiseMin: 15,          // m/s
   cruiseMax: 24,
-  lane: 3.4,              // lateral lane offset from the centerline
-  panicRadius: 13,        // fast vehicle closer than this panics the driver
+  lane: 4.8,              // right-hand lane offset on wide 24m boulevards
+  panicRadius: 14,        // fast vehicle closer than this panics the driver
   panicSpeed: 16,         // what counts as "fast"
-  turnChance: 0.32,       // probability of turning at an intersection
+  turnChance: 0.30,       // probability of turning at an intersection
   respawnDist: 560,       // despawn beyond this range
-  spawnMin: 140,          // spawn ring around the player
+  spawnMin: 130,          // spawn ring around the player
   spawnMax: 480,
   nearMissSpeed: 24,      // relative speed that counts as a near miss
-  hitDamage: 0.5,         // damage multiplier vs the player on contact
+  hitDamage: 0.05,        // very light damage vs player when clipping civilian traffic
   wreckLife: 10,          // wrecked cars linger this long (s)
   maxNear: 999,
 };
 
 // ---------- undercover units ----------
 export const UNDERCOVER = {
-  count: 3,               // unmarked cars seeded into traffic
+  count: 2,               // unmarked cars seeded into light traffic
   flipDist: 15,           // player closer than this flips the lights on
   respawnT: 40,           // seconds before a flipped unit is replaced quietly
 };
@@ -356,7 +381,7 @@ export const RHINO = {
   interval: [28, 40] as [number, number],
   units: 2,            // 3 at Heat 5+
   chargeSpeed: 64,     // m/s head-on boost
-  spawnDist: 230,      // m ahead along predicted line
+  spawnDist: 385,      // m ahead beyond mist horizon so Rhinos roar in naturally!
 };
 
 // ---------- orbital / heli EMP strike zones (Heat 6) ----------
@@ -401,7 +426,7 @@ export const RIVAL_DEFS = [
 ] as const;
 
 // ---------- unlockable player cars ----------
-export type CarProfile = 'wedge' | 'widebody' | 'muscle' | 'hyper' | 'stealth';
+export type CarProfile = 'wedge' | 'cyber' | 'widebody' | 'muscle' | 'hyper' | 'stealth';
 export interface CarDef {
   id: string;
   name: string;
@@ -426,6 +451,12 @@ export const CAR_DEFS: CarDef[] = [
     profile: 'wedge', topMul: 1.0, accelMul: 1.0, driftNitroMul: 1.0, driftGripMul: 1.0,
     mass: 1.0, maxHealth: 100, empCdMul: 1.0, adrenalineMul: 1.0, enginePitch: 1.0,
     stats: [78, 76, 76, 68],
+  },
+  {
+    id: 'nightrunner', name: 'KAZE-2099', tag: 'NEO-TOKYO CYBER HYPERCAR', cost: 0,
+    profile: 'cyber', topMul: 1.06, accelMul: 1.08, driftNitroMul: 1.30, driftGripMul: 1.04,
+    mass: 0.96, maxHealth: 105, empCdMul: 0.92, adrenalineMul: 1.15, enginePitch: 1.18,
+    stats: [92, 90, 88, 74],
   },
   {
     id: 'shogun', name: 'SHOGUN DRIFT', tag: 'WIDEBODY DRIFTER', cost: 4500,
@@ -467,6 +498,7 @@ export const CAR_DEFS: CarDef[] = [
 
 export const PAINT_PRESETS = [
   { name: 'M3 Silver',       hex: 0xd8e2ee, css: '#d8e2ee' },
+  { name: 'Obsidian Carbon', hex: 0x0d1018, css: '#0d1018' },
   { name: 'Alpine White',    hex: 0xf0f4fa, css: '#f0f4fa' },
   { name: 'Sapphire Blue',   hex: 0x2664b8, css: '#2664b8' },
   { name: 'Toronto Red',     hex: 0xc22536, css: '#c22536' },

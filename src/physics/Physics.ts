@@ -6,10 +6,20 @@ import { SpatialHash } from '../utils/SpatialHash';
 import { wrapAngle } from '../utils/math';
 import { PIT, RAM, BREAKER, OVERDRIVE } from '../core/Config';
 import type { City } from '../world/City';
-import type { GameEvent } from '../types';
+import type { GameEvent, PoliceType } from '../types';
 import type { PlayerCar } from '../entities/PlayerCar';
 import type { PoliceEnt } from '../types';
 import { Effects } from '../gfx/Effects';
+
+function policeVehicleHeight(type: PoliceType): number {
+  switch (type) {
+    case 'TRUCK': return 2.95;
+    case 'SUV': return 2.15;
+    case 'SUPER': return 1.35;
+    case 'BIKE': return 1.55;
+    default: return 1.62;
+  }
+}
 
 interface DynBody { x: number; z: number; vx: number; vz: number; r: number; mass: number; }
 
@@ -33,11 +43,23 @@ export class Physics {
       this.hash.insert({ x: p.x, z: p.z, vx: p.vx, vz: p.vz, r: p.r, mass: p.mass, id: p.id, ent: p }, p.r);
     }
 
-    // ---- player vs police (full impulse + damage + PIT + Counter-PIT + Overdrive) ----
-    this.hash.query(player.x, player.z, player.r + 4, this.qout);
+    // ---- player vs police (full impulse + damage + PIT + Counter-PIT + Side-Shove + 3D Air Clearance) ----
+    let pincerLeft = false;
+    let pincerRight = false;
+    this.hash.query(player.x, player.z, player.r + 4.5, this.qout);
     for (const b of this.qout) {
       if (!b.ent) continue;
       const p = b.ent;
+      const copTopY = p.y + policeVehicleHeight(p.type);
+      // 3D Vertical Air Clearance: soaring off a ramp directly over a police car passes cleanly overhead!
+      if (player.y >= copTopY - 0.12 || p.y >= player.y + 1.65) {
+        const horizD = Math.hypot(p.x - player.x, p.z - player.z);
+        if (player.y >= copTopY - 0.12 && horizD < player.r + p.r + 1.6 && p.nearMissCd <= 0) {
+          p.nearMissCd = 2.0;
+          ev.push({ t: 'airleap', x: player.x, z: player.z });
+        }
+        continue;
+      }
       const preVx = player.vx, preVz = player.vz;
       const res = this.collide(player, p.r, p.mass, p, dt);
       if (res > 0) {
@@ -46,21 +68,29 @@ export class Physics {
         const rammer = p.role === 'RAM' && p.ramT > 0;
         const massFac = 0.38 + p.mass * 0.38 * (rammer ? 1.6 : 1);
 
-        // ---- PIT maneuver detection: contact inside the rear-quarter zone ----
+        // ---- PIT & Side-Pin / Counter-Shove geometry in player's local frame ----
         const pf = Math.sin(player.heading), pzc = Math.cos(player.heading);
-        const prx = pzc, prz = -pf;
+        const prx = pzc, prz = -pf; // + = player's LEFT side (+X when heading=0)
         const relX = p.x - player.x, relZ = p.z - player.z;
         const longitud = relX * pf + relZ * pzc;  // + = cop ahead of player center
-        const lat = relX * prx + relZ * prz;      // + = cop to player's right
+        const lat = relX * prx + relZ * prz;      // + = cop on player's LEFT, - = RIGHT
         const aligned = Math.abs(wrapAngle(p.heading - player.heading)) < 0.85;
         const inPitZone = longitud < -0.8 && longitud > -4.4 && Math.abs(lat) > 1.1 && Math.abs(lat) < 4.6;
         const deliberate = p.role === 'PIT' && p.pitPhase === 'EXECUTE';
+        const sidePinning = p.role === 'PINCER' && Math.abs(longitud) < 3.6 && Math.abs(lat) > 0.9;
+        if (sidePinning) {
+          if (lat > 0) pincerLeft = true; else pincerRight = true;
+        }
         // NFS authenticity: a roadblock car's nose is the heavy end. Hit a
         // blocker/roller unit from behind (same heading) and you punch
         // through the weak rear — you take less, they take more.
         const wallUnit = p.role === 'BLOCK' || p.role === 'ROLLBLOCK';
         const rearHit = wallUnit && aligned && longitud > 0;
         const tough = wallUnit && !rearHit; // nose/head-on into the mass
+
+        // Player actively shoves sideways INTO a flanking/pinning cop (A/Left steers into +lat, D/Right into -lat) or Nitro bursts!
+        const steeringIntoCop = Math.abs(player.inSteer) > 0.35 && (lat * player.inSteer < 0);
+        const sideShoveSuccess = sidePinning && (steeringIntoCop || player.nitroActive) && player.speed > 14;
 
         if (player.overdriveActive || player.revivalArmorT > 0) {
           // OVERDRIVE / REVIVAL battering ram: keep momentum and launch the unit aside
@@ -76,6 +106,31 @@ export class Physics {
           p.health -= pDmg;
           p.lastHitKind = 'OVERDRIVE';
           p.lastPlayerHitT = 3.0;
+        } else if (sideShoveSuccess) {
+          // PLAYER COUNTER-SHOVE: slam the flanking cruiser violently sideways to break the pin!
+          const sideSign = Math.sign(lat) || 1;
+          player.vx = preVx * 0.94 + player.vx * 0.06;
+          player.vz = preVz * 0.94 + player.vz * 0.06;
+          p.vx += prx * sideSign * 22;
+          p.vz += prz * sideSign * 22;
+          p.heading = wrapAngle(p.heading - sideSign * 0.52);
+          p.state = 'STAGGER';
+          p.stateT = 1.45;
+          p.role = 'CHASE';
+          p.recoilT = 1.8;
+          p.health -= 30 + player.speed * 0.55;
+          p.lastHitKind = 'SLAM';
+          p.lastPlayerHitT = 3.2;
+          ev.push({ t: 'sideshove', x: (player.x + p.x) / 2, z: (player.z + p.z) / 2 });
+          fx.spawnSpark((player.x + p.x) / 2, 0.75, (player.z + p.z) / 2, 30, 5, 11);
+        } else if (sidePinning && p.hitCd <= 0) {
+          // Active door-to-door police side shove: leans & pushes player laterally with grinding sparks
+          const sideSign = Math.sign(lat) || 1;
+          player.vx -= prx * sideSign * 5.8;
+          player.vz -= prz * sideSign * 5.8;
+          player.applyDamage(1.8);
+          p.hitCd = 0.65;
+          fx.spawnSpark((player.x + p.x) / 2, 0.68, (player.z + p.z) / 2, 18, 3, 7);
         } else if ((deliberate || (inPitZone && aligned)) && impact > 2.2 && lat !== 0) {
           // THE move: nudge the rear quarter, nose snaps toward contact, rear steps out
           const side = Math.sign(lat);
@@ -145,6 +200,9 @@ export class Physics {
         if (impact > 14) fx.spawnFlash((player.x + p.x) / 2, 0.9, (player.z + p.z) / 2, 3 + impact * 0.1);
       }
     }
+    if (pincerLeft && pincerRight) {
+      ev.push({ t: 'sandwiched' });
+    }
 
     // ---- police vs police (soft separation, light damage on hard hits) ----
     for (const p of police) {
@@ -174,6 +232,7 @@ export class Physics {
       if (!p.active || p.state === 'GONE') continue;
       p.nearMissCd -= dt;
       if (p.nearMissCd > 0) continue;
+      if (Math.abs(player.y - p.y) > 2.2) continue;
       const d = Math.hypot(p.x - player.x, p.z - player.z);
       if (d < player.r + p.r + 2.2 && d > player.r + p.r + 0.2) {
         const rel = Math.hypot(p.vx - player.vx, p.vz - player.vz);
@@ -366,7 +425,7 @@ export class Physics {
     // player
     {
       const b = city.sampleBarrier(player.x, player.z, player.r);
-      if (b) {
+      if (b && player.y < (b.breaker ? 4.2 : 1.75)) {
         const sp = Math.hypot(player.vx, player.vz);
         const breaker = !!b.breaker;
         const breakSpeed = breaker ? BREAKER.minSpeed : 9;
@@ -416,5 +475,6 @@ export class Physics {
 }
 
 function playerDamageFromWall(p: PlayerCar, impact: number): void {
-  p.applyDamage(Math.max(0, (impact - 11) * 0.8));
+  // Very light scrape damage on building impacts so high-speed city driving stays fun!
+  p.applyDamage(Math.min(3.5, Math.max(0, (impact - 18) * 0.12)));
 }

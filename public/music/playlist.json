@@ -1,0 +1,34 @@
+{
+  "tracks": [
+    {
+      "title": "SHIBUYA DRIFT",
+      "artist": "TOKYO DRIFT VIBE",
+      "file": "./music/01_shibuya_drift.mp3"
+    },
+    {
+      "title": "PERSIAN NIGHTS",
+      "artist": "BORO BORO CLUB VIBE",
+      "file": "./music/02_persian_nights.mp3"
+    },
+    {
+      "title": "TURBO DEMBOW",
+      "artist": "GASOLINA STREET VIBE",
+      "file": "./music/03_turbo_dembow.mp3"
+    },
+    {
+      "title": "DRILL HEAT",
+      "artist": "WHOOPTY DRILL VIBE",
+      "file": "./music/04_drill_heat.mp3"
+    },
+    {
+      "title": "PHANTOM FLUTE",
+      "artist": "MASK OFF AESTHETIC VIBE",
+      "file": "./music/05_phantom_flute.mp3"
+    },
+    {
+      "title": "MIDNIGHT PHONK",
+      "artist": "HIGHWAY PHONK OVERDRIVE",
+      "file": "./music/06_midnight_phonk.mp3"
+    }
+  ]
+}

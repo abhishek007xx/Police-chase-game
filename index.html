@@ -265,6 +265,14 @@
     <div id="toasts"></div>
     <div id="dispatch"><span class="disp-lbl">DISPATCH &#187;</span><span id="dispatch-text"></span></div>
 
+    <!-- ============ CINEMATIC PHOTO MODE BAR ([P]) ============ -->
+    <div id="photo-bar" class="hidden" style="position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:85;display:flex;align-items:center;gap:14px;padding:10px 18px;border-radius:10px;background:rgba(7,11,22,0.84);border:1px solid rgba(0,240,255,0.45);box-shadow:0 0 24px rgba(0,240,255,0.18);backdrop-filter:blur(8px);font-family:Orbitron,sans-serif;font-size:11px;letter-spacing:0.12em;color:#d8f4ff;pointer-events:auto;">
+      <span style="color:#ff3bd8;font-weight:800;">PHOTO MODE</span>
+      <span style="opacity:0.82;">DRAG / WASD ORBIT · Q/E HEIGHT · SCROLL ZOOM</span>
+      <button id="photo-snap-btn" style="padding:5px 12px;border:1px solid #00f0ff;background:rgba(0,240,255,0.16);color:#fff;font-family:Orbitron,sans-serif;font-size:10px;letter-spacing:0.12em;border-radius:6px;cursor:pointer;">SNAP PNG [SPACE]</button>
+      <button id="photo-exit-btn" style="padding:5px 10px;border:1px solid rgba(255,59,216,0.55);background:rgba(255,59,216,0.12);color:#ffc8f4;font-family:Orbitron,sans-serif;font-size:10px;letter-spacing:0.12em;border-radius:6px;cursor:pointer;">EXIT [P]</button>
+    </div>
+
     <!-- ============ PAUSE ============ -->
     <div id="pause" class="screen hidden">
       <div class="pause-box">

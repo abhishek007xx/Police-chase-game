@@ -205,24 +205,25 @@ export class LightingManager {
     sky.frustumCulled = false;
     this.skyGroup.add(sky);
 
-    // Subtle atmospheric distant moon tucked behind high midnight mist (never cartoonish!)
+    // Luminous Neo-Tokyo Pink-Violet Supermoon glowing dramatically behind midnight storm clouds (Ref Images 2, 5, 6!)
     const moonTex = this.makeMoonTexture();
     this.moonMat = new THREE.MeshBasicMaterial({
-      map: moonTex, color: 0xd8ecff, fog: false, transparent: true, opacity: 0.48, depthWrite: false,
+      map: moonTex, color: 0xffa6f6, fog: false, transparent: true, opacity: 0.86, depthWrite: false,
     });
     const moonGroup = new THREE.Group();
-    const moonDisc = new THREE.Mesh(new THREE.CircleGeometry(245, 48), this.moonMat);
+    const moonDisc = new THREE.Mesh(new THREE.CircleGeometry(275, 48), this.moonMat);
     const moonHalo = new THREE.Mesh(
-      new THREE.PlaneGeometry(760, 760),
+      new THREE.PlaneGeometry(980, 980),
       new THREE.MeshBasicMaterial({
-        map: this.radialTexture('rgba(140,210,255,0.22)', 'rgba(60,120,255,0)'),
+        map: this.radialTexture('rgba(255,95,220,0.42)', 'rgba(90,40,220,0)'),
         fog: false, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
       })
     );
     moonHalo.position.z = -5;
     moonGroup.add(moonHalo, moonDisc);
-    moonGroup.scale.setScalar(0.30);
-    moonGroup.position.set(820, 1080, 2350);
+    moonGroup.scale.setScalar(0.54);
+    // Framed cleanly above the Northern Financial/Expressway skyline right ahead of player start!
+    moonGroup.position.set(520, 860, 2380);
     moonGroup.lookAt(0, 60, 0);
     this.skyGroup.add(moonGroup);
 
@@ -285,7 +286,7 @@ export class LightingManager {
     this.skyGroup.position.set(camX, 0, camZ);
     if (this.skyMat) this.skyMat.uniforms.uTime.value = time;
     if (this.starMat) this.starMat.uniforms.uTime.value = time;
-    this.moonMat.opacity = 0.44 + 0.04 * Math.sin(time * 0.5);
+    this.moonMat.opacity = 0.82 + 0.06 * Math.sin(time * 0.5);
 
     // Smooth atmospheric fog tint transition as player drives between the 6 districts
     this.targetFogColor.setHex(DISTRICTS[district].fogHex);
